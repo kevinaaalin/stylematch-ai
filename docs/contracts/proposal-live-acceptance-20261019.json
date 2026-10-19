@@ -1,0 +1,31 @@
+{
+  "date": "2026-10-19",
+  "status": "Candidate Implementation; partial acceptance only",
+  "scope": "Isolated API and temporary database; no original-case mutation",
+  "change": "photo-reference-v3 adds living-room seating/television placement constraints; existing references remain intact",
+  "runs": [
+    {
+      "fixture": "fill-1792397092148",
+      "technical": "PASS: four distinct generated images, retry generates zero",
+      "visual": "Furniture present in all four; images 1 and 3 have television behind sofa; design quality not accepted"
+    },
+    {
+      "fixture": "fill-1792397238229",
+      "technical": "PASS: four distinct generated images, retry generates zero",
+      "visual": "All four reviewed; furniture present and no television behind sofa. Some seats remain perpendicular to television; full layout quality is not accepted. Images are alternative concepts, not consistent views of one verified room."
+    }
+  ],
+  "evidence_directory": "analysis_output/proposal-completion-live",
+  "checks": {
+    "proposal_image_completion_regression": "PASS including zero-photo rooms, resume, no repeat, 10-space limit and balcony exemption",
+    "eslint_changed_completion_files": "PASS",
+    "vite_production_build": "PASS"
+  },
+  "limitations": [
+    "Concept geometry is unverified; human review remains required.",
+    "No full-site Chrome E2E acceptance in this run.",
+    "No original-case proposal regeneration or browser persistence verification in this run.",
+    "No GitHub push in this run.",
+    "Existing browser compatibility data packages are stale."
+  ]
+}

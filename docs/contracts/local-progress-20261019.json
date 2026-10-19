@@ -1,0 +1,22 @@
+{
+  "date": "2026-10-19",
+  "status": "Candidate Implementation; not full-site acceptance",
+  "changes": [
+    "Current missing-image and missing-scope states take priority over the existence of a historical proposal.",
+    "Paid projects with historical proposals and incomplete working data expose both preparation and saved-report links.",
+    "Regression cases retain historical version links when a room is added, scope is missing or an image is rejected."
+  ],
+  "validation": {
+    "local_scripts": "38 PASS",
+    "eslint": "PASS",
+    "typescript": "PASS",
+    "vite_build": "PASS",
+    "host_http": {"4173": 200, "4174": 200, "4180_api_v1_health": 200, "8188_system_stats": 200},
+    "environment_note": "Sandbox port enumeration and HTTP probe did not reflect host availability. A permitted host-side read-only HTTP check returned 200 for all four services; startup attempts reported existing occupied ports."
+  },
+  "limitations": [
+    "HTTP health is not complete browser or GPU quality acceptance.",
+    "No new proposal generation or original-case rewrite in this batch.",
+    "No GitHub push in this batch."
+  ]
+}

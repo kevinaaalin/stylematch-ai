@@ -16,6 +16,6 @@ export function proposalDeliveryStatus(project) {
     generated: rooms.reduce((sum, room) => sum + room.revisions.length, 0),
     missing,
     versionId: saved ? versionId : null,
-    state: saved ? 'saved' : !rooms.length ? 'needs_scope' : missing ? 'needs_images' : 'needs_proposal',
+    state: !rooms.length ? 'needs_scope' : missing ? 'needs_images' : saved ? 'saved' : 'needs_proposal',
   };
 }

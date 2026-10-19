@@ -8,6 +8,10 @@ const generate = async request => {
   if (fail && calls === 3) throw new Error('provider down');
   assert.ok(request.seed >= 0);
   assert.equal(request.provider, 'comfyui');
+  if (request.operation.completion_room === 'living_room') {
+    assert.match(request.prompt, /sofa faces the television on the opposite wall/);
+    assert.match(request.negativePrompt, /television behind sofa/);
+  }
   return { url: `data:image/png;${request.seed}`, task: { ai_task_id: `t${request.seed}`, status: 'completed', output_sha256: `${request.seed}` }, authoritative: true };
 };
 const save = async data => project.reference_revisions.push({ ...data, project_id: 'qa', revision_id: `r${calls}`, status: 'candidate' });
