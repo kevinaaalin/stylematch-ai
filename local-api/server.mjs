@@ -20,6 +20,7 @@ import { createFieldEvidenceService } from "./field-evidence.mjs";
 import { generateGeminiImage, GEMINI_IMAGE_MODELS } from "./gemini-image-provider.mjs";
 import { validateDirectionCompletion } from "./direction-completion.mjs";
 import { analyzeStyleMixImage } from './stylemix-vision.mjs';
+import { createVideoMcpAdapter } from "./videomcp-adapter.mjs";
 
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
 // Experimental only: enable after the configured provider passes real ERP quality acceptance.
@@ -809,6 +810,13 @@ function persistFieldMedia(mediaId, dataUrl, filename, declaredMimeType) {
   return { object_ref: `local://field-media/${safeName}`, content_sha256: createHash("sha256").update(buffer).digest("hex"), bytes: buffer.length, mime_type: mimeType, original_filename: filename };
 }
 const fieldEvidence = createFieldEvidenceService({ db, now, uid, sha256, fail, persistMedia: persistFieldMedia });
+const videoMcp = createVideoMcpAdapter(db, { dataDir });
+
+// Online rendering spends compute units: only an OIDC-verified user, or a local-token caller naming a real user, qualifies.
+function isAuthenticatedRenderUser(req) {
+  if (req.oidcClaims) return true;
+  return !OIDC_ISSUER && req.headers.authorization === `Bearer ${LOCAL_TOKEN}` && Boolean(String(req.headers["x-user-id"] || "").trim());
+}
 
 function migrateLegacyStateMachine() {
   const mapping = stateMachine.legacy_stage_mapping;
@@ -3262,7 +3270,11 @@ const server = createServer(async (req, res) => {
     }
     req.oidcClaims = await authenticateOidcRequest(req, { issuer: OIDC_ISSUER, audience: OIDC_AUDIENCE });
     if (req.oidcClaims) Object.assign(ctx, requestContext(req));
-    assertRequestContext(req, req.method !== "GET");
+    const isPublicTrialRoute = url.pathname.startsWith("/api/v1/stylematch/videomcp/")
+      || url.pathname === "/api/v1/stylematch/style-test-deliveries";
+    if (!isPublicTrialRoute) {
+      assertRequestContext(req, req.method !== "GET");
+    }
     const isCaseRequest = url.pathname === "/api/v1/isafe/cases"
       || url.pathname === "/api/cases"
       || url.pathname === "/api/v1/outbox-events"
@@ -3272,13 +3284,68 @@ const server = createServer(async (req, res) => {
       || (url.pathname.startsWith("/api/v1/ai/image-tasks") && !url.pathname.endsWith("/image"))
       || ["/api/v1/handovers", "/api/handoffs/isafe", "/api/v1/isafe/case-create", "/api/v1/isafe/direct-intakes"].includes(url.pathname);
     if (isCaseRequest) assertCaseRequestContext(req);
+    const scopedCaseRequest = url.pathname.match(/^\/(?:api\/v1\/isafe\/cases|api\/cases)\/([^/]+)/);
+    if (scopedCaseRequest) assertCaseAuthorization(decodeURIComponent(scopedCaseRequest[1]), ctx);
     if (req.method === 'POST' && url.pathname === '/api/v1/stylematch/stylemix/analyze') {
       assertWriteAccess(req);
       assertMemberTier(ctx, ['headquarter', 'dealer', 'certified_member'], 'stylemix_analyze');
       return send(req, res, 200, await analyzeStyleMixImage(await readBody(req), { python: COMFYUI_PYTHON, script: join(root, 'stylemix-vision.py') }));
     }
-    const scopedCaseRequest = url.pathname.match(/^\/(?:api\/v1\/isafe\/cases|api\/cases)\/([^/]+)/);
-    if (scopedCaseRequest) assertCaseAuthorization(decodeURIComponent(scopedCaseRequest[1]), ctx);
+    if (req.method === "GET" && url.pathname === "/api/v1/stylematch/videomcp/capabilities") return send(req, res, 200, videoMcp.capabilities());
+    const videoCapabilityToken = req.headers["x-render-capability"]
+      || req.headers["x-capability-token"]
+      || url.searchParams.get("token")
+      || url.searchParams.get("capability_token")
+      || null;
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/videomcp/renders") {
+      const isAnonymousTrial = !req.headers.authorization && !req.oidcClaims;
+      if (!isAnonymousTrial) {
+        assertWriteAccess(req);
+      }
+      const payload = await readBody(req);
+      const effectiveCtx = isAnonymousTrial
+        ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
+        : ctx;
+      return send(req, res, 201, await videoMcp.create(payload, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req), anonymous: isAnonymousTrial }));
+    }
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/videomcp/mask-suggestions") {
+      // CPU-only suggestion; refused with VIDEO_STAGING_DISABLED while the staging flag is off.
+      const payload = await readBody(req);
+      return send(req, res, 200, videoMcp.suggestMask(payload));
+    }
+    const videoRenderRunMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)\/run$/);
+    if (req.method === "POST" && videoRenderRunMatch) {
+      const renderId = decodeURIComponent(videoRenderRunMatch[1]);
+      const body = await readBody(req).catch(() => ({}));
+      const token = videoCapabilityToken || body?.capability_token || null;
+      const isAnonymousTrial = (!req.headers.authorization && !req.oidcClaims) || Boolean(token);
+      if (!isAnonymousTrial) {
+        assertWriteAccess(req);
+      }
+      const effectiveCtx = isAnonymousTrial
+        ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
+        : ctx;
+      return send(req, res, 202, await videoMcp.authorizeAndRun(renderId, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: token }));
+    }
+    const videoRenderImageMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)\/(before|after)$/);
+    if (req.method === "GET" && videoRenderImageMatch) {
+      // Before/after comparison and download serve only the local verified copy, never ~/Pictures/videomcp directly.
+      const image = videoMcp.readImage(decodeURIComponent(videoRenderImageMatch[1]), ctx, videoRenderImageMatch[2], { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
+      res.writeHead(200, { "Content-Type": image.contentType, "Content-Length": image.bytes.length, "Cache-Control": "private, no-store", "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"] });
+      return res.end(image.bytes);
+    }
+    const videoRenderMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)$/);
+    if (req.method === "GET" && videoRenderMatch) {
+      return send(req, res, 200, await videoMcp.status(decodeURIComponent(videoRenderMatch[1]), ctx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken }));
+    }
+    const videoRenderManualSettleMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)\/manual-settle$/);
+    if (req.method === "POST" && videoRenderManualSettleMatch) {
+      assertWriteAccess(req);
+      assertMemberTier(ctx, ["headquarter"], "video_manual_settle");
+      const renderId = decodeURIComponent(videoRenderManualSettleMatch[1]);
+      const body = await readBody(req);
+      return send(req, res, 200, videoMcp.manualSettleUnknown(renderId, { ...body, ctx }));
+    }
     const twcidMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/twcid\/matches$/);
     if (req.method === "POST" && twcidMatch) {
       assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "twcid_match_create");

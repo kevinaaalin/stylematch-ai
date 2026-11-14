@@ -9,10 +9,12 @@ import {
   Download,
   Eye,
   FileImage,
+  History,
   ImagePlus,
   Layers3,
   Loader2,
   Orbit,
+  SlidersHorizontal,
   Upload,
   Wand2,
 } from "lucide-react";
@@ -22,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import PanoramaViewer from "@/components/ai/PanoramaViewer";
+import StagingMaskEditor from "@/components/ai/StagingMaskEditor";
 import { styleImages } from "@/components/styletest/styleImageData";
 import { localStore } from "@/lib/localStore";
 import ProjectRevisionPicker from "@/components/ai/ProjectRevisionPicker";
@@ -181,6 +184,30 @@ export default function AIGenerate() {
   const [sourceImage, setSourceImage] = useState("");
   const [sourceRevisionId, setSourceRevisionId] = useState("");
   const [sourcePhotoKey, setSourcePhotoKey] = useState("");
+  const [trialImage, setTrialImage] = useState("");
+  const [trialPrompt, setTrialPrompt] = useState("北歐風格客廳，自然採光、動線清楚、開闊格局與溫潤質感");
+  const [trialNegativePrompt, setTrialNegativePrompt] = useState("");
+  const [trialBusy, setTrialBusy] = useState(false);
+  const [trialError, setTrialError] = useState("");
+  const [currentTrialRender, setCurrentTrialRender] = useState(null);
+  const [trialCapabilities, setTrialCapabilities] = useState(null);
+  const [stagingMode, setStagingMode] = useState(false);
+  const [maskSuggestion, setMaskSuggestion] = useState(null);
+  const [maskBusy, setMaskBusy] = useState(false);
+  const [maskCoverage, setMaskCoverage] = useState(null);
+  const [rightView, setRightView] = useState("canvas");
+  const maskEditorRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const stagingAvailable = Boolean(trialCapabilities?.staging_enabled);
+  const stagingActive = stagingAvailable && stagingMode;
+  const maskCoverageOk = maskCoverage != null && maskCoverage >= 0.01 && maskCoverage <= 0.9;
+  const [trialHistory, setTrialHistory] = useState(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem("stylematch_trial_renders") || "[]");
+    } catch {
+      return [];
+    }
+  });
   const [captureConfirmed, setCaptureConfirmed] = useState(false);
   const [conceptProviderVerified, setConceptProviderVerified] = useState(false);
   const [directionSet, setDirectionSet] = useState(null);
@@ -238,6 +265,15 @@ export default function AIGenerate() {
     () => collectProjectMedia(selectedProject, space, projectProposalImages),
     [selectedProject, space, projectProposalImages]
   );
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const refresh = () => setDatabase(localStore.getAll());
@@ -350,6 +386,282 @@ export default function AIGenerate() {
       setPanoramaSources((current) => ({ ...current, [directionId]: String(reader.result || "") }));
     };
     reader.readAsDataURL(file);
+  };
+
+  const loadTrialCapabilities = () => {
+    fetch(`${API_BASE}/stylematch/videomcp/capabilities`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setTrialCapabilities(data);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadTrialCapabilities();
+  }, [mode]);
+
+  useEffect(() => {
+    setTrialPrompt((prev) => {
+      if (!prev || prev.includes("風格") || prev.includes("客廳")) {
+        return `${style}風格${space}，自然採光、動線清楚、開闊格局與溫潤質感`;
+      }
+      return prev;
+    });
+  }, [space, style]);
+
+  const loadSampleLivingRoom = async () => {
+    try {
+      const response = await fetch("/home-showcase/living-room-before.jpg");
+      const blob = await response.blob();
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        setSourceImage(dataUrl);
+        setTrialImage(dataUrl);
+        setSourceRevisionId("");
+        setSourcePhotoKey("");
+        setSpace("客廳");
+        setStyle("現代極簡");
+        setTrialPrompt("北歐極簡現代客廳，保留自然開闊格局，質感家具與溫潤採光");
+      };
+      reader.readAsDataURL(blob);
+    } catch (err) {
+      console.error("載入範例照片失敗", err);
+    }
+  };
+
+  const activeStagingImage = sourceImage || trialImage;
+  useEffect(() => {
+    setMaskSuggestion(null);
+    setMaskCoverage(null);
+    if (!stagingActive || !activeStagingImage) return undefined;
+    let cancelled = false;
+    setMaskBusy(true);
+    fetch(`${API_BASE}/stylematch/videomcp/mask-suggestions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reference_image: activeStagingImage }),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || `擺設範圍建議失敗 (${res.status})`);
+        if (!cancelled) setMaskSuggestion(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setTrialError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setMaskBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stagingActive, activeStagingImage]);
+
+  const buildResolvedPrompt = () => {
+    const parts = [];
+    const promptText = trialPrompt?.trim();
+    if (promptText) {
+      parts.push(promptText);
+    } else {
+      parts.push(`${style}風格${space}`);
+    }
+
+    const defaultReq = "自然採光、動線清楚、材質一致，保留實際住宅尺度。";
+    const reqText = requirements?.trim();
+    if (reqText && reqText !== defaultReq && !parts.some((p) => p.includes(reqText))) {
+      parts.push(`需求：${reqText}`);
+    }
+
+    if (lighting && lighting !== "不指定" && lighting !== "維持原圖光線" && !parts.some((p) => p.includes(lighting))) {
+      parts.push(`照明：${lighting}`);
+    }
+    if (material && material !== "不指定" && material !== "維持原圖材質" && !parts.some((p) => p.includes(material))) {
+      parts.push(`材質：${material}`);
+    }
+    if (colorPalette && colorPalette !== "不指定" && colorPalette !== "維持原圖色彩" && !parts.some((p) => p.includes(colorPalette))) {
+      parts.push(`色系：${colorPalette}`);
+    }
+
+    return parts.join("；");
+  };
+
+  const startImageGeneration = async () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    const activeImage = sourceImage || trialImage;
+    if (!activeImage) {
+      setTrialError("請先上傳空間照片或點選「載入範例客廳照片」。");
+      return;
+    }
+    const stagingMask = stagingActive ? maskEditorRef.current?.toDataUrl() : null;
+    if (stagingActive && (!stagingMask || !maskCoverageOk)) {
+      setTrialError("請先確認擺設範圍（需介於照片的 1% 至 90%）。");
+      return;
+    }
+    const budget = trialCapabilities?.trial_budget;
+    if (budget && !budget.can_cover_job) {
+      setTrialError("全站公開試用總額度（200 units）已用盡，無法啟動新彩現。");
+      return;
+    }
+    const resolvedPrompt = buildResolvedPrompt();
+    setTrialBusy(true);
+    setTrialError("");
+    setRightView("canvas");
+    try {
+      const createRes = await fetch(`${API_BASE}/stylematch/videomcp/renders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference_image: activeImage,
+          style_id: getStyleById(style).id,
+          room: space,
+          free_text: resolvedPrompt,
+          negative_prompt: trialNegativePrompt?.trim() || undefined,
+          ...(stagingActive ? { mode: "staging", mask_image: stagingMask } : {}),
+        }),
+      });
+      if (!createRes.ok) {
+        const errJson = await createRes.json().catch(() => ({}));
+        throw new Error(errJson.message || `建立任務失敗 (${createRes.status})`);
+      }
+      const createData = await createRes.json();
+      const { render_id, capability_token } = createData;
+
+      const historyItem = {
+        render_id,
+        capability_token,
+        prompt: resolvedPrompt,
+        created_at: new Date().toISOString(),
+        status: "awaiting_authorization",
+      };
+      const updatedHistory = [historyItem, ...trialHistory.filter((i) => i.render_id !== render_id)].slice(0, 20);
+      setTrialHistory(updatedHistory);
+      try {
+        window.localStorage.setItem("stylematch_trial_renders", JSON.stringify(updatedHistory));
+      } catch {
+        // ignore
+      }
+
+      setCurrentTrialRender({
+        render_id,
+        capability_token,
+        status: "awaiting_authorization",
+        beforeUrl: `${API_BASE}/stylematch/videomcp/renders/${render_id}/before?token=${capability_token}`,
+      });
+
+      const runRes = await fetch(`${API_BASE}/stylematch/videomcp/renders/${render_id}/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Render-Capability": capability_token,
+        },
+      });
+      if (!runRes.ok) {
+        const errJson = await runRes.json().catch(() => ({}));
+        throw new Error(errJson.message || `啟動運算失敗 (${runRes.status})`);
+      }
+      setCurrentTrialRender((prev) => ({ ...prev, status: "running" }));
+
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      pollTimerRef.current = setInterval(async () => {
+        try {
+          const statRes = await fetch(`${API_BASE}/stylematch/videomcp/renders/${render_id}`, {
+            headers: { "X-Render-Capability": capability_token },
+          });
+          if (statRes.ok) {
+            const statData = await statRes.json();
+            setCurrentTrialRender((prev) => ({
+              ...prev,
+              ...statData,
+              beforeUrl: `${API_BASE}/stylematch/videomcp/renders/${render_id}/before?token=${capability_token}`,
+              afterUrl:
+                statData.status === "completed"
+                  ? `${API_BASE}/stylematch/videomcp/renders/${render_id}/after?token=${capability_token}`
+                  : null,
+            }));
+            if (
+              statData.final ||
+              statData.status === "completed" ||
+              statData.status === "failed" ||
+              statData.status === "unknown" ||
+              statData.status === "low_change"
+            ) {
+              if (pollTimerRef.current) {
+                clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+              }
+              setTrialBusy(false);
+              if (statData.status === "low_change") {
+                setTrialError(statData.message || "本次生成變化過小，未扣除試用額度，請調整風格描述後重試");
+              }
+              loadTrialCapabilities();
+              const syncedHistory = updatedHistory.map((h) =>
+                h.render_id === render_id ? { ...h, status: statData.status } : h
+              );
+              setTrialHistory(syncedHistory);
+              try {
+                window.localStorage.setItem("stylematch_trial_renders", JSON.stringify(syncedHistory));
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 2000);
+    } catch (startErr) {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      setTrialBusy(false);
+      setTrialError(startErr.message || "啟動彩現運算失敗");
+    }
+  };
+
+  const saveRenderToProject = async () => {
+    if (!selectedProject || !currentTrialRender?.afterUrl) return;
+    try {
+      await localStore.commitGeneratedRevision(
+        selectedProject.project_id,
+        {
+          image_url: currentTrialRender.afterUrl,
+          image_role: "ai_reference",
+          prompt: currentTrialRender.prompt || trialPrompt,
+          source_task_id: currentTrialRender.render_id,
+          task_status: "completed",
+          space,
+        },
+        {
+          type: "space_image_generation",
+          cost: 0,
+          idempotencyKey: `trial-task-${currentTrialRender.render_id}`,
+        }
+      );
+      alert("已成功將 AI 彩現成果儲存至專案提案圖！");
+    } catch (err) {
+      console.error("儲存至專案失敗", err);
+    }
+  };
+
+  const viewPriorTrialRender = (item) => {
+    setCurrentTrialRender({
+      ...item,
+      beforeUrl: `${API_BASE}/stylematch/videomcp/renders/${item.render_id}/before?token=${item.capability_token}`,
+      afterUrl:
+        item.status === "completed"
+          ? `${API_BASE}/stylematch/videomcp/renders/${item.render_id}/after?token=${item.capability_token}`
+          : null,
+    });
+    setRightView("canvas");
   };
 
   const generate = async (completeDirections = false) => {
@@ -653,7 +965,45 @@ export default function AIGenerate() {
                         </div>;
                       })}
                     </div>}
-                    <UploadField label="自行上傳空間圖片（或 3D 設計圖）" hint="JPG、PNG、WebP；建議 16:9 或 4:3，避免過度裁切" preview={sourceImage} onChange={sourceImageHandler} />
+                    <UploadField label="自行上傳空間圖片（或 3D 設計圖）" hint="JPG、PNG、WebP；建議 16:9 或 4:3，避免過度裁切" preview={sourceImage || trialImage} onChange={sourceImageHandler} />
+                    <div className="mt-2 flex items-center justify-between">
+                      <Button type="button" variant="outline" size="sm" className="text-xs" onClick={loadSampleLivingRoom}>載入範例客廳照片</Button>
+                      {(sourceImage || trialImage) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-xs text-stone-500"
+                          onClick={() => {
+                            setSourceImage("");
+                            setTrialImage("");
+                            setSourceRevisionId("");
+                            setSourcePhotoKey("");
+                          }}
+                        >
+                          清除圖片
+                        </Button>
+                      )}
+                    </div>
+                    {stagingAvailable && (
+                      <div className="mt-3 rounded border border-amber-300 bg-white p-3">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-xs font-semibold text-stone-900">軟裝擺設模式 (Virtual Staging)</p>
+                            <p className="text-[11px] text-stone-500">AI 僅針對遮罩範圍重新擺設家具，保留地板天花板</p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={stagingMode ? "default" : "outline"}
+                            className={stagingMode ? "h-7 bg-amber-600 text-white text-xs" : "h-7 text-xs"}
+                            onClick={() => setStagingMode((v) => !v)}
+                          >
+                            {stagingMode ? "已啟用" : "啟用擺設"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                     {imageStyleAnalysis && (
                       <div className="mt-3 border border-amber-200 bg-amber-50 p-3 text-xs text-stone-700">
                         <p className="font-semibold text-stone-900">圖片風格候選｜低信心 {imageStyleAnalysis.confidence}%</p>
@@ -684,7 +1034,97 @@ export default function AIGenerate() {
                   <div><label className="mb-2 block text-sm font-medium">觀看點</label><Input value={viewpoint} onChange={(event) => setViewpoint(event.target.value)} /></div>
                 </TabsContent>
 
+                {mode === "image" && (
+                  <div className="space-y-2">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label className="text-xs font-semibold text-stone-700">材質與光影膠囊 (點選免打字)</label>
+                        <button
+                          type="button"
+                          onClick={() => setTrialPrompt(`${style}風格${space}，自然採光、動線清楚、開闊格局與溫潤質感`)}
+                          className="text-[11px] text-amber-700 hover:underline"
+                        >
+                          重設建議
+                        </button>
+                      </div>
+                      <div className="mb-1.5 grid grid-cols-3 gap-1">
+                        {[
+                          { short: "✨ 溫潤木質", full: "溫潤木質自然採光" },
+                          { short: "🏛️ 現代奢石", full: "現代奢石金屬收邊" },
+                          { short: "🌿 簡約通透", full: "簡約開放通透動線" },
+                          { short: "🎨 工業鐵件", full: "個性工業復古鐵件" },
+                          { short: "🪵 日式侘寂", full: "日式侘寂靜謐留白" },
+                          { short: "🛋️ 輕奢軟裝", full: "輕奢軟裝精緻收納" },
+                        ].map((chip) => (
+                          <button
+                            key={chip.short}
+                            type="button"
+                            onClick={() => setTrialPrompt(`${style}風格${space}，${chip.full}，俐落家具配置`)}
+                            className="rounded-full bg-stone-100 hover:bg-amber-100 hover:text-amber-900 border border-stone-200 px-1.5 py-1 text-[11px] font-medium text-stone-700 transition whitespace-nowrap text-center"
+                          >
+                            {chip.short}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="mb-1 block text-xs font-semibold text-stone-700">AI 風格提示詞 (Prompt)</label>
+                      <Input
+                        id="input-trial-prompt"
+                        className="h-8 w-full text-xs font-mono"
+                        value={trialPrompt}
+                        disabled={trialBusy}
+                        onChange={(e) => setTrialPrompt(e.target.value)}
+                        placeholder="點選上方膠囊或自訂描述..."
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div><label className="mb-2 block text-sm font-medium">設計需求（補充說明）</label><Textarea rows={4} maxLength={2000} placeholder="描述下拉選單無法涵蓋的細節，例如必須保留的物件、收納、動線或品牌需求。" value={requirements} onChange={(event) => setRequirements(event.target.value)} /><p className="mt-1 text-right text-xs text-stone-500">{requirements.length}/2000</p></div>
+
+                {mode === "image" && (
+                  <details
+                    id="advanced-gpu-accordion"
+                    className="rounded-lg border border-stone-200 bg-stone-50/70 p-2.5 text-xs transition"
+                  >
+                    <summary className="cursor-pointer font-semibold text-stone-700 select-none flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <SlidersHorizontal className="h-3.5 w-3.5 text-amber-600" />
+                        進階運算參數 (負向提示詞、尺寸規格與取樣細節)
+                      </span>
+                      <span className="text-[10px] text-stone-500 font-normal">點擊展開</span>
+                    </summary>
+                    <div className="mt-2 space-y-2 pt-2 border-t border-stone-200">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-stone-700">
+                          負向提示詞 (negative_prompt)
+                        </label>
+                        <Input
+                          id="input-negative-prompt"
+                          className="h-8 w-full text-xs font-mono"
+                          value={trialNegativePrompt}
+                          disabled={trialBusy}
+                          onChange={(e) => setTrialNegativePrompt(e.target.value)}
+                          placeholder="例如：雜亂、昏暗、變形、畸形家具、低解析度、過曝..."
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="mb-0.5 block text-[10px] text-stone-600">輸出規格 (解析度)</label>
+                          <div className="rounded border border-stone-200 bg-white px-2 py-1 text-[11px] font-mono text-stone-700">
+                            1024 × 768 (標準 L4 格式)
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block text-[10px] text-stone-600">GPU 取樣器規格</label>
+                          <div className="rounded border border-stone-200 bg-white px-2 py-1 text-[11px] font-mono text-stone-700">
+                            DPM++ 2M Karras (30 steps)
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                )}
 
                 <TabsContent value="panorama" className="m-0 grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                   <UploadField label="平面配置圖" hint="尺寸、BH／UBH／FH 標示" preview={floorPlan} onChange={fileHandler(setFloorPlan)} />
@@ -709,31 +1149,221 @@ export default function AIGenerate() {
                   </div>
                 )}
 
-                <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || !isBusinessPlan(planId) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
-                  {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : mode === "panorama" ? <Orbit className="mr-2 h-4 w-4" /> : <Wand2 className="mr-2 h-4 w-4" />}
-                  {busy ? "ComfyUI 生成中" : mode === "panorama" ? `產生 2:1 環景草案（${PANORAMA_GENERATION_COST} 點）` : `產生空間創意彩現（${IMAGE_GENERATION_COST} 點）`}
-                </Button>
-                <StatusPill online={health?.comfyui === "online"} />
-                {error && <p className="rounded-md bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+                {mode === "image" ? (
+                  <div className="space-y-2">
+                    <Button
+                      type="button"
+                      className="w-full bg-amber-600 text-white hover:bg-amber-700 font-semibold"
+                      disabled={
+                        trialBusy ||
+                        (!sourceImage && !trialImage) ||
+                        (stagingActive && !maskCoverageOk) ||
+                        (trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
+                      }
+                      onClick={startImageGeneration}
+                    >
+                      {trialBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
+                      {trialBusy ? "L4 GPU 空間重構中..." : "啟動空間創意彩現 (L4 GPU)"}
+                    </Button>
+                    {trialCapabilities?.quota && (
+                      <p className="text-center text-xs text-stone-500">
+                        台北時間今日剩餘 {trialCapabilities.quota.remaining ?? 10} 次 · 公開試用總額度剩餘 {trialCapabilities.trial_budget?.remaining_units ?? 200} units
+                      </p>
+                    )}
+                    {trialError && <p className="rounded-md bg-rose-50 p-2.5 text-xs text-rose-700">{trialError}</p>}
+                  </div>
+                ) : (
+                  <>
+                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || !isBusinessPlan(planId) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
+                      {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
+                      {busy ? "ComfyUI 生成中" : `產生 2:1 環景草案（${PANORAMA_GENERATION_COST} 點）`}
+                    </Button>
+                    <StatusPill online={health?.comfyui === "online"} />
+                    {error && <p className="rounded-md bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+                  </>
+                )}
               </CardContent>
             </Card>
 
             <div className="space-y-5">
               <Card className="overflow-hidden border-stone-200 shadow-sm">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-lg">{mode === "panorama" ? <Orbit className="h-5 w-5 text-amber-600" /> : <ImagePlus className="h-5 w-5 text-amber-600" />}{mode === "panorama" ? "360° 環景預覽" : "單張空間創意彩現"}</CardTitle>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    {mode === "panorama" ? <Orbit className="h-5 w-5 text-amber-600" /> : <ImagePlus className="h-5 w-5 text-amber-600" />}
+                    {mode === "panorama" ? "360° 環景預覽" : "單張空間創意彩現 (L4 GPU)"}
+                  </CardTitle>
+                  {mode === "image" && trialHistory.length > 0 && (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={rightView === "canvas" ? "secondary" : "ghost"}
+                        className="h-7 text-xs"
+                        onClick={() => setRightView("canvas")}
+                      >
+                        畫布
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={rightView === "history" ? "secondary" : "ghost"}
+                        className="h-7 text-xs"
+                        onClick={() => setRightView("history")}
+                      >
+                        <History className="mr-1 h-3 w-3" /> 紀錄 ({trialHistory.length})
+                      </Button>
+                    </div>
+                  )}
                 </CardHeader>
                 <CardContent>
-                  {mode === "panorama" ? (
+                  {mode === "image" ? (
+                    rightView === "history" ? (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <p className="text-sm font-semibold text-stone-800">彩現紀錄 ({trialHistory.length})</p>
+                          <Button variant="ghost" size="sm" onClick={() => setRightView("canvas")}>返回畫布</Button>
+                        </div>
+                        {trialHistory.length > 0 ? (
+                          <div className="grid gap-2">
+                            {trialHistory.slice(0, 10).map((item) => (
+                              <button
+                                key={item.render_id}
+                                type="button"
+                                onClick={() => viewPriorTrialRender(item)}
+                                className={`flex items-center justify-between rounded-lg border p-3 text-left text-xs transition ${
+                                  currentTrialRender?.render_id === item.render_id
+                                    ? "border-amber-500 bg-amber-50/50"
+                                    : "border-stone-200 bg-stone-50 hover:bg-stone-100"
+                                }`}
+                              >
+                                <div className="min-w-0 pr-2">
+                                  <p className="font-mono text-[10px] text-stone-500 truncate">{item.render_id}</p>
+                                  <p className="font-medium text-stone-800 truncate">{item.prompt}</p>
+                                </div>
+                                <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                  item.status === "completed" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                                }`}>
+                                  {item.status || "待命"}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="py-12 text-center text-xs text-stone-400">尚無彩現紀錄</div>
+                        )}
+                      </div>
+                    ) : trialBusy || currentTrialRender?.status === "running" || currentTrialRender?.status === "queued" ? (
+                      <div className="flex flex-col items-center justify-center rounded-lg bg-stone-100 p-8 text-center min-h-[360px]">
+                        <Loader2 className="mb-3 h-10 w-10 animate-spin text-amber-600" />
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="text-base font-bold text-stone-800">L4 GPU 空間創意彩現運算中</span>
+                          <span className="rounded bg-amber-100 text-amber-900 px-2 py-0.5 text-xs font-mono font-bold">
+                            {currentTrialRender?.status || "running"}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-xs text-stone-500 max-w-md">
+                          {currentTrialRender?.status === "queued"
+                            ? "工作已送出排隊，即將調度 L4 GPU 運算資源..."
+                            : "包含畫布規格校正、防護過濾與管線生成，正在進行即時狀態輪詢 (Status Polling)..."}
+                        </p>
+                      </div>
+                    ) : (currentTrialRender?.status === "failed" || trialError) && !currentTrialRender?.afterUrl ? (
+                      <div className="flex flex-col items-center justify-center rounded-lg border border-rose-200 bg-rose-50 p-6 text-center text-rose-700 min-h-[300px]">
+                        <AlertCircle className="mb-2 h-8 w-8 text-rose-500" />
+                        <p className="text-sm font-bold text-rose-900">彩現任務中斷或失敗</p>
+                        <p className="mt-2 text-xs text-rose-600 max-w-md">
+                          {trialError || currentTrialRender?.message || "AI 圖片生成失敗，請調整參數後重新啟動。"}
+                        </p>
+                      </div>
+                    ) : currentTrialRender?.status === "completed" && currentTrialRender.afterUrl ? (
+                      <div className="space-y-4">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <p className="text-xs font-semibold text-stone-600">原圖 (Before)</p>
+                            <img
+                              src={currentTrialRender.beforeUrl}
+                              alt="原圖"
+                              className="w-full h-64 rounded-lg border object-cover"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <p className="text-xs font-semibold text-emerald-700">AI 空間彩現 (After)</p>
+                              <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.2 text-[10px] font-mono font-bold">completed</span>
+                            </div>
+                            <img
+                              src={currentTrialRender.afterUrl}
+                              alt="重構結果"
+                              className="w-full h-64 rounded-lg border border-emerald-500 object-cover shadow-sm"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-stone-200">
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={currentTrialRender.afterUrl}
+                              download={`stylematch_${currentTrialRender.render_id}.png`}
+                              className="inline-flex items-center justify-center rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                            >
+                              <Download className="mr-1.5 h-4 w-4" /> 下載彩現圖檔
+                            </a>
+                            {selectedProject && (
+                              <Button type="button" size="sm" variant="outline" onClick={saveRenderToProject} className="text-xs">
+                                <Layers3 className="mr-1.5 h-4 w-4" /> 儲存至專案
+                              </Button>
+                            )}
+                          </div>
+                          <span className="text-xs text-stone-400">已通過 SHA-256 本地完整性檢驗</span>
+                        </div>
+                      </div>
+                    ) : stagingActive && (sourceImage || trialImage) ? (
+                      <div className="space-y-2">
+                        <p className="text-xs text-stone-600">
+                          橘色為 AI 擺設範圍，可用筆刷調整後再生成。AI 擺設與風格示意，格局與窗外景觀可能微調
+                          {maskCoverage != null && `（範圍 ${Math.round(maskCoverage * 100)}%）`}
+                        </p>
+                        {maskSuggestion ? (
+                          <StagingMaskEditor
+                            ref={maskEditorRef}
+                            imageUrl={maskSuggestion.normalized_image}
+                            maskUrl={maskSuggestion.mask_image}
+                            floorTop={maskSuggestion.mask_top_y}
+                            onCoverage={setMaskCoverage}
+                            disabled={trialBusy}
+                          />
+                        ) : (
+                          <div className="flex h-64 items-center justify-center rounded-lg bg-stone-100 text-xs text-stone-500">
+                            {maskBusy ? <Loader2 className="h-6 w-6 animate-spin text-amber-600" /> : "計算擺設範圍建議中…"}
+                          </div>
+                        )}
+                      </div>
+                    ) : (sourceImage || trialImage) ? (
+                      <div className="flex flex-col items-center justify-center rounded-lg border border-stone-200 bg-stone-50 p-6 text-center">
+                        <img
+                          src={sourceImage || trialImage}
+                          alt="準備彩現的空間原圖"
+                          className="max-h-72 w-auto rounded-lg object-contain shadow-xs"
+                        />
+                        <p className="mt-3 text-xs text-stone-600">
+                          已選定空間實景原圖，請點擊「啟動空間創意彩現 (L4 GPU)」開始生成。
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center rounded-lg bg-stone-100 p-8 text-center text-stone-500 min-h-[300px]">
+                        <Wand2 className="mb-2 h-8 w-8 text-stone-400" />
+                        <p className="text-sm font-bold text-stone-700">單張空間創意彩現 (L4 GPU)</p>
+                        <p className="mt-1 text-xs text-stone-500 max-w-sm">
+                          於左側上傳空間照片或點擊「載入範例客廳照片」，即可體驗 L4 GPU 空間創意彩現。成果為 AI 擺設與風格示意，格局與窗外景觀可能微調。
+                        </p>
+                      </div>
+                    )
+                  ) : (
+                    /* mode === "panorama" */
                     panoramaImage ? <PanoramaViewer imageUrl={panoramaImage} title={`${space} ${style} 360° 環景`} /> : (
                       <div className="flex h-[clamp(320px,58vh,640px)] items-center justify-center rounded-md bg-stone-200 text-center text-stone-500">
                         {busy ? <div><Loader2 className="mx-auto mb-3 h-10 w-10 animate-spin" /><p>正在建立 2:1 環景草案</p></div> : <div><Orbit className="mx-auto mb-3 h-10 w-10" /><p>設定單一空間後產生環景草案</p></div>}
                       </div>
                     )
-                  ) : (
-                    <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-md bg-stone-200">
-                      {generatedImage ? <img src={generatedImage} alt={`${space} ${style} 空間創意彩現`} className="h-full w-full object-cover" /> : busy ? <div className="text-center text-stone-600"><Loader2 className="mx-auto mb-3 h-10 w-10 animate-spin" /><p>正在生成空間創意彩現</p></div> : <div className="text-center text-stone-500"><ImagePlus className="mx-auto mb-3 h-10 w-10" /><p>設定條件後產生第一張創意彩現</p></div>}
-                    </div>
                   )}
 
                   {mode === "panorama" && (
@@ -743,15 +1373,17 @@ export default function AIGenerate() {
                     </label>
                   )}
 
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                    <Button type="button" variant="outline" disabled={!downloadableImage || !entitlement?.download_unlocked} onClick={downloadResult}>
-                      <Download className="mr-2 h-4 w-4" />{entitlement?.download_unlocked ? "下載檔案" : "付費後解鎖下載"}
-                    </Button>
-                    <Button type="button" disabled={task?.status !== "completed" || paymentBusy || entitlement?.download_unlocked} className="bg-stone-900 text-white hover:bg-stone-800" onClick={() => setPaymentInfoOpen((value) => !value)}>
-                      {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : entitlement?.download_unlocked ? <CheckCircle2 className="mr-2 h-4 w-4" /> : <CreditCard className="mr-2 h-4 w-4" />}
-                      {entitlement?.download_unlocked ? "付款完成" : paymentBusy ? "確認付款狀態" : "付費下載說明"}
-                    </Button>
-                  </div>
+                  {mode === "panorama" && (
+                    <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                      <Button type="button" variant="outline" disabled={!downloadableImage || !entitlement?.download_unlocked} onClick={downloadResult}>
+                        <Download className="mr-2 h-4 w-4" />{entitlement?.download_unlocked ? "下載檔案" : "付費後解鎖下載"}
+                      </Button>
+                      <Button type="button" disabled={task?.status !== "completed" || paymentBusy || entitlement?.download_unlocked} className="bg-stone-900 text-white hover:bg-stone-800" onClick={() => setPaymentInfoOpen((value) => !value)}>
+                        {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : entitlement?.download_unlocked ? <CheckCircle2 className="mr-2 h-4 w-4" /> : <CreditCard className="mr-2 h-4 w-4" />}
+                        {entitlement?.download_unlocked ? "付款完成" : paymentBusy ? "確認付款狀態" : "付費下載說明"}
+                      </Button>
+                    </div>
+                  )}
                   {paymentInfoOpen && !entitlement?.download_unlocked && (
                     <div className="mt-3 border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-stone-700">
                       <p className="font-semibold text-stone-900">正式檔案下載規則</p>

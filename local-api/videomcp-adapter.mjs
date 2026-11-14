@@ -1,0 +1,1059 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { homedir } from "node:os";
+import { dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { DENOISE_BOUNDS, LOW_CHANGE_RMSE_THRESHOLD, buildRenderPrompt, measureChangeRmse, selectRenderStrength } from "./render-prompt.mjs";
+import {
+  STAGING_BACKEND, STAGING_ENABLED_ENV, STAGING_LOW_CHANGE_RMSE_THRESHOLD, canonicalizeMask, measureMaskedChangeRmse,
+  resolveStagingRender, suggestFloorMask,
+} from "./staging-mask.mjs";
+
+export const VIDEOMCP_BACKEND = "interior-restyle-colab";
+export const DAILY_RENDER_LIMIT = 10;
+export const TRIAL_BUDGET_TOTAL_CAP = 200.0;
+export const CONSERVATIVE_JOB_MAX_UNITS = 5.0;
+export const DEFAULT_DAV_SOCKET_PATH = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || (existsSync("/usr/local/bin/vgpumcp-client") ? "/run/stylematch-ai/dav.sock" : null);
+export const CANVAS_POLICY = Object.freeze({ multiple: 64, minPixels: 786432, maxPixels: 1310720 });
+export const QUOTA_TIME_ZONE = "Asia/Taipei";
+export const RENDER_MEMBER_TIERS = Object.freeze(["headquarter", "dealer", "certified_member"]);
+export const RUN_ENABLED_ENV = "STYLEMATCH_VIDEOMCP_RUN_ENABLED";
+export const MCP_APPS_PATH = "/etc/opencode/mcp-apps.json";
+export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
+// video_job_run includes consent redeem and the post-redeem colab CLI probe before it answers.
+export const RUN_TOOL_TIMEOUT_MS = 120_000;
+const MCP_PROTOCOL_VERSION = "2025-06-18";
+// Outcome codes videomcp returns while the true state is not decided; never collapsed into failed.
+const UNDECIDED_CODES = new Set(["VMCP_STATE_STALE", "VMCP_RESULT_RECEIPT_UNREADABLE"]);
+const TERMINAL_STATUSES = new Set(["completed", "failed", "failed_verification", "low_change"]);
+export const LOW_CHANGE_MESSAGE = "本次生成變化過小，未扣除試用額度，請調整風格描述後重試";
+const MAX_SWEEP_CLIPS = 4;
+// interior-staging-colab create refusals (vgpumcp 3b115a8) mapped to user-safe copy; applied to staging requests only.
+export const STAGING_REFUSAL_MESSAGES = Object.freeze({
+  VMCP_MASK_REQUIRED: "擺設範圍遮罩遺失，請重設遮罩後再試。",
+  VMCP_MASK_UNSUPPORTED: "此生成模式不支援擺設範圍遮罩，請改用一般風格示意。",
+  VMCP_MASK_UNREADABLE: "擺設範圍遮罩無法讀取，請重設遮罩後再試。",
+  VMCP_MASK_NOT_GREYSCALE: "擺設範圍遮罩格式不正確，請重設遮罩後再試。",
+  VMCP_MASK_CANVAS_MISMATCH: "擺設範圍遮罩與照片尺寸不一致，請重新上傳照片並重設遮罩。",
+  VMCP_MASK_COVERAGE_OUT_OF_RANGE: "擺設範圍需佔照片的 1% 至 90%，請調整遮罩範圍後再試。",
+  VMCP_RENDER_PARAM_OUT_OF_RANGE: "生成參數超出服務允許範圍，請稍後再試。",
+});
+
+export function generateCapabilityToken() {
+  return "cap_" + randomBytes(32).toString("hex");
+}
+
+export function compareCapabilityTokens(expected, provided) {
+  if (typeof expected !== "string" || typeof provided !== "string") return false;
+  const a = Buffer.from(expected);
+  const b = Buffer.from(provided);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+// Window/daylight vocabulary is removed because restyle strength above the default replaced the exterior view
+// through glazing in videomcp's live QA (videomcp src/backends/interior-restyle-colab/index.ts denoise note).
+const FILTER_PATTERNS = [
+  /\bnatural\s+light(?:ing)?\b/giu, /\bday\s*light(?:ing)?\b/giu, /\bsun\s*light\b/giu, /\bsunlit\b/giu,
+  /\bsunshine\b/giu, /\bsun[-\s]?drenched\b/giu, /\bsky\s*lights?\b/giu,
+  /\bwindows?\b/giu, /\bglazing\b/giu, /窗(?:戶|户|口|景|簾|帘|台|框)?/gu,
+  /採光/gu, /日光/gu, /陽光/gu, /自然光/gu, /天窗/gu,
+];
+
+function adapterError(message, code, status = 400, details = {}) {
+  const error = new Error(message);
+  error.code = code;
+  error.status = status;
+  error.details = details;
+  return error;
+}
+
+/** Clip denoise list: the server default, or an admin override (single value or a sweep of up to 4) within backend bounds. */
+export function resolveDenoiseList(payload = {}, serverDefault, bounds = DENOISE_BOUNDS) {
+  const raw = payload.denoise_sweep != null ? payload.denoise_sweep : (payload.denoise != null ? [payload.denoise] : [serverDefault]);
+  const list = Array.isArray(raw) ? raw.map(Number) : [];
+  if (!list.length || list.length > MAX_SWEEP_CLIPS || list.some((value) => !Number.isFinite(value) || value < bounds.min || value > bounds.max)) {
+    throw adapterError(`denoise must be 1-${MAX_SWEEP_CLIPS} values within ${bounds.min}-${bounds.max}.`, "VIDEO_DENOISE_INVALID", 422, { denoise: raw });
+  }
+  return list;
+}
+
+export function filterLightingTerms(value) {
+  let filtered = String(value || "");
+  const removed = [];
+  for (const pattern of FILTER_PATTERNS) {
+    filtered = filtered.replace(pattern, (match) => {
+      removed.push(match);
+      return " ";
+    });
+  }
+  // Drop connectives/adjectives orphaned by a removal; repeat until stable ("large with ," -> "large ," -> ",").
+  for (let previous = null; previous !== filtered;) {
+    previous = filtered;
+    filtered = filtered.replace(/\b(?:with|through|and|large|big|bright|lots\s+of|plenty\s+of)(?=\s*(?:[,.;:，。；：、與和及]|$))/giu, "");
+  }
+  filtered = filtered
+    .replace(/[與和及]\s*(?=[,.;:，。；：、]|$)/gu, "")
+    .replace(/\s+([,.;:，。；：、])/gu, "$1")
+    .replace(/([,.;:，。；：、])(?:\s*[,.;:，。；：、])+/gu, "$1")
+    .replace(/^[\s,.;:，。；：、]+|[\s,;:，；：、]+$/gu, "")
+    .replace(/\s{2,}/gu, " ")
+    .trim();
+  return { filtered, removed };
+}
+
+export function normalizedCanvas(width, height) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw adapterError("Image dimensions must be positive numbers.", "VIDEO_IMAGE_DIMENSIONS_INVALID", 422);
+  }
+  const { multiple, minPixels, maxPixels } = CANVAS_POLICY;
+  const sourcePixels = width * height;
+  const targetPixels = Math.min(maxPixels, Math.max(minPixels, sourcePixels));
+  const sourceAspect = width / height;
+  let best = null;
+  // Exhaustive over the 64-grid: every legal width, with the floor/ceil legal heights nearest the source aspect.
+  for (let candidateWidth = multiple; candidateWidth * multiple <= maxPixels; candidateWidth += multiple) {
+    const exact = candidateWidth / sourceAspect / multiple;
+    for (const units of new Set([Math.floor(exact), Math.ceil(exact)])) {
+      const candidateHeight = Math.max(1, units) * multiple;
+      const pixels = candidateWidth * candidateHeight;
+      if (pixels < minPixels || pixels > maxPixels) continue;
+      const aspectError = Math.abs(Math.log((candidateWidth / candidateHeight) / sourceAspect));
+      const areaError = Math.abs(pixels - targetPixels) / targetPixels;
+      const score = aspectError * 10 + areaError;
+      if (!best || score < best.score) best = { width: candidateWidth, height: candidateHeight, score };
+    }
+  }
+  if (!best) throw adapterError("No legal videomcp canvas could be calculated.", "VIDEO_CANVAS_UNSUPPORTED", 422);
+  return { width: best.width, height: best.height, pixels: best.width * best.height };
+}
+
+function inspectImage(path, identifyCommand) {
+  const result = spawnSync(identifyCommand, ["-format", "%w %h %[orientation]\n", path], { encoding: "utf8", timeout: 30000 });
+  if (result.error || result.status !== 0) {
+    throw adapterError("Image metadata could not be read.", "VIDEO_IMAGE_INSPECTION_FAILED", 422, { stderr: String(result.stderr || result.error?.message || "").slice(0, 500) });
+  }
+  const [first] = result.stdout.trim().split(/\n/u);
+  const [rawWidth, rawHeight, orientation = "Undefined"] = String(first || "").split(/\s+/u);
+  const width = Number(rawWidth);
+  const height = Number(rawHeight);
+  if (!Number.isInteger(width) || !Number.isInteger(height)) throw adapterError("Image metadata is invalid.", "VIDEO_IMAGE_INSPECTION_FAILED", 422);
+  return { width, height, orientation };
+}
+
+export function normalizeReferenceImage({ sourcePath, outputPath, convertCommand = "convert", identifyCommand = "identify" }) {
+  const source = inspectImage(sourcePath, identifyCommand);
+  // EXIF orientations 5-8 swap the axes: the canvas must follow the displayed (post -auto-orient) size.
+  const swapped = ["LeftTop", "RightTop", "RightBottom", "LeftBottom"].includes(source.orientation);
+  const canvas = swapped ? normalizedCanvas(source.height, source.width) : normalizedCanvas(source.width, source.height);
+  mkdirSync(dirname(outputPath), { recursive: true, mode: 0o700 });
+  // -auto-orient bakes the EXIF rotation into pixels before -strip drops the tag; videomcp refuses any orientation tag.
+  const converted = spawnSync(convertCommand, [`${sourcePath}[0]`, "-auto-orient", "-strip", "-colorspace", "sRGB", "-resize", `${canvas.width}x${canvas.height}!`, `PNG24:${outputPath}`], { encoding: "utf8", timeout: 120000 });
+  if (converted.error || converted.status !== 0) {
+    throw adapterError("Image normalization failed.", "VIDEO_IMAGE_NORMALIZATION_FAILED", 422, { stderr: String(converted.stderr || converted.error?.message || "").slice(0, 500) });
+  }
+  const output = inspectImage(outputPath, identifyCommand);
+  if (output.width !== canvas.width || output.height !== canvas.height) throw adapterError("Normalized image dimensions do not match the requested canvas.", "VIDEO_IMAGE_NORMALIZATION_MISMATCH", 500);
+  if (!["Undefined", "TopLeft"].includes(output.orientation)) throw adapterError("Normalized image still carries an EXIF orientation.", "VIDEO_IMAGE_ORIENTATION_REMAINS", 500, { orientation: output.orientation });
+  return { source, output, canvas, sha256: createHash("sha256").update(readFileSync(outputPath)).digest("hex") };
+}
+
+export function assertRenderIdentity(ctx, { authenticated }) {
+  if (!authenticated) throw adapterError("An authenticated user is required for online rendering.", "VIDEO_AUTH_REQUIRED", 401);
+  const userId = String(ctx?.user_id || "").trim();
+  if (!userId || userId === "local-admin") throw adapterError("A named user identity is required for online rendering.", "VIDEO_USER_IDENTITY_REQUIRED", 401);
+  if (!RENDER_MEMBER_TIERS.includes(ctx.member_tier)) throw adapterError("This membership cannot use online rendering.", "VIDEO_MEMBERSHIP_FORBIDDEN", 403, { member_tier: ctx.member_tier || null });
+  return userId;
+}
+
+export function createDailyQuotaStore(db, { limit = DAILY_RENDER_LIMIT, clock = () => new Date() } = {}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stylematch_video_daily_quota (
+      quota_day TEXT PRIMARY KEY,
+      reserved_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: QUOTA_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" });
+  function dayKey() { return dayFormat.format(clock()); }
+  return {
+    inspect() {
+      const day = dayKey();
+      const count = Number(db.prepare("SELECT reserved_count FROM stylematch_video_daily_quota WHERE quota_day=?").get(day)?.reserved_count || 0);
+      return { day, used: count, remaining: Math.max(0, limit - count), limit };
+    },
+    reserve() {
+      const day = dayKey();
+      const at = clock().toISOString();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("INSERT INTO stylematch_video_daily_quota (quota_day,reserved_count,updated_at) VALUES (?,0,?) ON CONFLICT(quota_day) DO NOTHING").run(day, at);
+        const result = db.prepare("UPDATE stylematch_video_daily_quota SET reserved_count=reserved_count+1,updated_at=? WHERE quota_day=? AND reserved_count<?").run(at, day, limit);
+        if (Number(result.changes) !== 1) throw adapterError("The daily online rendering limit has been reached.", "VIDEO_DAILY_LIMIT_REACHED", 429, { day, limit });
+        const used = Number(db.prepare("SELECT reserved_count FROM stylematch_video_daily_quota WHERE quota_day=?").get(day).reserved_count);
+        db.exec("COMMIT");
+        return { day, used, remaining: limit - used, limit };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    // Only for synchronous videomcp refusals, which videomcp documents as spending nothing.
+    release(day) {
+      db.prepare("UPDATE stylematch_video_daily_quota SET reserved_count=reserved_count-1,updated_at=? WHERE quota_day=? AND reserved_count>0").run(clock().toISOString(), day);
+    },
+  };
+}
+
+export function createTrialBudgetStore(db, { totalCap = TRIAL_BUDGET_TOTAL_CAP, conservativeJobMax = CONSERVATIVE_JOB_MAX_UNITS, clock = () => new Date() } = {}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stylematch_trial_budget (
+      budget_id TEXT PRIMARY KEY,
+      total_cap REAL NOT NULL DEFAULT 200.0,
+      spent_units REAL NOT NULL DEFAULT 0.0,
+      reserved_units REAL NOT NULL DEFAULT 0.0,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  const at = clock().toISOString();
+  db.prepare(`
+    INSERT INTO stylematch_trial_budget (budget_id, total_cap, spent_units, reserved_units, updated_at)
+    VALUES ('global_trial', ?, 0.0, 0.0, ?)
+    ON CONFLICT(budget_id) DO NOTHING
+  `).run(totalCap, at);
+
+  return {
+    inspect() {
+      const row = db.prepare("SELECT total_cap, spent_units, reserved_units FROM stylematch_trial_budget WHERE budget_id='global_trial'").get();
+      const cap = Number(row?.total_cap ?? totalCap);
+      const spent = Math.round(Number(row?.spent_units ?? 0) * 1000) / 1000;
+      const reserved = Math.round(Number(row?.reserved_units ?? 0) * 1000) / 1000;
+      const remaining = Math.max(0, Math.round((cap - spent - reserved) * 1000) / 1000);
+      return {
+        total_cap: cap,
+        spent_units: spent,
+        reserved_units: reserved,
+        remaining_units: remaining,
+        conservative_job_max: conservativeJobMax,
+        can_cover_job: remaining >= conservativeJobMax,
+      };
+    },
+    reserve(amount = conservativeJobMax) {
+      const timestamp = clock().toISOString();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db.prepare("SELECT total_cap, spent_units, reserved_units FROM stylematch_trial_budget WHERE budget_id='global_trial'").get();
+        const cap = Number(row?.total_cap ?? totalCap);
+        const spent = Number(row?.spent_units ?? 0);
+        const reserved = Number(row?.reserved_units ?? 0);
+        const remaining = cap - spent - reserved;
+        if (remaining < amount) {
+          throw adapterError(
+            "全站試用預算不足以支付單次彩現上限，新生成已暫停。",
+            "TRIAL_BUDGET_EXHAUSTED",
+            429,
+            { total_cap: cap, spent_units: spent, reserved_units: reserved, remaining_units: remaining, required_units: amount }
+          );
+        }
+        db.prepare("UPDATE stylematch_trial_budget SET reserved_units = reserved_units + ?, updated_at = ? WHERE budget_id='global_trial'")
+          .run(amount, timestamp);
+        db.exec("COMMIT");
+        return { reserved_amount: amount, remaining_units: remaining - amount };
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+    release(amount = conservativeJobMax) {
+      if (amount <= 0) return;
+      const timestamp = clock().toISOString();
+      db.prepare("UPDATE stylematch_trial_budget SET reserved_units = MAX(0.0, reserved_units - ?), updated_at = ? WHERE budget_id='global_trial'")
+        .run(amount, timestamp);
+    },
+    settle(reservedAmount, actualSpend) {
+      const timestamp = clock().toISOString();
+      const spend = Math.max(0, Number(actualSpend) || 0);
+      const reserved = Math.max(0, Number(reservedAmount) || 0);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(`
+          UPDATE stylematch_trial_budget
+          SET reserved_units = MAX(0.0, reserved_units - ?),
+              spent_units = spent_units + ?,
+              updated_at = ?
+          WHERE budget_id='global_trial'
+        `).run(reserved, spend, timestamp);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    }
+  };
+}
+
+export function createWebDavSocketClient({ davSocketPath = DEFAULT_DAV_SOCKET_PATH, timeoutMs = 30000 } = {}) {
+  if (!davSocketPath) return null;
+  let defaultDavPrefix = "";
+
+  function request(method, reqPath, headers = {}, body = null) {
+    return new Promise((resolvePromise, reject) => {
+      let cleanPath = reqPath.startsWith("/") ? reqPath : `/${reqPath}`;
+      if (defaultDavPrefix && !cleanPath.startsWith("/dav/")) {
+        const prefix = defaultDavPrefix.endsWith("/") ? defaultDavPrefix : `${defaultDavPrefix}/`;
+        cleanPath = `${prefix}${cleanPath.replace(/^\//, "")}`;
+      }
+      const req = http.request({
+        socketPath: davSocketPath,
+        path: cleanPath,
+        method,
+        headers: {
+          ...headers,
+          ...(body ? { "Content-Length": Buffer.byteLength(body) } : {}),
+        },
+        timeout: timeoutMs,
+      }, (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const resBuffer = Buffer.concat(chunks);
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolvePromise({ statusCode: res.statusCode, headers: res.headers, body: resBuffer });
+          } else {
+            const err = new Error(`WebDAV HTTP ${res.statusCode}: ${resBuffer.toString("utf8").slice(0, 500)}`);
+            err.statusCode = res.statusCode;
+            err.code = "WEBDAV_REQUEST_FAILED";
+            reject(err);
+          }
+        });
+      });
+      req.on("error", (err) => {
+        const error = new Error(`WebDAV socket error on ${davSocketPath}: ${err.message}`);
+        error.code = "WEBDAV_SOCKET_ERROR";
+        error.cause = err;
+        reject(error);
+      });
+      req.on("timeout", () => {
+        req.destroy();
+        const err = new Error(`WebDAV socket request timed out after ${timeoutMs}ms`);
+        err.code = "WEBDAV_TIMEOUT";
+        reject(err);
+      });
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+
+  return {
+    davSocketPath,
+    setDavPrefix(prefix) { defaultDavPrefix = prefix; },
+    getDavPrefix() { return defaultDavPrefix; },
+    async putInput(relativePath, buffer, contentType = "image/png") {
+      await request("PUT", relativePath, { "Content-Type": contentType }, buffer);
+      return relativePath;
+    },
+    async getOutput(relativePath) {
+      const res = await request("GET", relativePath);
+      return res.body;
+    },
+    async ping() {
+      try {
+        const res = await request("GET", "/");
+        return res.statusCode >= 200 && res.statusCode < 400;
+      } catch {
+        return false;
+      }
+    }
+  };
+}
+
+/** The registered stdio command of the `videomcp` MCP app; fails loud when it is absent or disabled. */
+export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH) {
+  const envCmd = process.env.VIDEOMCP_COMMAND || process.env.VGPU_CLIENT_COMMAND;
+  if (envCmd) {
+    try {
+      const parsed = JSON.parse(envCmd);
+      if (Array.isArray(parsed) && parsed.length) return parsed.map(String);
+    } catch {
+      return envCmd.split(/\s+/).filter(Boolean);
+    }
+  }
+  if (existsSync("/usr/local/bin/vgpumcp-client")) {
+    const accountsRoot = process.env.VGPU_CLIENT_ACCOUNTS_ROOT || "/opt/stylematch-ai/config/accounts";
+    const ca = process.env.VGPU_CLIENT_CA || "/opt/stylematch-ai/config/server-ca.pem";
+    const server = process.env.VGPU_CLIENT_SERVER || "https://192.168.100.141:8100/mcp";
+    const davSocket = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || "/run/stylematch-ai/dav.sock";
+    const account = process.env.VGPU_CLIENT_ACCOUNT || "raw.sob.com.tw";
+    return [
+      "/usr/local/bin/vgpumcp-client",
+      "stdio",
+      "--accounts-root", accountsRoot,
+      "--ca", ca,
+      "--server", server,
+      "--dav-socket", davSocket,
+      "--account", account
+    ];
+  }
+  let registry;
+  try { registry = JSON.parse(readFileSync(mcpAppsPath, "utf8")); } catch (error) {
+    if (mcpAppsPath === MCP_APPS_PATH && existsSync("/opt/opencode-apps/videomcp/bin/videomcp-stdio")) {
+      return ["/opt/opencode-apps/videomcp/bin/videomcp-stdio"];
+    }
+    throw adapterError("The MCP app registry could not be read.", "VIDEOMCP_NOT_REGISTERED", 503, { path: mcpAppsPath, cause: error.message });
+  }
+  const app = registry?.apps?.videomcp;
+  if (!app || app.enabled === false || !Array.isArray(app.command) || !app.command.length) {
+    if (mcpAppsPath === MCP_APPS_PATH && existsSync("/opt/opencode-apps/videomcp/bin/videomcp-stdio")) {
+      return ["/opt/opencode-apps/videomcp/bin/videomcp-stdio"];
+    }
+    throw adapterError("The videomcp MCP app is not registered or is disabled.", "VIDEOMCP_NOT_REGISTERED", 503, { path: mcpAppsPath });
+  }
+  return app.command.map(String);
+}
+
+/**
+ * One long-lived MCP stdio client (JSON-RPC 2.0, newline-delimited). The child is spawned lazily on the first call and
+ * respawned only after it exits. A ToolResult of any class is data (structuredContent); only bridge/transport problems
+ * become errors, tagged with outcome_class so the caller can tell "nothing happened" from "unknown".
+ */
+export function createStdioMcpClient({ command, timeouts = {}, spawnOptions = {} } = {}) {
+  const defaultTimeout = timeouts.default ?? DEFAULT_TOOL_TIMEOUT_MS;
+  const runTimeout = timeouts.run ?? RUN_TOOL_TIMEOUT_MS;
+  let child = null;
+  let ready = null;
+  let nextId = 1;
+  let buffer = "";
+  const pending = new Map();
+
+  function failAll(error) {
+    for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
+    pending.clear();
+  }
+  function send(message) { child.stdin.write(`${JSON.stringify(message)}\n`); }
+  function rpc(method, params, timeoutMs, onTimeout) {
+    const id = nextId++;
+    return new Promise((resolvePromise, reject) => {
+      // A late answer to a timed-out id is dropped: the request's outcome stays unknown to the caller.
+      const timer = setTimeout(() => { pending.delete(id); reject(onTimeout()); }, timeoutMs);
+      pending.set(id, { resolve: resolvePromise, reject, timer });
+      send({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+  function onData(chunk) {
+    buffer += chunk;
+    for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      const entry = message.id == null ? null : pending.get(message.id);
+      if (!entry) continue;
+      pending.delete(message.id);
+      clearTimeout(entry.timer);
+      if (message.error) {
+        const outcomeClass = message.error.data?.class || "failed";
+        entry.reject(adapterError(`videomcp bridge error: ${message.error.message}`, outcomeClass === "indeterminate" ? "VIDEOMCP_INDETERMINATE" : "VIDEOMCP_BRIDGE_ERROR", 502, { outcome_class: outcomeClass, vmcp_code: message.error.data?.code || null, message: message.error.message }));
+      } else entry.resolve(message.result);
+    }
+  }
+  function start() {
+    const [file, ...args] = command || resolveVideoMcpCommand();
+    child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], ...spawnOptions });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", onData);
+    child.stderr.on("data", () => undefined);
+    const lost = (cause) => {
+      child = null; ready = null; buffer = "";
+      failAll(adapterError("videomcp stdio bridge exited.", "VIDEOMCP_INDETERMINATE", 502, { outcome_class: "indeterminate", cause }));
+    };
+    child.on("exit", (code, signal) => lost(`exit ${code ?? signal}`));
+    child.on("error", (error) => lost(error.message));
+    ready = rpc("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "stylematch-local-api", version: "1.0.0" } }, defaultTimeout,
+      () => adapterError("videomcp initialize timed out.", "VIDEOMCP_UNAVAILABLE", 503, { outcome_class: "not-run" }))
+      .then(() => { send({ jsonrpc: "2.0", method: "notifications/initialized" }); });
+    ready.catch(() => { if (child) child.kill(); });
+    return ready;
+  }
+
+  return {
+    get pid() { return child?.pid ?? null; },
+    async callTool(name, body) {
+      if (!child) start();
+      try { await ready; } catch (error) {
+        throw error.details?.outcome_class ? error : adapterError("videomcp is unavailable.", "VIDEOMCP_UNAVAILABLE", 503, { outcome_class: "not-run", cause: error.message });
+      }
+      const timeoutMs = name === "video_job_run" ? runTimeout : defaultTimeout;
+      const result = await rpc("tools/call", { name, arguments: body }, timeoutMs,
+        () => adapterError(`videomcp ${name} timed out after ${timeoutMs} ms.`, "VIDEOMCP_TIMEOUT", 504, { outcome_class: "indeterminate", tool: name, timeout_ms: timeoutMs }));
+      if (result?.structuredContent) return result.structuredContent;
+      try { return JSON.parse(result?.content?.[0]?.text); } catch {
+        throw adapterError("videomcp returned no ToolResult.", "VIDEOMCP_RESPONSE_INVALID", 502, { outcome_class: "indeterminate" });
+      }
+    },
+    close() { if (child) { child.stdin.end(); child.kill(); } },
+  };
+}
+
+export function createVideoMcpAdapter(db, options = {}) {
+  const dataDir = resolve(options.dataDir || ".");
+  // videomcp exports verified images only here (videomcp src/colab/pipeline.ts exportVerifiedImage).
+  const exportDir = resolve(options.exportDir || join(homedir(), "Pictures", "videomcp"));
+  const client = options.callTool ? null : createStdioMcpClient({ command: options.command, timeouts: options.timeouts });
+  const callTool = options.callTool || ((name, body) => client.callTool(name, body));
+  const runEnabled = options.runEnabled ?? process.env[RUN_ENABLED_ENV] === "true";
+  const quota = createDailyQuotaStore(db, options.quota);
+  const trialBudget = options.trialBudgetStore || createTrialBudgetStore(db, options.trialBudget);
+  const davSocketPath = options.davSocketPath || DEFAULT_DAV_SOCKET_PATH;
+  const webdavClient = options.webdavClient || (davSocketPath ? createWebDavSocketClient({ davSocketPath }) : null);
+  const conservativeJobMax = Number(options.conservativeJobMaxUnits) || CONSERVATIVE_JOB_MAX_UNITS;
+  const anonymousTrialEnabled = options.anonymousTrial !== false;
+  const lowChangeThreshold = Number.isFinite(options.lowChangeThreshold) ? options.lowChangeThreshold : LOW_CHANGE_RMSE_THRESHOLD;
+  // Mask-based staging stays off until vgpumcp reports interior-staging-colab deployed and validated.
+  const stagingEnabled = options.stagingEnabled ?? process.env[STAGING_ENABLED_ENV] === "true";
+  const stagingLowChangeThreshold = Number.isFinite(options.stagingLowChangeThreshold) ? options.stagingLowChangeThreshold : STAGING_LOW_CHANGE_RMSE_THRESHOLD;
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stylematch_video_render_jobs (
+      render_id TEXT PRIMARY KEY,
+      videomcp_job_id TEXT UNIQUE,
+      user_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      project_id TEXT,
+      status TEXT NOT NULL,
+      normalized_image_path TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      negative_prompt TEXT NOT NULL,
+      removed_terms TEXT NOT NULL DEFAULT '[]',
+      quota_day TEXT,
+      backend_result TEXT,
+      trace_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS stylematch_video_audit_log (
+      audit_id TEXT PRIMARY KEY,
+      render_id TEXT,
+      action TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      trace_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const renderColumns = new Set(db.prepare("PRAGMA table_info(stylematch_video_render_jobs)").all().map((column) => column.name));
+  for (const [name, definition] of [
+    ["request_id", "TEXT"],
+    ["account_id", "TEXT"],
+    ["receipt_code", "TEXT"],
+    ["output_path", "TEXT"],
+    ["output_sha256", "TEXT"],
+    ["settled_at", "TEXT"],
+    ["capability_token", "TEXT"],
+    ["reserved_units", "REAL DEFAULT 0"],
+    ["actual_cost_units", "REAL DEFAULT 0"],
+    ["webdav_input_path", "TEXT"],
+    ["render_mode", "TEXT"],
+    ["mask_path", "TEXT"],
+    ["mask_sha256", "TEXT"],
+  ]) {
+    if (!renderColumns.has(name)) db.exec(`ALTER TABLE stylematch_video_render_jobs ADD COLUMN ${name} ${definition}`);
+  }
+
+  const now = () => new Date().toISOString();
+  function audit(renderId, action, ctx, detail) {
+    db.prepare("INSERT INTO stylematch_video_audit_log VALUES (?,?,?,?,?,?,?)").run(`va_${randomUUID()}`, renderId, action, ctx.user_id || "anonymous", JSON.stringify(detail), ctx.trace_id || `tr_${Date.now()}`, now());
+  }
+  function requireOk(result, action) {
+    if (result?.status !== "ok" || !result.data) throw adapterError(`videomcp ${action} was refused.`, result?.code || "VIDEOMCP_REFUSED", 502, { result });
+    return result.data;
+  }
+  function decodeDataUrl(dataUrl) {
+    const match = String(dataUrl || "").match(/^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/u);
+    if (!match) throw adapterError("reference_image must be a JPEG, PNG, or WebP data URL.", "VIDEO_IMAGE_REQUIRED", 422);
+    const bytes = Buffer.from(match[1], "base64");
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw adapterError("Reference image must be between 1 byte and 20 MB.", "VIDEO_IMAGE_SIZE_INVALID", 413);
+    return bytes;
+  }
+  /** Staging consent must disclose exactly the reference plus the approved mask (role "mask", same digest) before we grant. */
+  function assertStagingDisclosure(disclosure, row) {
+    const masks = Array.isArray(disclosure?.images) ? disclosure.images.filter((image) => image?.role === "mask") : [];
+    const shas = Array.isArray(disclosure?.image_sha256) ? disclosure.image_sha256 : [];
+    if (disclosure?.images_leaving_host !== 2 || masks.length !== 1 || masks[0].sha256 !== row.mask_sha256 || shas[1] !== row.mask_sha256) {
+      throw adapterError("擺設範圍遮罩核對失敗，未送出任何圖片，請重設遮罩後再試。", "VIDEO_STAGING_DISCLOSURE_MISMATCH", 502, {
+        images_leaving_host: disclosure?.images_leaving_host ?? null, mask_images: masks.length, expected_mask_sha256: row.mask_sha256,
+      });
+    }
+  }
+  function assertStagingEnabled() {
+    if (!stagingEnabled) throw adapterError(`Mask-based staging is not enabled; ${STAGING_ENABLED_ENV} stays off until the staging backend is validated.`, "VIDEO_STAGING_DISABLED", 503);
+  }
+  /** The live interior-staging-colab descriptor; bounds come from it at request time, never from constants. */
+  async function stagingDescriptor() {
+    const result = await callTool("video_backends", {});
+    const list = Array.isArray(result?.data) ? result.data : [];
+    const descriptor = list.find((item) => item?.backend_id === STAGING_BACKEND);
+    if (result?.status !== "ok" || !descriptor) throw adapterError("The staging backend is not registered.", "VIDEO_STAGING_NOT_READY", 503, { backend: STAGING_BACKEND });
+    if (descriptor.readiness !== "ready") throw adapterError("The staging backend is not ready.", "VIDEO_STAGING_NOT_READY", 503, { backend: STAGING_BACKEND, readiness: descriptor.readiness, reasons: descriptor.readiness_reasons || [] });
+    return descriptor;
+  }
+  /** The user-approved mask: canonical 8-bit grey PNG on the normalized canvas, plus grow/feather/denoise from the live descriptor. */
+  async function prepareStaging(payload, directory, normalized) {
+    const match = String(payload.mask_image || "").match(/^data:image\/(?:png|webp);base64,([A-Za-z0-9+/=]+)$/u);
+    if (!match) throw adapterError("mask_image must be a PNG or WebP data URL.", "VIDEO_MASK_REQUIRED", 422);
+    const bytes = Buffer.from(match[1], "base64");
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw adapterError("Mask image must be between 1 byte and 20 MB.", "VIDEO_MASK_SIZE_INVALID", 413);
+    const sourcePath = join(directory, "mask-source");
+    const maskPath = join(directory, "mask.png");
+    writeFileSync(sourcePath, bytes, { mode: 0o600 });
+    const mask = canonicalizeMask({
+      sourcePath, outputPath: maskPath, expectedWidth: normalized.canvas.width, expectedHeight: normalized.canvas.height,
+      convertCommand: options.convertCommand, identifyCommand: options.identifyCommand,
+    });
+    const descriptor = await stagingDescriptor();
+    return { path: maskPath, mask, ...resolveStagingRender(descriptor) };
+  }
+
+  return {
+    quota,
+    trialBudget,
+    capabilities() {
+      return {
+        backend: VIDEOMCP_BACKEND,
+        daily_limit: DAILY_RENDER_LIMIT,
+        quota_time_zone: QUOTA_TIME_ZONE,
+        quota: quota.inspect(),
+        trial_budget: trialBudget.inspect(),
+        anonymous_trial_enabled: anonymousTrialEnabled,
+        authentication_required: !anonymousTrialEnabled,
+        member_tiers: RENDER_MEMBER_TIERS,
+        run_enabled: runEnabled,
+        run_enable_env: RUN_ENABLED_ENV,
+        run_requires_explicit_endpoint: true,
+        canvas: CANVAS_POLICY,
+        webdav_socket_enabled: Boolean(davSocketPath),
+        dav_socket_path: davSocketPath,
+        staging_enabled: stagingEnabled,
+        staging_backend: STAGING_BACKEND,
+        staging_enable_env: STAGING_ENABLED_ENV,
+      };
+    },
+    /** CPU-only suggested lower-room mask on the normalized canvas; nothing is staged and nothing is spent. */
+    suggestMask(payload = {}) {
+      assertStagingEnabled();
+      const directory = join(dataDir, "videomcp-mask-suggest", randomUUID());
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      try {
+        const sourcePath = join(directory, "source-image");
+        const normalizedPath = join(directory, "normalized.png");
+        writeFileSync(sourcePath, decodeDataUrl(payload.reference_image), { mode: 0o600 });
+        const normalized = normalizeReferenceImage({ sourcePath, outputPath: normalizedPath, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand });
+        const suggestion = suggestFloorMask({ referencePath: normalizedPath, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand });
+        const { mask_png: maskPng, ...meta } = suggestion;
+        return {
+          ...meta,
+          reference_sha256: normalized.sha256,
+          normalized_image: `data:image/png;base64,${readFileSync(normalizedPath).toString("base64")}`,
+          mask_image: `data:image/png;base64,${maskPng.toString("base64")}`,
+        };
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    async create(payload, ctx = {}, auth = {}) {
+      const isAnonymous = !auth?.authenticated || !ctx?.user_id || ctx.user_id === "anonymous" || ctx.user_id === "local-admin";
+      if (!isAnonymous) {
+        assertRenderIdentity(ctx, auth);
+      } else if (!anonymousTrialEnabled) {
+        throw adapterError("An authenticated user is required for online rendering.", "VIDEO_AUTH_REQUIRED", 401);
+      }
+      const effectiveUserId = isAnonymous ? "anonymous" : String(ctx.user_id);
+      const effectiveTenantId = isAnonymous ? "public_trial" : (String(ctx.tenant_id) || "public_trial");
+      const isStaging = payload.mode === "staging";
+      if (isStaging) assertStagingEnabled();
+
+      // Check trial budget before creating job
+      const budgetState = trialBudget.inspect();
+      if (!budgetState.can_cover_job) {
+        throw adapterError(
+          "全站試用預算剩餘額度不足以支付單次彩現上限，新生成已暫停。",
+          "TRIAL_BUDGET_EXHAUSTED",
+          429,
+          budgetState
+        );
+      }
+
+      const renderId = `render_${randomUUID()}`;
+      const directory = join(dataDir, "videomcp-renders", renderId);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const sourcePath = join(directory, "source-image");
+      const normalizedPath = join(directory, "normalized.png");
+      writeFileSync(sourcePath, decodeDataUrl(payload.reference_image), { mode: 0o600 });
+      const normalized = normalizeReferenceImage({ sourcePath, outputPath: normalizedPath, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand });
+      // Strength is chosen on the server per mode; only headquarter may override denoise, the sweep or the render schedule.
+      const isAdmin = ctx.member_tier === "headquarter";
+      if ((payload.denoise != null || payload.denoise_sweep != null || payload.render != null) && !isAdmin) {
+        throw adapterError("Only administrators may override denoise.", "VIDEO_DENOISE_FORBIDDEN", 403, { member_tier: ctx.member_tier || null });
+      }
+      const staging = isStaging ? await prepareStaging(payload, directory, normalized) : null;
+      const composed = buildRenderPrompt({
+        style_id: payload.style_id ?? payload.style,
+        room: payload.room ?? payload.space,
+        free_text: payload.free_text ?? payload.prompt,
+        negative_prompt: payload.negative_prompt,
+        // Staging regenerates only the mask area: item-naming furnish prompt, no floor-preservation wording.
+        mode: isStaging ? "furnish" : payload.mode,
+        staging: isStaging,
+      });
+      const strength = staging ? { denoise: staging.denoise, render: staging.render } : selectRenderStrength(composed.mode);
+      const denoiseList = resolveDenoiseList(payload, strength.denoise, staging ? staging.denoise_bounds : DENOISE_BOUNDS);
+      const renderSettings = isAdmin && payload.render && typeof payload.render === "object" ? payload.render : strength.render;
+      const renderMode = isStaging ? "staging" : composed.mode;
+      const prompt = filterLightingTerms(composed.prompt);
+      const negative = filterLightingTerms(composed.negative_prompt);
+      if (!prompt.filtered) throw adapterError("The style prompt is empty after protected-lighting terms are removed.", "VIDEO_PROMPT_EMPTY", 422);
+      audit(renderId, "video.image.normalized", ctx, normalized);
+      audit(renderId, "video.prompt.filtered", ctx, { removed: [...prompt.removed, ...negative.removed] });
+      audit(renderId, "video.prompt.composed", ctx, { style_id: composed.style_id, room_key: composed.room_key, mode: renderMode, denoise: denoiseList, render: renderSettings, ...(staging ? { mask_sha256: staging.mask.sha256, mask_coverage: staging.mask.coverage } : {}) });
+
+      let referenceImages = [normalizedPath];
+      let maskImage = staging ? staging.path : null;
+      let davInputPath = null;
+      if (webdavClient) {
+        let prefix = webdavClient.getDavPrefix();
+        try {
+          const ws = await callTool("vgpumcp_cache_provision", {});
+          if (ws?.data?.dav_path) {
+            prefix = ws.data.dav_path;
+            webdavClient.setDavPrefix(prefix);
+          }
+        } catch {
+          // Provisioning not supported or already provisioned
+        }
+        const relPath = `inputs/${renderId}.png`;
+        davInputPath = prefix ? `${prefix}${relPath}` : relPath;
+        await webdavClient.putInput(davInputPath, readFileSync(normalizedPath));
+        referenceImages = [relPath];
+        if (staging) {
+          const maskRel = `inputs/${renderId}_mask.png`;
+          await webdavClient.putInput(prefix ? `${prefix}${maskRel}` : maskRel, readFileSync(staging.path));
+          maskImage = maskRel;
+        }
+      }
+
+      let result;
+      try {
+        result = await callTool("video_job_create", {
+          backend: staging ? STAGING_BACKEND : VIDEOMCP_BACKEND, gpu_shape: "L4", reference_images: referenceImages,
+          ...(staging ? { mask_image: maskImage } : {}),
+          clips: denoiseList.map((denoise) => ({ prompt: prompt.filtered, negative_prompt: negative.filtered, denoise, ...(payload.seed == null ? {} : { seed: payload.seed }) })),
+          render: renderSettings, exec_timeout_seconds: staging ? staging.exec_timeout_seconds : (payload.exec_timeout_seconds || 1800), high_memory: false,
+        });
+      } catch (error) {
+        audit(renderId, "video.job.create_failed", ctx, { error: error.message, code: error.code, details: error.details });
+        throw adapterError(`videomcp job creation failed: ${error.message}`, error.code || "VIDEOMCP_CREATE_FAILED", error.status || 502, { outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message });
+      }
+      if (staging && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
+        audit(renderId, "video.job.create_refused", ctx, { code: result.code, message: result.message ?? null, details: result.data ?? null });
+        throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
+      }
+      const data = requireOk(result, "job creation");
+      const jobId = data.job_id;
+      // The staged mask must be the exact bytes the user approved; vgpumcp echoes its digest in data.mask.
+      if (staging && data.mask?.sha256 !== staging.mask.sha256) {
+        audit(renderId, "video.job.mask_digest_mismatch", ctx, { videomcp_job_id: jobId, expected: staging.mask.sha256, served: data.mask ?? null });
+        throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId });
+      }
+      const at = now();
+      const capabilityToken = generateCapabilityToken();
+
+      db.prepare(`INSERT INTO stylematch_video_render_jobs
+        (render_id,videomcp_job_id,user_id,tenant_id,project_id,status,normalized_image_path,prompt,negative_prompt,removed_terms,quota_day,backend_result,trace_id,capability_token,reserved_units,webdav_input_path,render_mode,mask_path,mask_sha256,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(renderId, jobId, effectiveUserId, effectiveTenantId, payload.project_id || null, "awaiting_authorization", normalizedPath, prompt.filtered, negative.filtered, JSON.stringify([...prompt.removed, ...negative.removed]), null, JSON.stringify(result), ctx.trace_id || `tr_${Date.now()}`, capabilityToken, 0.0, davInputPath, renderMode, staging?.path ?? null, staging?.mask.sha256 ?? null, at, at);
+      audit(renderId, "video.job.created", ctx, { videomcp_job_id: jobId, capability_token: capabilityToken });
+      return {
+        render_id: renderId,
+        capability_token: capabilityToken,
+        videomcp_job_id: jobId,
+        status: "awaiting_authorization",
+        normalization: normalized,
+        removed_terms: [...prompt.removed, ...negative.removed],
+        mode: renderMode,
+        denoise: denoiseList,
+        ...(staging ? { mask: staging.mask } : {}),
+      };
+    },
+    async authorizeAndRun(renderId, ctx = {}, auth = {}, optionsCall = {}) {
+      if (!runEnabled) throw adapterError(`Billable online rendering is disabled; set ${RUN_ENABLED_ENV}=true to enable it.`, "VIDEO_RUN_DISABLED", 503);
+      const capabilityToken = optionsCall.capabilityToken || ctx?.capabilityToken;
+      const row = ownedRow(renderId, ctx, capabilityToken);
+      if (row.status !== "awaiting_authorization") throw adapterError("Video render is not awaiting authorization.", "VIDEO_RENDER_STATE_INVALID", 409, { status: row.status });
+
+      let quotaReservation = null;
+      if (options.quota || !optionsCall.bypassDailyQuota) {
+        try { quotaReservation = quota.reserve(); } catch (error) {
+          audit(renderId, "video.quota.refused", ctx, { code: error.code, ...error.details });
+          throw error;
+        }
+      }
+      let budgetReservation;
+      try {
+        budgetReservation = trialBudget.reserve(conservativeJobMax);
+      } catch (error) {
+        if (quotaReservation) quota.release(quotaReservation.day);
+        audit(renderId, "video.budget.refused", ctx, { code: error.code, ...error.details });
+        throw error;
+      }
+      audit(renderId, "video.budget.reserved", ctx, { budget: budgetReservation, quota: quotaReservation });
+      db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=? WHERE render_id=?").run(budgetReservation.reserved_amount, renderId);
+
+      let requestData;
+      let runResult;
+      let runAttempted = false;
+      try {
+        requestData = requireOk(await callTool("video_consent_request", { job_id: row.videomcp_job_id }), "consent request");
+        if (row.render_mode === "staging") assertStagingDisclosure(requestData.disclosure, row);
+        const grantData = requireOk(await callTool("video_consent_grant", { request_id: requestData.request_id }), "consent grant");
+        runAttempted = true;
+        runResult = await callTool("video_job_run", { job_id: row.videomcp_job_id, consent_token: grantData.token });
+        if (runResult?.status !== "ok") throw adapterError("videomcp run was refused.", runResult?.code || "VIDEOMCP_RUN_REFUSED", 502, { result: runResult });
+      } catch (error) {
+        // A transport failure/timeout on video_job_run is unknown, not refused: keep the reservation.
+        // Refused (quota returned): failed before video_job_run, a ToolResult refusal from it, or a bridge error that
+        // never reached the daemon (outcome_class not-run). A timeout/lost bridge on video_job_run stays unknown.
+        const refused = !runAttempted || runResult !== undefined || error.details?.outcome_class === "not-run";
+        if (refused) {
+          trialBudget.release(budgetReservation.reserved_amount);
+          if (quotaReservation) quota.release(quotaReservation.day);
+          db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=0 WHERE render_id=?").run(renderId);
+        }
+        const requestId = requestData?.request_id ?? null;
+        const accountId = requestData?.disclosure?.account_id ?? null;
+        const newStatus = refused ? "awaiting_authorization" : "unknown";
+        db.prepare("UPDATE stylematch_video_render_jobs SET status=?,quota_day=?,request_id=?,account_id=?,backend_result=?,updated_at=? WHERE render_id=?")
+          .run(newStatus, refused ? null : (quotaReservation?.day || null), requestId, accountId, JSON.stringify(error.details || { message: error.message }), now(), renderId);
+        audit(renderId, refused ? "video.job.run_refused" : "video.job.run_unknown", ctx, {
+          code: error.code,
+          request_id: requestId,
+          account: accountId,
+          budget_released: refused,
+          reserved_held: !refused,
+          details: error.details || null
+        });
+        throw error;
+      }
+      const accountId = requestData.disclosure?.account_id ?? null;
+      db.prepare("UPDATE stylematch_video_render_jobs SET status='running',quota_day=?,request_id=?,account_id=?,backend_result=?,updated_at=? WHERE render_id=?")
+        .run(quotaReservation?.day || null, requestData.request_id, accountId, JSON.stringify(runResult), now(), renderId);
+      audit(renderId, "video.job.run_authorized", ctx, { request_id: requestData.request_id, account: accountId, max_cost_units: requestData.disclosure?.max_cost_units ?? null, budget: budgetReservation, run: runResult });
+      return { render_id: renderId, status: "running", budget: budgetReservation, quota: quotaReservation, disclosure: requestData, backend: runResult };
+    },
+    async status(renderId, ctx = {}, auth = {}, optionsCall = {}) {
+      const capabilityToken = optionsCall.capabilityToken || ctx?.capabilityToken;
+      const row = ownedRow(renderId, ctx, capabilityToken);
+      // Terminal rows are never re-polled; awaiting_authorization has no videomcp run to observe.
+      if (TERMINAL_STATUSES.has(row.status) || row.status === "awaiting_authorization") return serializeRow(row, { polled: false });
+      let result;
+      try {
+        result = await callTool("video_job_status", { job_id: row.videomcp_job_id });
+      } catch (error) {
+        // Transport failure or timeout: the job's state is unknown, never failed; the next poll resumes.
+        markPolled(renderId, "unknown", { transport_error: error.code, details: error.details || null });
+        return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, transport_error: error.code });
+      }
+      const decision = classifyStatus(result);
+      if (!decision.final) {
+        markPolled(renderId, decision.status, result);
+        return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, backend: result });
+      }
+      const receipt = result.data.result;
+      let outcome = { status: decision.status, code: receipt?.code ?? result.code ?? null, output: null, verification: null };
+      let change = null;
+      if (decision.status === "completed") {
+        const retrieved = await retrieveOutput(renderId, receipt, row, result);
+        outcome = { ...outcome, ...retrieved };
+        if (outcome.status === "completed") {
+          change = assessChange(renderId, row, retrieved.copies);
+          if (change.low_change) outcome = { ...outcome, status: "low_change", code: "STYLEMATCH_LOW_CHANGE" };
+        }
+      }
+      const receiptData = receipt?.data && typeof receipt.data === "object" ? receipt.data : {};
+      const spend = receiptData.spend?.data && typeof receiptData.spend.data === "object" ? receiptData.spend.data : null;
+      const accountId = receiptData.account_id ?? row.account_id ?? null;
+      const actualSpend = spend?.spent_units ?? 0;
+      const reservedUnits = Number(row.reserved_units || conservativeJobMax);
+      const at = now();
+      // Settled-once guard: only the transition out of a non-terminal state writes, so the audit row is written exactly once.
+      const changed = db.prepare(`UPDATE stylematch_video_render_jobs SET status=?,receipt_code=?,account_id=?,output_path=?,output_sha256=?,actual_cost_units=?,backend_result=?,settled_at=?,updated_at=?
+        WHERE render_id=? AND status IN ('running','unknown')`)
+        .run(outcome.status, outcome.code, accountId, outcome.output?.path ?? null, outcome.output?.sha256 ?? null, actualSpend, JSON.stringify(result), at, at, renderId);
+      if (Number(changed.changes) === 1) {
+        let quotaReleased = false;
+        if (outcome.status === "completed") {
+          trialBudget.settle(reservedUnits, actualSpend);
+        } else if (["failed", "failed_verification", "low_change"].includes(outcome.status)) {
+          // The reservation is always returned; real GPU spend stays booked against the site budget so it is not undercounted.
+          if (actualSpend > 0) {
+            trialBudget.settle(reservedUnits, actualSpend);
+          } else {
+            trialBudget.release(reservedUnits);
+          }
+          // No usable render: the daily slot goes back so the user can retry the same day.
+          if (row.quota_day) { quota.release(row.quota_day); quotaReleased = true; }
+        }
+        audit(renderId, "video.job.settled", ctx, {
+          status: outcome.status, receipt_status: receipt?.status ?? null, receipt_code: outcome.code,
+          request_id: row.request_id ?? null, account: accountId,
+          actual_cost: actualSpend, actual_cost_method: spend?.method ?? null, spend_code: receiptData.spend?.code ?? null,
+          videomcp_job_id: row.videomcp_job_id, output_sha256: outcome.output?.sha256 ?? null, verification: outcome.verification,
+          change, quota_released: quotaReleased,
+        });
+      }
+      return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, backend: result });
+    },
+    /** Bytes of the locally copied, sha256-verified artefact (after) or the normalized reference (before). */
+    readImage(renderId, ctx = {}, kind, auth = {}, optionsCall = {}) {
+      const capabilityToken = optionsCall.capabilityToken || ctx?.capabilityToken;
+      const row = ownedRow(renderId, ctx, capabilityToken);
+      if (kind === "before") return { bytes: readFileSync(row.normalized_image_path), contentType: "image/png" };
+      if (row.status !== "completed" || !row.output_path) throw adapterError("Rendered image is not available.", "VIDEO_OUTPUT_NOT_READY", 409, { status: row.status });
+      const bytes = readFileSync(row.output_path);
+      if (sha256Hex(bytes) !== row.output_sha256) throw adapterError("Local render copy no longer matches its verified sha256.", "VIDEO_OUTPUT_TAMPERED", 500);
+      return { bytes, contentType: "image/png" };
+    },
+    manualSettleUnknown(renderId, { action = "release", actualSpend = 0, ctx = {} } = {}) {
+      const row = db.prepare("SELECT * FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
+      if (!row) throw adapterError("Render job not found.", "VIDEO_RENDER_NOT_FOUND", 404);
+      if (row.status !== "unknown") throw adapterError("Only unknown jobs can be manually settled.", "VIDEO_RENDER_NOT_UNKNOWN", 409, { status: row.status });
+      const reserved = Number(row.reserved_units || 0);
+      const at = now();
+      if (action === "spend") {
+        trialBudget.settle(reserved, actualSpend);
+        db.prepare("UPDATE stylematch_video_render_jobs SET status='settled_manual',actual_cost_units=?,updated_at=? WHERE render_id=?")
+          .run(actualSpend, at, renderId);
+      } else {
+        trialBudget.release(reserved);
+        db.prepare("UPDATE stylematch_video_render_jobs SET status='released_manual',updated_at=? WHERE render_id=?")
+          .run(at, renderId);
+      }
+      audit(renderId, "video.job.manual_settled", ctx, { action, reserved, actualSpend });
+      return { render_id: renderId, status: action === "spend" ? "settled_manual" : "released_manual", reserved_units: 0 };
+    },
+    close() { client?.close(); },
+  };
+
+  function ownedRow(renderId, ctx = {}, capabilityToken = null) {
+    const row = db.prepare("SELECT * FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
+    if (!row) throw adapterError("Video render was not found.", "VIDEO_RENDER_NOT_FOUND", 404);
+    if (capabilityToken && compareCapabilityTokens(row.capability_token, capabilityToken)) {
+      return row;
+    }
+    if (ctx?.user_id && row.user_id === ctx.user_id) {
+      if (!ctx.tenant_id || row.tenant_id === ctx.tenant_id) return row;
+    }
+    if (ctx?.user_id && row.user_id !== ctx.user_id) {
+      throw adapterError("Only the authenticated creator or capability holder may access this render.", "VIDEO_RENDER_FORBIDDEN", 403);
+    }
+    throw adapterError("Video render was not found.", "VIDEO_RENDER_NOT_FOUND", 404);
+  }
+  function markPolled(renderId, status, backend) {
+    db.prepare("UPDATE stylematch_video_render_jobs SET status=?,backend_result=?,updated_at=? WHERE render_id=? AND status IN ('running','unknown')").run(status, JSON.stringify(backend), now(), renderId);
+  }
+  function serializeRow(row, extra) {
+    return {
+      render_id: row.render_id, videomcp_job_id: row.videomcp_job_id, status: row.status, final: TERMINAL_STATUSES.has(row.status),
+      ...(row.status === "low_change" ? { message: LOW_CHANGE_MESSAGE } : {}),
+      receipt_code: row.receipt_code ?? null, request_id: row.request_id ?? null, account: row.account_id ?? null,
+      output_sha256: row.output_sha256 ?? null, settled_at: row.settled_at ?? null, reserved_units: row.reserved_units ?? 0,
+      actual_cost_units: row.actual_cost_units ?? null, ...extra,
+    };
+  }
+  /** Copy every ok clip out of videomcp's export directory into the render directory and re-verify its sha256. */
+  async function retrieveOutput(renderId, receipt, row, backendResult = null) {
+    const clips = Array.isArray(receipt?.data?.clips) ? receipt.data.clips.filter((clip) => clip?.status === "ok") : [];
+    const fail = (reason, details = {}) => ({ status: "failed_verification", output: null, verification: { ok: false, reason, ...details } });
+    if (!clips.length) return fail("receipt lists no ok clip path");
+    const directory = join(dataDir, "videomcp-renders", renderId);
+    const copies = [];
+    const wsOutputs = backendResult?.data?.workspace_outputs;
+    for (const clip of clips) {
+      if (typeof clip.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(clip.sha256)) return fail("receipt carries no sha256 for the clip", { clip: clip.index ?? null });
+      const destination = join(directory, `output_clip_${Number(clip.index) || copies.length + 1}.png`);
+      let bytes;
+      if (webdavClient) {
+        try {
+          const rowPrefix = row.webdav_input_path?.match(/^(\/dav\/[^/]+\/)/)?.[1];
+          if (rowPrefix) webdavClient.setDavPrefix(rowPrefix);
+          else if (!webdavClient.getDavPrefix()) {
+            try {
+              const ws = await callTool("vgpumcp_cache_provision", {});
+              if (ws?.data?.dav_path) webdavClient.setDavPrefix(ws.data.dav_path);
+            } catch {}
+          }
+          let targetPath = clip.path;
+          if (typeof targetPath !== "string" || targetPath.startsWith("/") || !targetPath.startsWith("outputs/")) {
+            const fileName = wsOutputs?.files?.find((f) => f.startsWith(`clip_${clip.index}`)) || `clip_${clip.index || 1}.png`;
+            const dir = wsOutputs?.directory || `outputs/${row.videomcp_job_id}`;
+            targetPath = `${dir}/${fileName}`.replace(/^\//, "");
+          }
+          bytes = await webdavClient.getOutput(targetPath);
+        } catch (err) {
+          return fail("webdav output retrieval failed", { clip: clip.index ?? null, path: clip.path, error: err.message });
+        }
+        writeFileSync(destination, bytes);
+      } else {
+        const source = typeof clip.path === "string" ? resolve(clip.path) : null;
+        const inside = source && isAbsolute(clip.path) && !relative(exportDir, source).startsWith("..") && relative(exportDir, source) !== "";
+        if (!inside) return fail("clip path is missing or outside the videomcp export directory", { clip: clip.index ?? null, path: clip.path ?? null });
+        if (!existsSync(source)) return fail("exported file is missing", { clip: clip.index ?? null, path: source });
+        copyFileSync(source, destination);
+        bytes = readFileSync(destination);
+      }
+      const actual = sha256Hex(bytes);
+      if (actual !== clip.sha256) return fail("sha256 mismatch", { clip: clip.index ?? null, expected: clip.sha256, actual });
+      copies.push({ path: destination, sha256: actual });
+    }
+    return { status: "completed", output: copies[0], copies, verification: { ok: true, clips: copies.length } };
+  }
+  /** RMSE of every clip against the normalized input; low_change when no measured clip reaches the threshold. */
+  function assessChange(renderId, row, copies = []) {
+    const directory = join(dataDir, "videomcp-renders", renderId);
+    // Staging keeps the unmasked pixels by design, so its change is measured inside the mask only.
+    const masked = row.render_mode === "staging" && Boolean(row.mask_path);
+    const threshold = masked ? stagingLowChangeThreshold : lowChangeThreshold;
+    const clips = copies.map((copy, index) => ({
+      index: index + 1,
+      rmse: masked
+        ? measureMaskedChangeRmse({ inputPath: row.normalized_image_path, outputPath: copy.path, maskPath: row.mask_path, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand })
+        : measureChangeRmse({
+          inputPath: row.normalized_image_path, outputPath: copy.path, probePath: join(directory, `rmse_probe_${index + 1}.png`),
+          compareCommand: options.compareCommand, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand,
+        }),
+    }));
+    const measured = clips.map((clip) => clip.rmse).filter((value) => value != null);
+    const maxRmse = measured.length ? Math.max(...measured) : null;
+    // An unmeasurable comparison never blocks a verified render.
+    return { scope: masked ? "mask" : "image", threshold, clips, max_rmse: maxRmse, low_change: maxRmse != null && maxRmse < threshold };
+  }
+}
+
+function sha256Hex(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+
+/**
+ * video_job_status -> local status. Only a final receipt stops polling:
+ * final + ok -> completed (pending output verification); final + failed/not-run/empty -> failed (receipt code kept);
+ * undecided codes, an indeterminate receipt, a final record without a readable receipt, or a non-ok status call -> unknown.
+ */
+export function classifyStatus(result) {
+  const data = result?.data && typeof result.data === "object" ? result.data : {};
+  if (UNDECIDED_CODES.has(result?.code) || result?.status === "indeterminate") return { final: false, status: "unknown" };
+  if (result?.status !== "ok") return { final: false, status: "unknown" };
+  if (data.final !== true) return { final: false, status: "running" };
+  const receipt = data.result;
+  if (!receipt || typeof receipt !== "object" || UNDECIDED_CODES.has(receipt.code)) return { final: false, status: "unknown" };
+  if (receipt.status === "ok") return { final: true, status: "completed" };
+  if (["failed", "not-run", "empty"].includes(receipt.status)) return { final: true, status: "failed" };
+  return { final: false, status: "unknown" };
+}
