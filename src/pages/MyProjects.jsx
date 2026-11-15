@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BriefcaseBusiness, CheckCircle2, Crown, Download, FileText, LockKeyhole, Upload, Users } from "lucide-react";
+import { ArrowRight, BriefcaseBusiness, CheckCircle2, Cloud, CloudUpload, Crown, Download, FileText, LockKeyhole, LogIn, RefreshCw, Upload, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { encodeLocalDatabase } from "@/lib/localMediaEnvelope";
 import { readLatestImportBackup } from '@/lib/importBackup';
 import { readActivePlan, setActivePlan } from "@/lib/planAccess";
 import { createPageUrl } from "@/utils";
+import { useAuth } from "@/lib/authContext";
 
 const plans = [
   { id: "free", name: "免費體驗", price: "免費", limit: "1 個專案", features: ["風格測驗", "基礎需求保存"] },
@@ -45,11 +46,38 @@ function downloadJson(payload, filename) {
 }
 
 export default function MyProjects() {
+  const { user, isAuthenticated, openAuthModal, syncUserProjects } = useAuth();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const [planId, setPlanId] = useState(readActivePlan);
   const [dataTransferStatus, setDataTransferStatus] = useState(null);
   const [importBusy, setImportBusy] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudMessage, setCloudMessage] = useState(null);
   const fileInputRef = useRef(null);
+
+  const handleSyncToCloud = async () => {
+    if (!isAuthenticated) {
+      openAuthModal("login");
+      return;
+    }
+    setCloudSyncing(true);
+    setCloudMessage(null);
+    try {
+      const allData = localStore.getAll();
+      const res = await syncUserProjects(allData.projects || [], allData.styleTests || []);
+      setCloudMessage({
+        type: "success",
+        text: `專案已成功同步至雲端帳號！寫入 ${res.imported?.projects || 0} 個專案與 ${res.imported?.styleTests || 0} 筆風格測驗。`,
+      });
+    } catch (err) {
+      setCloudMessage({
+        type: "error",
+        text: err.message || "同步雲端失敗，請稍後再試。",
+      });
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
 
   useEffect(() => {
     const refresh = () => setDatabase(localStore.getAll());
@@ -102,6 +130,58 @@ export default function MyProjects() {
           <h1 className="mt-4 text-3xl font-bold text-stone-950">我的專案與會員權限控台</h1>
           <p className="mt-2 text-stone-600">管理 StyleMatch 方案、裝修需求、圖片、設計提案與團隊權限。</p>
         </header>
+
+        {/* Cloud Account Sync Card */}
+        <section className="mb-5 rounded-lg border border-amber-200 bg-amber-50/70 p-4 shadow-sm">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-md bg-amber-600 p-2 text-white">
+                <Cloud className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="font-semibold text-stone-900">
+                  {isAuthenticated && user
+                    ? `雲端會員帳號空間：${user.name || user.email}`
+                    : "雲端帳號同步與多裝置存取"}
+                </p>
+                <p className="mt-0.5 text-xs text-stone-600">
+                  {isAuthenticated && user
+                    ? "您的專案可一鍵同步儲存至專屬雲端帳號，享有防遺失備份與跨設備存取。"
+                    : "登入會員帳號後，可將此瀏覽器的本機專案一鍵上傳至雲端空間，不再受限於單一設備。"}
+                </p>
+                {cloudMessage && (
+                  <p className={`mt-1.5 text-xs font-medium ${cloudMessage.type === "error" ? "text-rose-700" : "text-emerald-700"}`}>
+                    {cloudMessage.text}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {isAuthenticated && user ? (
+                <Button
+                  onClick={handleSyncToCloud}
+                  disabled={cloudSyncing}
+                  size="sm"
+                  className="bg-stone-900 text-white hover:bg-stone-800 text-xs shrink-0"
+                >
+                  {cloudSyncing ? (
+                    <><RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" />同步中...</>
+                  ) : (
+                    <><CloudUpload className="mr-1.5 h-3.5 w-3.5" />同步本機專案至雲端</>
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => openAuthModal("login")}
+                  size="sm"
+                  className="bg-stone-900 text-white hover:bg-stone-800 text-xs shrink-0"
+                >
+                  <LogIn className="mr-1.5 h-3.5 w-3.5" />登入以同步雲端
+                </Button>
+              )}
+            </div>
+          </div>
+        </section>
 
         <section className="mb-5 border border-stone-200 bg-white p-4">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">

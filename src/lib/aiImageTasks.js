@@ -1,25 +1,33 @@
-import { API_ORIGIN, localDevelopmentToken } from './deploymentConfig.js';
+import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from './deploymentConfig.js';
 import { taskImageDataUrl } from './aiTaskImage.js';
 const API_BASE = `${API_ORIGIN}/api/v1`;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-export const aiTaskHeaders = ({ idempotencyKey, purpose, caseCode = "*" }) => ({
-  "Content-Type": "application/json",
-  Authorization: `Bearer ${localDevelopmentToken()}`,
-  "X-Tenant-Id": "tenant_local_tigi",
-  "X-Organization-Id": "org_local_headquarter",
-  "X-User-Id": "stylematch-local-user",
-  "X-Member-Tier": "certified_member",
-  "X-Certified-Member-Type": "designer",
-  "X-Case-Role": "designer",
-  "X-Server-Role": "headquarter",
-  "X-Case-Authorization": caseCode || "*",
-  "X-Purpose": purpose,
-  "X-Consent-Ref": "consent_stylematch_local",
-  "X-Trace-Id": `stylematch-${crypto.randomUUID()}`,
-  "Idempotency-Key": idempotencyKey,
-});
+export const aiTaskHeaders = ({ idempotencyKey, purpose, caseCode = "*" }) => {
+  let token = "";
+  try {
+    token = localDevelopmentToken();
+  } catch {
+    token = "";
+  }
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    "X-Tenant-Id": "tenant_local_tigi",
+    "X-Organization-Id": "org_local_headquarter",
+    "X-User-Id": "stylematch-local-user",
+    "X-Member-Tier": "certified_member",
+    "X-Certified-Member-Type": "designer",
+    "X-Case-Role": "designer",
+    "X-Server-Role": "headquarter",
+    "X-Case-Authorization": caseCode || "*",
+    "X-Purpose": purpose,
+    "X-Consent-Ref": "consent_stylematch_local",
+    "X-Trace-Id": `stylematch-${crypto.randomUUID()}`,
+    "Idempotency-Key": idempotencyKey,
+  };
+};
 
 async function readResponse(response) {
   const payload = await response.json().catch(() => ({}));
@@ -27,6 +35,7 @@ async function readResponse(response) {
     const error = new Error(payload.message || `AI task request failed (${response.status}).`);
     error.code = payload.code || "AI_TASK_REQUEST_FAILED";
     error.status = response.status;
+    notifyMemberGate(error.code);
     throw error;
   }
   return payload;
@@ -53,7 +62,7 @@ export async function createAndWaitForImageTask({
   const headers = aiTaskHeaders({ idempotencyKey, purpose, caseCode: project?.case_code || "*" });
   const created = await readResponse(await fetch(`${API_BASE}/ai/image-tasks`, {
     method: "POST",
-    headers,
+    headers: { ...headers, ...memberAuthHeaders() },
     body: JSON.stringify({
       prompt,
       ...(seed !== undefined ? { seed } : {}),

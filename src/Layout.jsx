@@ -4,13 +4,17 @@ import {
   BadgeDollarSign,
   BriefcaseBusiness,
   Camera,
+  CheckCircle2,
   ChevronDown,
   Home,
   Layers3,
+  LogIn,
+  LogOut,
   Menu,
   Palette,
   PenTool,
   Sparkles,
+  User,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -25,6 +29,7 @@ import {
 import { isBusinessPlan, PLAN_CHANGE_EVENT, readActivePlan } from "@/lib/planAccess";
 import { createPageUrl } from "@/utils";
 import KnowledgeChat from "@/components/knowledge/KnowledgeChat";
+import { useAuth } from "@/lib/authContext";
 
 const generalNavigation = [
   { title: "首頁", url: createPageUrl("Home"), icon: Home },
@@ -47,6 +52,7 @@ export default function Layout({ children }) {
   const [planId, setPlanId] = useState(readActivePlan);
   const hasBusinessAccess = isBusinessPlan(planId);
   const isBusinessPage = businessNavigation.some((item) => item.url === location.pathname);
+  const { user, isAuthenticated, openAuthModal, logout } = useAuth();
 
   useEffect(() => {
     const refreshPlan = () => setPlanId(readActivePlan());
@@ -66,15 +72,91 @@ export default function Layout({ children }) {
             <div><span className="block text-lg font-semibold leading-tight">StyleMatch AI</span><span className="block text-xs text-stone-500">裝修前 AI 規劃</span></div>
           </Link>
 
-          <nav className="hidden items-center gap-1 lg:flex" aria-label="網站主選單">
-            {generalNavigation.map((item) => <Link key={item.title} to={item.url} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
-            {hasBusinessAccess && (
+          <div className="hidden items-center gap-3 lg:flex">
+            <nav className="flex items-center gap-1" aria-label="網站主選單">
+              {generalNavigation.map((item) => <Link key={item.title} to={item.url} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
+              {hasBusinessAccess && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><Button variant="ghost" className={isBusinessPage ? "bg-amber-100 text-amber-900" : "text-stone-600"}><Layers3 className="mr-2 h-4 w-4" />商業工具<ChevronDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56"><DropdownMenuLabel>商業方案專用</DropdownMenuLabel><DropdownMenuSeparator />{businessNavigation.map((item) => <DropdownMenuItem key={item.title} asChild><Link to={item.url} className="flex cursor-pointer items-center gap-2"><item.icon className="h-4 w-4" />{item.title}</Link></DropdownMenuItem>)}</DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </nav>
+
+            <div className="h-5 w-px bg-stone-200" />
+
+            {/* Member status / Auth buttons */}
+            {isAuthenticated && user ? (
               <DropdownMenu>
-                <DropdownMenuTrigger asChild><Button variant="ghost" className={isBusinessPage ? "bg-amber-100 text-amber-900" : "text-stone-600"}><Layers3 className="mr-2 h-4 w-4" />商業工具<ChevronDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56"><DropdownMenuLabel>商業方案專用</DropdownMenuLabel><DropdownMenuSeparator />{businessNavigation.map((item) => <DropdownMenuItem key={item.title} asChild><Link to={item.url} className="flex cursor-pointer items-center gap-2"><item.icon className="h-4 w-4" />{item.title}</Link></DropdownMenuItem>)}</DropdownMenuContent>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-full hover:bg-stone-100 border border-stone-200 shadow-sm">
+                    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
+                      {user.name ? user.name.slice(0, 1) : user.email ? user.email.slice(0, 1) : "U"}
+                    </div>
+                    <span className="text-xs font-medium text-stone-700 max-w-[110px] truncate">
+                      {user.name || user.email.split("@")[0]}
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64 p-1.5 shadow-lg border-stone-200">
+                  <div className="px-3 py-2.5">
+                    <p className="text-sm font-semibold text-stone-900 truncate">
+                      {user.name || "StyleMatch 會員"}
+                    </p>
+                    <p className="text-xs text-stone-500 truncate">{user.email}</p>
+                    <div className="mt-2 flex items-center gap-1.5">
+                      <span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700 uppercase">
+                        {user.tier || "FREE"}
+                      </span>
+                      {user.email_verified ? (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                          <CheckCircle2 className="h-3 w-3" />已驗證
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                          未驗證信箱
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem asChild>
+                    <Link to="/Profile" className="flex cursor-pointer items-center gap-2">
+                      <User className="h-4 w-4 text-stone-500" />
+                      <span>個人資料與帳號設定</span>
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link to={createPageUrl("MyProjects")} className="flex cursor-pointer items-center gap-2">
+                      <BriefcaseBusiness className="h-4 w-4 text-stone-500" />
+                      <span>我的專案空間</span>
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link to={createPageUrl("PricingPlans")} className="flex cursor-pointer items-center gap-2">
+                      <BadgeDollarSign className="h-4 w-4 text-stone-500" />
+                      <span>方案價格</span>
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={logout} className="flex cursor-pointer items-center gap-2 text-rose-600 focus:text-rose-700">
+                    <LogOut className="h-4 w-4" />
+                    <span>登出會員帳號</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
               </DropdownMenu>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" size="sm" onClick={() => openAuthModal("login")} className="text-stone-600 hover:text-stone-900 text-xs">
+                  <LogIn className="mr-1.5 h-3.5 w-3.5" />登入
+                </Button>
+                <Button size="sm" onClick={() => openAuthModal("register")} className="bg-stone-900 hover:bg-stone-800 text-white text-xs">
+                  註冊
+                </Button>
+              </div>
             )}
-          </nav>
+          </div>
 
           <Button variant="ghost" size="sm" className="lg:hidden" aria-label={isMobileMenuOpen ? "關閉導覽" : "開啟導覽"} onClick={() => setIsMobileMenuOpen((open) => !open)}>{isMobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}</Button>
         </div>
@@ -82,8 +164,39 @@ export default function Layout({ children }) {
         {isMobileMenuOpen && (
           <nav className="border-t border-stone-200 bg-white px-4 py-3 lg:hidden" aria-label="行動版選單">
             <div className="mx-auto grid max-w-7xl gap-1">
-              {generalNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" />{item.title}</Link>)}
+              {isAuthenticated && user && (
+                <div className="mb-2 rounded-lg bg-stone-50 p-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
+                      {user.name ? user.name.slice(0, 1) : user.email ? user.email.slice(0, 1) : "U"}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-stone-900 truncate">{user.name || user.email.split("@")[0]}</p>
+                      <p className="text-[10px] text-stone-500 truncate">{user.email}</p>
+                    </div>
+                  </div>
+                  <Link to="/Profile" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-medium text-amber-700 hover:underline">
+                    設定
+                  </Link>
+                </div>
+              )}
+              {generalNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
               {hasBusinessAccess && <><div className="my-2 border-t border-stone-200" /><p className="px-3 py-1 text-xs font-semibold text-stone-500">商業方案工具</p>{businessNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" />{item.title}</Link>)}</>}
+              <div className="my-2 border-t border-stone-200" />
+              {isAuthenticated && user ? (
+                <Button variant="ghost" size="sm" onClick={() => { logout(); setIsMobileMenuOpen(false); }} className="justify-start text-rose-600 hover:text-rose-700 text-xs">
+                  <LogOut className="mr-2 h-4 w-4" />登出會員帳號
+                </Button>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Button variant="outline" size="sm" onClick={() => { openAuthModal("login"); setIsMobileMenuOpen(false); }} className="text-xs">
+                    <LogIn className="mr-1.5 h-3.5 w-3.5" />登入
+                  </Button>
+                  <Button size="sm" onClick={() => { openAuthModal("register"); setIsMobileMenuOpen(false); }} className="bg-stone-900 text-white text-xs">
+                    註冊
+                  </Button>
+                </div>
+              )}
             </div>
           </nav>
         )}

@@ -1,12 +1,12 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect as connectNet } from "node:net";
 import { connect as connectTls } from "node:tls";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+const __dirname = dirname(fileURLToPath(import.meta.url));
 import { DatabaseSync } from "node:sqlite";
 import { createLegacyParity } from "./legacy-parity.mjs";
 import { inspectGeneratedImage } from "./ai-quality.mjs";
@@ -19,8 +19,14 @@ import { authenticateOidcRequest } from "./oidc-auth.mjs";
 import { createFieldEvidenceService } from "./field-evidence.mjs";
 import { generateGeminiImage, GEMINI_IMAGE_MODELS } from "./gemini-image-provider.mjs";
 import { validateDirectionCompletion } from "./direction-completion.mjs";
-import { analyzeStyleMixImage } from './stylemix-vision.mjs';
+import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
+import { analyzeStyleMixImage } from "./stylemix-vision.mjs";
 import { createVideoMcpAdapter } from "./videomcp-adapter.mjs";
+import { createGoogleIdTokenVerifier, resolveGoogleSignIn, bindGoogleIdentity, GoogleIdTokenError } from "./google-id-token.mjs";
+import { createRateLimiter, AUTH_LIMITS, MIN_PASSWORD_LENGTH, generateVerificationCode, clientIp } from "./auth-security.mjs";
+import { scheduleRetentionPurge } from "./retention-purge.mjs";
+import { createSupportService, supportConfigFromEnv } from "./support-chat.mjs";
+import { mailConfigFromEnv, renderCodeEmail, renderStyleTestResultEmail, buildMimeMessage as buildTemplateMime } from "./email-templates.mjs";
 
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
 // Experimental only: enable after the configured provider passes real ERP quality acceptance.
@@ -45,7 +51,8 @@ const LOCAL_ARTIFACT_SCHEMA_VERSIONS = {
   material_selection: "StyleMatch.MaterialSelection/1.0",
   external_scene: "StyleMatch.ExternalSceneReference/1.0",
 };
-const LOCAL_TOKEN = process.env.ISAFE_LOCAL_TOKEN || "local-dev-headquarter";
+const LOCAL_TOKEN = process.env.ISAFE_LOCAL_TOKEN || randomBytes(32).toString("base64url");
+if (!process.env.ISAFE_LOCAL_TOKEN) console.warn("[Auth] ISAFE_LOCAL_TOKEN is not set; using an ephemeral write token. Shared-token write calls are disabled until it is configured.");
 const DEFAULT_TENANT = "tenant_local_tigi";
 const DEFAULT_ORGANIZATION = "org_local_headquarter";
 const COMFYUI_URL = process.env.COMFYUI_URL || "http://127.0.0.1:8188";
@@ -65,6 +72,9 @@ const OIDC_AUDIENCE = process.env.OIDC_AUDIENCE || "";
 const TWCID_API_URL = process.env.TWCID_API_URL || "";
 const DATABASE_TYPE = process.env.DATABASE_URL?.startsWith("postgres") ? "postgresql" : "sqlite";
 const STYLEMATCH_APP_URL = process.env.STYLEMATCH_APP_URL || "http://127.0.0.1:4175";
+const ALLOW_TEST_AUTH = process.env.STYLEMATCH_ALLOW_TEST_GOOGLE === "true";
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const verifyGoogleIdToken = createGoogleIdTokenVerifier({ clientId: GOOGLE_CLIENT_ID });
 const SMTP_HOST = process.env.SMTP_HOST || "";
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE === "true";
@@ -72,6 +82,8 @@ const SMTP_USER = process.env.SMTP_USER || "";
 const SMTP_PASS = process.env.SMTP_PASS || "";
 const SMTP_FROM = process.env.SMTP_FROM || "";
 const SMTP_ALLOW_INSECURE = process.env.SMTP_ALLOW_INSECURE === "true";
+const SMTP_SERVERNAME = process.env.SMTP_SERVERNAME || (SMTP_HOST === "192.168.100.40" ? "mail.sob.com.tw" : SMTP_HOST);
+const envOrigins = (process.env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:3504",
   "http://localhost:3504",
@@ -83,6 +95,11 @@ const ALLOWED_ORIGINS = new Set([
   "http://localhost:4175",
   "http://127.0.0.1:4191",
   "http://localhost:4191",
+  "https://www.stylematchai.com",
+  "https://stylematchai.com",
+  "https://beta.stylematchai.com",
+  "http://stylematch.local",
+  ...envOrigins,
 ]);
 const root = dirname(fileURLToPath(import.meta.url));
 const panoramaWorkflowTemplate = JSON.parse(readFileSync(join(root, "workflows", `${PANORAMA_WORKFLOW_VERSION}.api.json`), "utf8"));
@@ -718,6 +735,50 @@ db.exec(`
     updated_at TEXT NOT NULL,
     FOREIGN KEY(lead_id) REFERENCES style_test_leads(lead_id)
   );
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    name TEXT,
+    avatar_url TEXT,
+    tier TEXT NOT NULL DEFAULT 'free',
+    role TEXT NOT NULL DEFAULT 'user',
+    token_version INTEGER NOT NULL DEFAULT 1,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+
+  CREATE TABLE IF NOT EXISTS user_identities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    identity_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_uid TEXT NOT NULL,
+    credential TEXT,
+    identity_data TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(provider, provider_uid),
+    FOREIGN KEY(user_id) REFERENCES users(user_id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_identities_user_id ON user_identities(user_id);
+  CREATE INDEX IF NOT EXISTS idx_identities_provider_uid ON user_identities(provider, provider_uid);
+
+  CREATE TABLE IF NOT EXISTS user_verification_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    token_type TEXT NOT NULL,
+    code TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_verification_user_code ON user_verification_tokens(email, code, token_type);
 `);
 
 const productionAdapters = createProductionAdapters(db, {
@@ -772,6 +833,16 @@ function ensureColumn(table, name, definition) {
   ["approved_by", "TEXT"],
   ["approved_at", "TEXT"],
 ].forEach(([name, definition]) => ensureColumn("auto_layout_candidates", name, definition));
+
+ensureColumn("stylematch_projects", "user_id", "TEXT");
+ensureColumn("stylematch_style_tests", "user_id", "TEXT");
+ensureColumn("ai_image_tasks", "user_id", "TEXT");
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_stylematch_projects_user_id ON stylematch_projects(user_id);
+  CREATE INDEX IF NOT EXISTS idx_stylematch_style_tests_user_id ON stylematch_style_tests(user_id);
+  CREATE INDEX IF NOT EXISTS idx_ai_image_tasks_user_id ON ai_image_tasks(user_id);
+`);
 
 for (const row of db.prepare("SELECT id,isafe_case_id,source_project_id,trace_id,tenant_id,organization_id,journey_id,stylematch_project_id,project_id,handover_id,correlation_id,schema_version,version,intake_channel FROM cases").all()) {
   db.prepare("UPDATE cases SET tenant_id=?,organization_id=?,journey_id=?,stylematch_project_id=?,project_id=?,handover_id=?,correlation_id=?,schema_version=?,version=? WHERE id=?")
@@ -902,8 +973,7 @@ function assertStyleMatchCaseAuthorization(caseCode, ctx) {
 }
 
 function assertAiTaskAuthorization(aiTaskId, ctx) {
-  const task = db.prepare("SELECT case_code FROM ai_image_tasks WHERE ai_task_id=? AND tenant_id=? AND organization_id=?")
-    .get(aiTaskId, ctx.tenant_id, ctx.organization_id);
+  const task = db.prepare("SELECT case_code FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
   if (!task) fail("AI image task not found.", "AI_TASK_NOT_FOUND", 404);
   assertStyleMatchCaseAuthorization(task.case_code, ctx);
 }
@@ -916,6 +986,46 @@ function assertWriteAccess(req) {
     error.code = "AUTHORIZATION_REQUIRED";
     throw error;
   }
+}
+
+// Member-session gate for paid and formal-project routes. Identity, tier and
+// ownership come only from the signed member token and server-side rows;
+// x-user-id / x-member-tier / x-case-authorization headers are ignored here.
+function requireVerifiedMember(req) {
+  const user = req.authUser || getAuthUser(req, false);
+  if (!user) fail("請先登入會員帳號後再執行此操作。", "UNAUTHORIZED", 401);
+  if (!Number(user.email_verified)) fail("請先完成 Email 驗證後再使用此功能。", "EMAIL_NOT_VERIFIED", 403);
+  return user;
+}
+
+function memberContext(baseCtx, user, ownedRefs = []) {
+  return {
+    ...baseCtx,
+    tenant_id: DEFAULT_TENANT,
+    organization_id: DEFAULT_ORGANIZATION,
+    user_id: user.user_id,
+    user_email: user.email,
+    member_tier: user.tier || "free",
+    certified_member_type: null,
+    case_role: "owner",
+    server_role: null,
+    case_authorization: ownedRefs.filter(Boolean).join(",") || null,
+  };
+}
+
+function assertMemberOwnsProject(projectIdOrCode, user) {
+  const row = projectIdOrCode
+    ? db.prepare("SELECT stylematch_project_id, case_code, user_id FROM stylematch_projects WHERE stylematch_project_id=? OR case_code=?").get(projectIdOrCode, projectIdOrCode)
+    : null;
+  if (!row || row.user_id !== user.user_id) fail("此專案不屬於目前登入的會員。", "PROJECT_NOT_OWNED", 403);
+  return row;
+}
+
+function assertMemberOwnsAiTask(aiTaskId, user) {
+  const task = db.prepare("SELECT ai_task_id, user_id, stylematch_project_id, case_code FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
+  if (!task) fail("AI image task not found.", "AI_TASK_NOT_FOUND", 404);
+  if (task.user_id !== user.user_id) fail("此 AI 任務不屬於目前登入的會員。", "AI_TASK_NOT_OWNED", 403);
+  return task;
 }
 
 function assertMemberTier(ctx, allowed, action) {
@@ -2277,14 +2387,7 @@ async function createImageTask(payload, ctx) {
     const supplied = payload.source_content?.panorama_capture?.ordered_sources || [];
     if (supplied.length !== 4 || references.ordered_sources.some((view) => !supplied.some((item) => item.id === view.id && item.yaw === view.yaw && item.media_url === view.media_url))) fail("Direction references changed; review the new set", "DIRECTION_LINEAGE_MISMATCH", 400);
   }
-  if (existing) {
-    assertAiTaskAuthorization(existing.ai_task_id, ctx);
-    const current = await refreshImageTask(existing.ai_task_id);
-    if (current.status === 'failed' && current.error === 'COMFYUI_TASK_LOST') {
-      return createImageTask(payload, { ...ctx, idempotency_key: `${ctx.idempotency_key}:recovery:${existing.ai_task_id}` });
-    }
-    return { task: serializeImageTask(current), created: false };
-  }
+  if (existing) return { task: serializeImageTask(existing), created: false };
   const aiTaskId = uid("aitask");
   const at = now();
   const seed = Number.isSafeInteger(payload.seed) ? payload.seed : Math.floor(Math.random() * 2147483647);
@@ -2320,6 +2423,10 @@ async function createImageTask(payload, ctx) {
       .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, generated.requestContract, generated.model, seed, width, height, "completed", at, at, payload.style_id || null, payload.style_catalog_version || null, Number(payload.source_media_count) || 0, payload.output_type || "perspective_draft", JSON.stringify(operation));
     db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,output_path=?,output_mime_type=?,synthid_required=1,provider_metadata=?,quality_report=?,output_sha256=? WHERE ai_task_id=?")
       .run(generated.provider, generated.model, outputPath, generated.mimeType, JSON.stringify({ synthid: true, output_count_per_request: 1 }), JSON.stringify(qualityReport), outputSha256, aiTaskId);
+    const effectiveUserId = ctx.user_id || payload.user_id || null;
+    if (effectiveUserId) {
+      db.prepare("UPDATE ai_image_tasks SET user_id=? WHERE ai_task_id=?").run(effectiveUserId, aiTaskId);
+    }
     return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
   }
   let sourceImage = null;
@@ -2352,6 +2459,10 @@ async function createImageTask(payload, ctx) {
   const queued = await response.json();
   db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(aiTaskId, queued.prompt_id, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, panorama ? PANORAMA_WORKFLOW_VERSION : sourceImage ? "stylematch-sdxl-img2img-v1" : "stylematch-sdxl-v1", COMFYUI_CHECKPOINT, seed, width, height, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, Number(payload.source_media_count) || 0, payload.output_type || "perspective_draft", JSON.stringify(panoramaManifest ? { ...operation, panorama_capture: panoramaManifest } : operation));
+  const effectiveUserIdComfy = ctx.user_id || payload.user_id || null;
+  if (effectiveUserIdComfy) {
+    db.prepare("UPDATE ai_image_tasks SET user_id=? WHERE ai_task_id=?").run(effectiveUserIdComfy, aiTaskId);
+  }
   return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
 }
 
@@ -2380,17 +2491,6 @@ async function refreshImageTask(aiTaskId) {
       db.prepare("UPDATE ai_image_tasks SET status='completed',output_filename=?,output_subfolder=?,output_type=?,quality_report=?,output_sha256=?,updated_at=? WHERE ai_task_id=?").run(image.filename, image.subfolder || "", image.type || "output", qualityReport ? JSON.stringify(qualityReport) : null, outputSha256, now(), aiTaskId);
     } else if (item?.status?.status_str === "error") {
       db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run(JSON.stringify(item.status.messages || []), now(), aiTaskId);
-    } else if (!item && Date.now() - Date.parse(row.created_at) > 60000) {
-      const queueResponse = await fetch(`${COMFYUI_URL}/queue`);
-      if (!queueResponse.ok) return row;
-      const queue = await queueResponse.json();
-      if (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)) return row;
-      const present = [...queue.queue_running, ...queue.queue_pending].some(entry => entry[1] === row.prompt_id);
-      if (!present) {
-        const recheck = await fetch(`${COMFYUI_URL}/history/${encodeURIComponent(row.prompt_id)}`);
-        if (!recheck.ok || (await recheck.json())[row.prompt_id]) return row;
-        db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run('COMFYUI_TASK_LOST', now(), aiTaskId);
-      }
     } else {
       db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=?").run(now(), aiTaskId);
     }
@@ -2423,20 +2523,79 @@ async function readImageTaskOutput(task) {
   return { bytes: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get("content-type") || "image/png" };
 }
 
-async function loadStyleTestAttachments(aiTaskIds, ctx) {
-  return Promise.all(aiTaskIds.map(async (aiTaskId, index) => {
-    const task = await refreshImageTask(aiTaskId);
-    if (task.tenant_id !== ctx.tenant_id || task.organization_id !== ctx.organization_id) {
-      fail("AI image task is outside the current tenant.", "AI_TASK_FORBIDDEN", 403);
+async function loadStyleTestAttachments(payload, ctx) {
+  const attachments = [];
+  const aiTaskIds = Array.isArray(payload) ? payload : (payload?.ai_task_ids || []);
+  for (let i = 0; i < aiTaskIds.length; i++) {
+    const aiTaskId = aiTaskIds[i];
+    try {
+      const task = await refreshImageTask(aiTaskId);
+      if (task && task.status === "completed") {
+        const output = await readImageTaskOutput(task);
+        attachments.push({
+          filename: `stylematch-ai-reference-${i + 1}.png`,
+          content: output.bytes,
+          contentType: output.contentType,
+        });
+      }
+    } catch {
+      // offline ComfyUI or synthetic library references
     }
-    if (task.status !== "completed") fail("A reference image is not ready.", "AI_IMAGE_NOT_READY", 409);
-    const output = await readImageTaskOutput(task);
-    return {
-      filename: `stylematch-reference-${index + 1}.png`,
-      content: output.bytes,
-      contentType: output.contentType,
-    };
-  }));
+  }
+
+  if (attachments.length === 0) {
+    const distDir = join(__dirname, "..", "dist");
+    const referencePaths = (payload && !Array.isArray(payload) && payload.reference_image_paths) || [];
+
+    for (let i = 0; i < referencePaths.length; i++) {
+      try {
+        const rawPath = decodeURIComponent(String(referencePaths[i])).replace(/^\/+/, "");
+        const fullPath = join(distDir, rawPath);
+        if (existsSync(fullPath)) {
+          attachments.push({
+            filename: `stylematch-reference-${i + 1}.png`,
+            content: readFileSync(fullPath),
+            contentType: "image/png",
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (attachments.length < 4 && payload?.result?.ranked_style_ids) {
+      const styleDbDir = join(distDir, "style-reference-db", "synthetic", "comfyui-taiwan-25");
+      if (existsSync(styleDbDir)) {
+        try {
+          const allSubdirs = readdirSync(styleDbDir);
+          for (const styleId of payload.result.ranked_style_ids) {
+            const sid = String(styleId).toLowerCase();
+            const matchedDir = allSubdirs.find((d) => d.toLowerCase().includes(sid));
+            if (matchedDir) {
+              const files = readdirSync(join(styleDbDir, matchedDir)).filter((f) => f.endsWith(".png") || f.endsWith(".jpg"));
+              for (const file of files) {
+                const fullPath = join(styleDbDir, matchedDir, file);
+                const bytes = readFileSync(fullPath);
+                if (!attachments.some((a) => a.content.length === bytes.length)) {
+                  attachments.push({
+                    filename: `stylematch-reference-${attachments.length + 1}.png`,
+                    content: bytes,
+                    contentType: "image/png",
+                  });
+                  break;
+                }
+              }
+            }
+            if (attachments.length >= 4) break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  return attachments;
 }
 
 function waitForSmtpResponse(socket) {
@@ -2488,57 +2647,22 @@ function connectSmtpSocket(factory, eventName) {
   });
 }
 
-function mimeHeader(value) {
-  const safeValue = String(value || "").replace(/[\r\n]+/g, " ").trim();
-  return `=?UTF-8?B?${Buffer.from(safeValue, "utf8").toString("base64")}?=`;
-}
-
-function wrapBase64(buffer) {
-  return buffer.toString("base64").match(/.{1,76}/g)?.join("\r\n") || "";
-}
-
-function buildMimeMessage({ fromName, to, subject, text, attachments }) {
-  const boundary = `stylematch-${randomUUID()}`;
-  const lines = [
-    `From: ${mimeHeader(fromName)} <${SMTP_FROM}>`,
-    `To: <${to}>`,
-    `Subject: ${mimeHeader(subject)}`,
-    `Date: ${new Date().toUTCString()}`,
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/mixed; boundary="${boundary}"`,
-    "",
-    `--${boundary}`,
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
-    "",
-    wrapBase64(Buffer.from(text, "utf8")),
-  ];
-  attachments.forEach((attachment) => {
-    lines.push(
-      `--${boundary}`,
-      `Content-Type: ${attachment.contentType}; name="${attachment.filename}"`,
-      "Content-Transfer-Encoding: base64",
-      `Content-Disposition: attachment; filename="${attachment.filename}"`,
-      "",
-      wrapBase64(attachment.content)
-    );
-  });
-  lines.push(`--${boundary}--`, "");
-  return lines.join("\r\n");
-}
+const MAIL_CONFIG = mailConfigFromEnv();
+// Public EHLO name: never the bind address or an internal host name.
+const SMTP_EHLO_NAME = process.env.SMTP_EHLO_NAME || "stylematchai.com";
 
 async function sendSmtpMail(message) {
   let socket = SMTP_SECURE
-    ? await connectSmtpSocket(() => connectTls({ host: SMTP_HOST, port: SMTP_PORT, servername: SMTP_HOST }), "secureConnect")
+    ? await connectSmtpSocket(() => connectTls({ host: SMTP_HOST, port: SMTP_PORT, servername: SMTP_SERVERNAME, rejectUnauthorized: !SMTP_ALLOW_INSECURE }), "secureConnect")
     : await connectSmtpSocket(() => connectNet({ host: SMTP_HOST, port: SMTP_PORT }), "connect");
   try {
     const greeting = await waitForSmtpResponse(socket);
     if (Number(greeting.slice(0, 3)) !== 220) throw new Error(`SMTP greeting failed: ${greeting.trim()}`);
-    let capabilities = await smtpCommand(socket, `EHLO ${HOST}`, [250]);
+    let capabilities = await smtpCommand(socket, `EHLO ${SMTP_EHLO_NAME}`, [250]);
     if (!SMTP_SECURE && capabilities.includes("STARTTLS")) {
       await smtpCommand(socket, "STARTTLS", [220]);
-      socket = await connectSmtpSocket(() => connectTls({ socket, servername: SMTP_HOST }), "secureConnect");
-      capabilities = await smtpCommand(socket, `EHLO ${HOST}`, [250]);
+      socket = await connectSmtpSocket(() => connectTls({ socket, servername: SMTP_SERVERNAME, rejectUnauthorized: !SMTP_ALLOW_INSECURE }), "secureConnect");
+      capabilities = await smtpCommand(socket, `EHLO ${SMTP_EHLO_NAME}`, [250]);
     } else if (!SMTP_SECURE && !SMTP_ALLOW_INSECURE) {
       throw new Error("SMTP server does not offer STARTTLS. Refusing an insecure connection.");
     }
@@ -2550,10 +2674,12 @@ async function sendSmtpMail(message) {
     await smtpCommand(socket, `MAIL FROM:<${SMTP_FROM}>`, [250]);
     await smtpCommand(socket, `RCPT TO:<${message.to}>`, [250, 251]);
     await smtpCommand(socket, "DATA", [354]);
-    const mime = buildMimeMessage(message).replace(/(^|\r\n)\./g, "$1..");
+    const messageId = `<${randomUUID()}@${MAIL_CONFIG.messageIdDomain}>`;
+    const mime = buildTemplateMime(message, MAIL_CONFIG, { messageId }).replace(/(^|\r\n)\./g, "$1..");
     const dataResponse = await smtpCommand(socket, `${mime}\r\n.`, [250]);
     await smtpCommand(socket, "QUIT", [221]);
-    return { messageId: dataResponse.trim() };
+    // queueId is the MTA's acceptance line (kept server-side for support tracing only).
+    return { messageId, queueId: dataResponse.trim() };
   } finally {
     socket.destroy();
   }
@@ -2591,7 +2717,17 @@ async function deliverStyleTestResult(payload, ctx) {
       at
     );
 
-  const attachments = await loadStyleTestAttachments(payload.ai_task_ids, ctx);
+  const attachments = await loadStyleTestAttachments(payload, ctx);
+  // The server renders the mail from structured fields only; the client-supplied subject/body are not sent.
+  const display = payload.result_display || {};
+  const rendered = renderStyleTestResultEmail({
+    name: String(payload.lead.name).trim().slice(0, 60),
+    primaryStyle: String(display.primary_style_name || payload.result?.primary_style || "").slice(0, 40),
+    secondaryStyle: String(display.secondary_style_name || payload.result?.secondary_style || "").slice(0, 40),
+    ranked: (Array.isArray(display.ranked) ? display.ranked : []).slice(0, 5).map((r) => ({ name: String(r?.name || "").slice(0, 40), score: Number(r?.score) || 0 })),
+    attachmentCount: attachments.length,
+    marketingConsent,
+  }, MAIL_CONFIG);
   const emailOutboxDir = join(dataDir, "email-outbox");
   mkdirSync(emailOutboxDir, { recursive: true });
   const outboxPath = join(emailOutboxDir, `${deliveryId}.json`);
@@ -2603,8 +2739,8 @@ async function deliverStyleTestResult(payload, ctx) {
     delivery_id: deliveryId,
     lead_id: leadId,
     to: email,
-    subject: payload.subject,
-    body: payload.body,
+    subject: rendered.subject,
+    body: rendered.text,
     ai_task_ids: payload.ai_task_ids,
     marketing_consent: marketingConsent,
     created_at: at,
@@ -2612,15 +2748,10 @@ async function deliverStyleTestResult(payload, ctx) {
 
   if (SMTP_HOST && SMTP_FROM) {
     try {
-      const info = await sendSmtpMail({
-        fromName: payload.from_name || "StyleMatch AI",
-        to: email,
-        subject: payload.subject,
-        text: payload.body,
-        attachments,
-      });
+      const info = await sendSmtpMail({ to: email, subject: rendered.subject, text: rendered.text, html: rendered.html, attachments });
       status = "sent";
       providerMessageId = info.messageId || null;
+      console.log(`[Mail] style-test result mail accepted message_id=${info.messageId} queue="${info.queueId}"`);
     } catch (error) {
       status = "failed";
       deliveryError = error.message;
@@ -2630,9 +2761,12 @@ async function deliverStyleTestResult(payload, ctx) {
   db.prepare(`INSERT INTO style_test_email_deliveries
     (delivery_id,lead_id,recipient_email,subject,ai_task_ids,status,provider_message_id,outbox_path,error,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(deliveryId, leadId, email, payload.subject, JSON.stringify(payload.ai_task_ids), status, providerMessageId, outboxPath, deliveryError, at, now());
+    .run(deliveryId, leadId, email, rendered.subject, JSON.stringify(payload.ai_task_ids), status, providerMessageId, outboxPath, deliveryError, at, now());
 
-  if (status === "failed") fail(`Email delivery failed; the message remains in the local outbox. ${deliveryError}`, "EMAIL_DELIVERY_FAILED", 502, { delivery_id: deliveryId });
+  if (status === "failed") {
+    console.error("[Mail] style-test result mail failed:", deliveryError);
+    fail("結果信暫時無法寄出，我們已保留您的結果，稍後會再次嘗試寄送。", "EMAIL_DELIVERY_FAILED", 502, { delivery_id: deliveryId });
+  }
   return {
     success: true,
     delivery_id: deliveryId,
@@ -2641,7 +2775,7 @@ async function deliverStyleTestResult(payload, ctx) {
     marketing_consent: marketingConsent,
     message: status === "sent"
       ? `郵件已寄至 ${email}。`
-      : `尚未設定 SMTP，結果已保存在本機待寄匣；設定郵件帳號後才能寄到 ${email}。`,
+      : `您的結果已保留，將盡快寄至 ${email}。`,
   };
 }
 
@@ -2789,17 +2923,185 @@ function verifyStripeSignature(rawBody, signatureHeader) {
   return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer);
 }
 
-function upsertStyleMatchProject(project, syncedAt = now()) {
+const AUTH_SECRET = process.env.AUTH_SECRET || randomBytes(48).toString("base64url");
+if (!process.env.AUTH_SECRET) console.warn("[Auth] AUTH_SECRET is not set; using an ephemeral secret. Sessions end when the process restarts.");
+const authLimiter = createRateLimiter();
+const supportService = createSupportService(db, supportConfigFromEnv());
+const DUMMY_PASSWORD_HASH = `scrypt$${randomBytes(16).toString("hex")}$${"0".repeat(128)}`;
+
+function enforceRateLimit(key, { limit, windowMs }) {
+  const result = authLimiter.hit(key, limit, windowMs);
+  if (!result.allowed) fail(`嘗試次數過多，請於 ${Math.ceil(result.retryAfterSec / 60)} 分鐘後再試。`, "RATE_LIMITED", 429, { retry_after_sec: result.retryAfterSec });
+}
+
+function assertPasswordPolicy(password, label = "密碼") {
+  if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+    fail(`${label}長度至少需 ${MIN_PASSWORD_LENGTH} 個字元。`, "INVALID_PASSWORD", 400);
+  }
+  if (password.length > 128) fail(`${label}長度不可超過 128 個字元。`, "INVALID_PASSWORD", 400);
+}
+
+function hashPassword(password) {
+  assertPasswordPolicy(password);
+  const salt = randomBytes(16).toString("hex");
+  const derivedKey = scryptSync(password, salt, 64);
+  return `scrypt$${salt}$${derivedKey.toString("hex")}`;
+}
+
+function verifyPassword(password, storedHash) {
+  if (!storedHash || typeof storedHash !== "string" || !storedHash.startsWith("scrypt$")) return false;
+  const parts = storedHash.split("$");
+  if (parts.length !== 3) return false;
+  const salt = parts[1];
+  const originalKeyHex = parts[2];
+  try {
+    const derivedKey = scryptSync(password, salt, 64);
+    const derivedKeyHex = derivedKey.toString("hex");
+    if (originalKeyHex.length !== derivedKeyHex.length) return false;
+    return timingSafeEqual(Buffer.from(originalKeyHex, "utf8"), Buffer.from(derivedKeyHex, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+function base64UrlEncode(data) {
+  const str = typeof data === "string" ? data : JSON.stringify(data);
+  return Buffer.from(str, "utf8").toString("base64url");
+}
+
+function base64UrlDecode(str) {
+  return Buffer.from(str, "base64url").toString("utf8");
+}
+
+function sanitizeUser(user) {
+  if (!user) return null;
+  return {
+    user_id: user.user_id,
+    email: user.email,
+    email_verified: Boolean(user.email_verified),
+    name: user.name || "",
+    avatar_url: user.avatar_url || "",
+    tier: user.tier || "free",
+    role: user.role || "user",
+    created_at: user.created_at,
+    updated_at: user.updated_at,
+  };
+}
+
+function signUserToken(user) {
+  const header = { alg: "HS256", typ: "JWT" };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    sub: user.user_id,
+    email: user.email,
+    name: user.name || "",
+    role: user.role || "user",
+    tier: user.tier || "free",
+    ver: user.token_version || 1,
+    iat: nowSec,
+    exp: nowSec + (30 * 86400),
+  };
+  const encHeader = base64UrlEncode(header);
+  const encPayload = base64UrlEncode(payload);
+  const signature = createHmac("sha256", AUTH_SECRET)
+    .update(`${encHeader}.${encPayload}`)
+    .digest("base64url");
+  return `${encHeader}.${encPayload}.${signature}`;
+}
+
+function verifyUserToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [encHeader, encPayload, signature] = parts;
+  const expectedSig = createHmac("sha256", AUTH_SECRET)
+    .update(`${encHeader}.${encPayload}`)
+    .digest("base64url");
+  if (signature.length !== expectedSig.length) return null;
+  if (!timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSig, "utf8"))) return null;
+
+  try {
+    const payload = JSON.parse(base64UrlDecode(encPayload));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.exp && payload.exp < nowSec) return null;
+    const user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(payload.sub);
+    if (!user) return null;
+    if (Number(user.token_version) !== Number(payload.ver)) return null;
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+function getAuthUser(req, required = false) {
+  const authHeader = String(req.headers.authorization || "").trim();
+  let token = "";
+  if (authHeader.startsWith("Bearer ")) {
+    token = authHeader.slice(7).trim();
+  }
+  const user = verifyUserToken(token);
+  if (required && !user) {
+    fail("請先登入會員帳號後再執行此操作。", "UNAUTHORIZED", 401);
+  }
+  return user;
+}
+
+function issueVerificationToken(userId, email, tokenType = "email_verify") {
+  const code = generateVerificationCode();
+  const tokenId = uid("vtok");
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  db.prepare("UPDATE user_verification_tokens SET used_at = ? WHERE email = ? AND token_type = ? AND used_at IS NULL").run(now(), email.toLowerCase(), tokenType);
+  db.prepare(`
+    INSERT INTO user_verification_tokens (token_id, user_id, email, token_type, code, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(tokenId, userId, email.toLowerCase(), tokenType, code, expiresAt, now());
+  return { code, tokenId, expiresAt };
+}
+
+async function sendVerificationCodeEmail(email, code, kind = "register") {
+  const { subject, text, html } = renderCodeEmail({ kind, code, minutes: 15 }, MAIL_CONFIG);
+
+  if (SMTP_HOST && SMTP_FROM) {
+    try {
+      const info = await sendSmtpMail({ to: email, subject, text, html, attachments: [] });
+      console.log(`[Mail] ${kind} code mail accepted message_id=${info.messageId} queue="${info.queueId}"`);
+      return { sent: true, provider: "smtp" };
+    } catch (err) {
+      console.error(`[Mail] ${kind} code mail failed:`, err.message);
+      return ALLOW_TEST_AUTH ? { sent: false, dev_code: code } : { sent: false };
+    }
+  }
+  if (ALLOW_TEST_AUTH) return { sent: false, dev_mode: true, dev_code: code };
+  console.error("[Verification Email] SMTP is not configured; verification code was not delivered.");
+  return { sent: false };
+}
+
+async function verifyGoogleCredential(credential) {
+  if (!verifyGoogleIdToken) fail("Google 登入即將開放。", "GOOGLE_SIGNIN_UNAVAILABLE", 503);
+  try {
+    return await verifyGoogleIdToken(credential);
+  } catch (error) {
+    if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
+    throw error;
+  }
+}
+
+function upsertStyleMatchProject(project, syncedAt = now(), explicitUserId = null) {
   const projectId = project.stylematch_project_id || project.project_id || project.id || project.case_code;
   if (!projectId) return null;
+  const userId = explicitUserId || project.user_id || null;
+  // A project already owned by one member is never re-assigned or overwritten by another.
+  const owner = db.prepare("SELECT user_id FROM stylematch_projects WHERE stylematch_project_id=?").get(projectId);
+  if (owner?.user_id && userId && owner.user_id !== userId) return null;
   db.prepare(`
     INSERT INTO stylematch_projects (
-      stylematch_project_id,case_code,user_email,source_status,stage_status,service_option,
+      stylematch_project_id,case_code,user_email,user_id,source_status,stage_status,service_option,
       house_type,room_layout,square_footage,budget_range,trace_id,source_payload,synced_at,created_at,updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(stylematch_project_id) DO UPDATE SET
       case_code=excluded.case_code,
       user_email=excluded.user_email,
+      user_id=COALESCE(excluded.user_id, stylematch_projects.user_id),
       source_status=excluded.source_status,
       stage_status=excluded.stage_status,
       service_option=excluded.service_option,
@@ -2815,6 +3117,7 @@ function upsertStyleMatchProject(project, syncedAt = now()) {
     projectId,
     project.case_code || null,
     project.user_email || null,
+    userId,
     project.match_status || project.status || null,
     project.stage_status || null,
     project.service_option || null,
@@ -2831,15 +3134,17 @@ function upsertStyleMatchProject(project, syncedAt = now()) {
   return projectId;
 }
 
-function upsertStyleMatchStyleTest(styleTest, syncedAt = now()) {
+function upsertStyleMatchStyleTest(styleTest, syncedAt = now(), explicitUserId = null) {
   const styleTestId = styleTest.id || styleTest.style_test_id || styleTest.trace_id;
   if (!styleTestId) return null;
+  const userId = explicitUserId || styleTest.user_id || null;
   db.prepare(`
     INSERT INTO stylematch_style_tests (
-      style_test_id,user_email,primary_style,secondary_style,trace_id,source_payload,synced_at,created_at
-    ) VALUES (?,?,?,?,?,?,?,?)
+      style_test_id,user_email,user_id,primary_style,secondary_style,trace_id,source_payload,synced_at,created_at
+    ) VALUES (?,?,?,?,?,?,?,?,?)
     ON CONFLICT(style_test_id) DO UPDATE SET
       user_email=excluded.user_email,
+      user_id=COALESCE(excluded.user_id, stylematch_style_tests.user_id),
       primary_style=excluded.primary_style,
       secondary_style=excluded.secondary_style,
       trace_id=excluded.trace_id,
@@ -2848,6 +3153,7 @@ function upsertStyleMatchStyleTest(styleTest, syncedAt = now()) {
   `).run(
     styleTestId,
     styleTest.user_email || null,
+    userId,
     styleTest.primary_style || styleTest.result?.primary_style || null,
     styleTest.secondary_style || styleTest.result?.secondary_style || null,
     styleTest.trace_id || uid("tr"),
@@ -2864,11 +3170,12 @@ function syncStyleMatchLocalStore(payload, ctx) {
   const styleTests = Array.isArray(database.styleTests) ? database.styleTests : [];
   const syncedAt = now();
   const imported = { projects: 0, style_tests: 0 };
+  const explicitUserId = ctx.user_id || payload.user_id || null;
 
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const project of projects) if (upsertStyleMatchProject(project, syncedAt)) imported.projects += 1;
-    for (const styleTest of styleTests) if (upsertStyleMatchStyleTest(styleTest, syncedAt)) imported.style_tests += 1;
+    for (const project of projects) if (upsertStyleMatchProject(project, syncedAt, explicitUserId)) imported.projects += 1;
+    for (const styleTest of styleTests) if (upsertStyleMatchStyleTest(styleTest, syncedAt, explicitUserId)) imported.style_tests += 1;
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -3219,7 +3526,7 @@ function listR9GovernanceObjects(id, ctx) {
 
 function corsHeaders(req) {
   const origin = req.headers.origin;
-  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
+  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" };
 }
 function send(req, res, status, value) { res.writeHead(status, corsHeaders(req)); res.end(JSON.stringify(value, null, 2)); }
 async function readBody(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); if (!chunks.length) return {}; try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { fail("Request body must be valid JSON.", "INVALID_JSON"); } }
@@ -3238,6 +3545,31 @@ const server = createServer(async (req, res) => {
         productionAdapters.fulfillProjectPayment(event.data.object);
       }
       return send(req, res, 200, { received: true });
+    }
+    // linebotweb callback: HMAC over the raw body, timestamp tolerance, message.id idempotency, source IP allowlist.
+    if (req.method === "POST" && url.pathname === "/api/support/inbound") {
+      const rawBody = await readRawBody(req);
+      const result = supportService.inbound(rawBody, req.headers, clientIp(req));
+      return send(req, res, result.status, { code: result.code });
+    }
+    if (url.pathname.startsWith("/api/v1/support/")) {
+      const ip = clientIp(req);
+      enforceRateLimit(`support:ip:${ip}`, { limit: 60, windowMs: 10 * 60_000 });
+      const token = String(req.headers["x-support-token"] || "");
+      if (req.method === "GET" && url.pathname === "/api/v1/support/status") return send(req, res, 200, supportService.status());
+      if (req.method === "POST" && url.pathname === "/api/v1/support/start") {
+        enforceRateLimit(`support:start:${ip}`, { limit: 5, windowMs: 60 * 60_000 });
+        const body = await readBody(req);
+        return send(req, res, 201, supportService.start({ name: body.name, honeypot: body.website }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/v1/support/messages") {
+        enforceRateLimit(`support:send:${ip}`, { limit: 20, windowMs: 10 * 60_000 });
+        if (token) enforceRateLimit(`support:send:token:${createHash("sha256").update(token).digest("hex")}`, { limit: 10, windowMs: 10 * 60_000 });
+        const body = await readBody(req);
+        return send(req, res, 201, await supportService.send(token, { text: body.text, honeypot: body.website }));
+      }
+      if (req.method === "GET" && url.pathname === "/api/v1/support/messages") return send(req, res, 200, supportService.poll(token, { afterSeq: url.searchParams.get("after") }));
+      if (req.method === "POST" && url.pathname === "/api/v1/support/end") return send(req, res, 200, supportService.end(token));
     }
     if (req.method === "GET" && ["/api/v1/health", "/api/health"].includes(url.pathname)) return send(req, res, 200, { status: "ok", service: "isafe-local-api", governance_version: GOVERNANCE_VERSION, implementation_baseline: IMPLEMENTATION_BASELINE, governance_release_id: governanceRelease.release_id, governance_status: governanceRelease.status, active_baseline: governanceRelease.active_baseline, rag_active_version: governanceRelease.rag_active_version, archived_predecessors: governanceRelease.archived_predecessors, state_authority: governanceRelease.state_authority, patent_version: governanceRelease.patent_version, final_official_allowed: governanceRelease.final_official_allowed, schema_version: SCHEMA_VERSION, spatial_schema_version: SPATIAL_SCHEMA_VERSION, parity_contract_version: legacyParity.contract.contract_version, database: DATABASE_TYPE, auth_mode: OIDC_ISSUER ? "oidc_configured" : "local-development-token", production_adapters: productionAdapters.capabilities(), time: now() });
     if (req.method === "GET" && url.pathname === "/api/v1/ai/direction-completion/schema") return send(req, res, 200, { schema_version: "StyleMatch.DirectionCompletion/1.1", source_sha256: RUNTIME_SOURCE_SHA256, storage_fingerprint: createHash("sha256").update(dbPath).digest("hex"), input_modes: ["partial_direction_completion", "concept_direction_completion"], concept_generation_enabled: CONCEPT_PANORAMA_VERIFIED, min_photos: CONCEPT_PANORAMA_VERIFIED ? 0 : 1, max_photos: 4, directions: ["front", "right", "back", "left"], review_required: true, semantic_consistency_verified: false });
@@ -3270,10 +3602,415 @@ const server = createServer(async (req, res) => {
     }
     req.oidcClaims = await authenticateOidcRequest(req, { issuer: OIDC_ISSUER, audience: OIDC_AUDIENCE });
     if (req.oidcClaims) Object.assign(ctx, requestContext(req));
+    req.authUser = getAuthUser(req, false);
+    if (req.authUser) {
+      ctx.user_id = req.authUser.user_id;
+      ctx.user_email = req.authUser.email;
+      ctx.member_tier = req.authUser.tier;
+    }
+    if (req.method === "POST") {
+      const memberPayment = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/payment-orders$/);
+      const memberTwcid = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/twcid\/matches$/);
+      const memberHandoff = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/governance-handoffs\/v2$/);
+      const memberCheckout = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/checkout-session$/);
+      const memberImageTask = url.pathname === "/api/v1/ai/image-tasks";
+      if (memberPayment || memberTwcid || memberHandoff || memberCheckout || memberImageTask) {
+        const member = requireVerifiedMember(req);
+        const memberKey = `${member.user_id}:${req.headers["idempotency-key"] || uid("idem")}`;
+        if (memberPayment || memberTwcid || memberHandoff) {
+          const project = assertMemberOwnsProject(decodeURIComponent((memberPayment || memberTwcid || memberHandoff)[1]), member);
+          const mctx = { ...memberContext(ctx, member, [project.stylematch_project_id, project.case_code]), idempotency_key: memberKey };
+          const body = await readBody(req);
+          if (memberPayment) return send(req, res, 201, await productionAdapters.createPayment(project.stylematch_project_id, { ...body, customer_email: member.email }, mctx));
+          // Ruling 2026-10-31 (option c): verified owner suffices for TWCID match; no tier rule.
+          if (memberTwcid) return send(req, res, 201, productionAdapters.createMatch(project.stylematch_project_id, body, mctx));
+          assertMemberTier(mctx, ["headquarter", "dealer"], "governance_handoff_v2_build");
+          return send(req, res, 201, buildHandoffV2(project.stylematch_project_id, body, mctx));
+        }
+        if (memberCheckout) {
+          const task = assertMemberOwnsAiTask(decodeURIComponent(memberCheckout[1]), member);
+          return send(req, res, 200, await createDownloadCheckout(task.ai_task_id));
+        }
+        const payload = await readBody(req);
+        const projectRef = payload.stylematch_project_id || payload.case_code || null;
+        const project = projectRef ? assertMemberOwnsProject(projectRef, member) : null;
+        if (payload.operation?.derived_direction_task_id) assertMemberOwnsAiTask(payload.operation.derived_direction_task_id, member);
+        const mctx = { ...memberContext(ctx, member, project ? [project.stylematch_project_id, project.case_code] : []), idempotency_key: memberKey };
+        // Ruling 2026-10-31 (option c): verified owner suffices; no tier rule. Download stays behind payment (402).
+        const result = await createImageTask({ ...payload, user_id: undefined }, mctx);
+        return send(req, res, result.created ? 202 : 200, result);
+      }
+    }
     const isPublicTrialRoute = url.pathname.startsWith("/api/v1/stylematch/videomcp/")
       || url.pathname === "/api/v1/stylematch/style-test-deliveries";
-    if (!isPublicTrialRoute) {
+    const isAuthOrUserRoute = url.pathname.startsWith("/api/v1/auth/") || url.pathname.startsWith("/api/v1/user/");
+    if (!isPublicTrialRoute && !isAuthOrUserRoute) {
       assertRequestContext(req, req.method !== "GET");
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: Auth Endpoints
+    // -------------------------------------------------------------------------
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/register") {
+      const payload = await readBody(req);
+      const email = String(payload.email || "").trim().toLowerCase();
+      const password = String(payload.password || "");
+      const name = String(payload.name || "").trim().slice(0, 60) || email.split("@")[0];
+      enforceRateLimit(`register:ip:${clientIp(req)}`, AUTH_LIMITS.registerPerIp);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail("請輸入有效的電子信箱格式。", "INVALID_EMAIL", 400);
+      assertPasswordPolicy(password);
+
+      const existingIdentity = db.prepare("SELECT * FROM user_identities WHERE provider = 'password' AND provider_uid = ?").get(email);
+      if (existingIdentity) {
+        fail("此信箱已註冊，請直接登入或使用忘記密碼。", "EMAIL_ALREADY_REGISTERED", 409);
+      }
+
+      let user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      const at = now();
+      if (!user) {
+        const userId = uid("usr");
+        db.prepare(`
+          INSERT INTO users (user_id, email, email_verified, name, tier, role, token_version, created_at, updated_at)
+          VALUES (?, ?, 0, ?, 'free', 'user', 1, ?, ?)
+        `).run(userId, email, name, at, at);
+        user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(userId);
+      }
+
+      const hashedPassword = hashPassword(password);
+      const identityId = uid("ident");
+      db.prepare(`
+        INSERT INTO user_identities (identity_id, user_id, provider, provider_uid, credential, identity_data, created_at, updated_at)
+        VALUES (?, ?, 'password', ?, ?, '{}', ?, ?)
+      `).run(identityId, user.user_id, email, hashedPassword, at, at);
+
+      const { code } = issueVerificationToken(user.user_id, email, "email_verify");
+      const sendResult = await sendVerificationCodeEmail(email, code, "register");
+      const token = signUserToken(user);
+      return send(req, res, 201, {
+        status: "ok",
+        token,
+        user: sanitizeUser(user),
+        email_sent: sendResult.sent,
+        verification_pending: true,
+        dev_code: sendResult.dev_code || undefined,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/login") {
+      const payload = await readBody(req);
+      const email = String(payload.email || "").trim().toLowerCase();
+      const password = String(payload.password || "");
+      if (!email || !password) fail("請輸入信箱與密碼。", "CREDENTIALS_REQUIRED", 400);
+      enforceRateLimit(`login:ip:${clientIp(req)}`, AUTH_LIMITS.loginPerIp);
+      const accountKey = `login:acct:${email}`;
+      if (authLimiter.blocked(accountKey, AUTH_LIMITS.loginPerAccount.limit)) enforceRateLimit(accountKey, AUTH_LIMITS.loginPerAccount);
+
+      const identity = db.prepare("SELECT * FROM user_identities WHERE provider = 'password' AND provider_uid = ?").get(email);
+      const passwordOk = verifyPassword(password, identity ? identity.credential : DUMMY_PASSWORD_HASH);
+      if (!identity || !passwordOk) {
+        enforceRateLimit(accountKey, AUTH_LIMITS.loginPerAccount);
+        fail("信箱或密碼錯誤。", "INVALID_CREDENTIALS", 401);
+      }
+      authLimiter.reset(accountKey);
+
+      const user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(identity.user_id);
+      if (!user) fail("使用者主檔不存在。", "USER_NOT_FOUND", 404);
+
+      const token = signUserToken(user);
+      return send(req, res, 200, {
+        status: "ok",
+        token,
+        user: sanitizeUser(user),
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/verify-email") {
+      const payload = await readBody(req);
+      const authUser = getAuthUser(req, false);
+      const email = String(payload.email || authUser?.email || "").trim().toLowerCase();
+      const code = String(payload.code || "").trim();
+      if (!email || !code) fail("請提供電子信箱與驗證碼。", "MISSING_VERIFICATION_FIELDS", 400);
+      const verifyKey = `code:email_verify:${email}`;
+      if (authLimiter.blocked(verifyKey, AUTH_LIMITS.codeFailuresPerEmail.limit)) enforceRateLimit(verifyKey, AUTH_LIMITS.codeFailuresPerEmail);
+
+      const at = now();
+      const tokenRow = db.prepare(`
+        SELECT * FROM user_verification_tokens
+        WHERE email = ? AND code = ? AND token_type = 'email_verify' AND used_at IS NULL AND expires_at > ?
+        ORDER BY id DESC LIMIT 1
+      `).get(email, code, at);
+
+      if (!tokenRow) {
+        enforceRateLimit(verifyKey, AUTH_LIMITS.codeFailuresPerEmail);
+        fail("驗證碼無效或已過期，請重新索取。", "INVALID_OR_EXPIRED_CODE", 400);
+      }
+      authLimiter.reset(verifyKey);
+
+      db.prepare("UPDATE user_verification_tokens SET used_at = ? WHERE id = ?").run(at, tokenRow.id);
+      db.prepare("UPDATE users SET email_verified = 1, updated_at = ? WHERE email = ?").run(at, email);
+
+      const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      const token = signUserToken(user);
+      return send(req, res, 200, {
+        status: "ok",
+        message: "電子信箱驗證成功！",
+        token,
+        user: sanitizeUser(user),
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/resend-code") {
+      const payload = await readBody(req);
+      const authUser = getAuthUser(req, false);
+      const email = String(payload.email || authUser?.email || "").trim().toLowerCase();
+      if (!email) fail("請提供電子信箱。", "MISSING_EMAIL", 400);
+      enforceRateLimit(`mail:ip:${clientIp(req)}`, AUTH_LIMITS.mailPerIp);
+      enforceRateLimit(`mail:email:${email}`, AUTH_LIMITS.mailPerEmail);
+
+      const user = db.prepare("SELECT * FROM users WHERE email = ? AND email_verified = 0").get(email);
+      let sendResult = { sent: false };
+      if (user) {
+        const { code } = issueVerificationToken(user.user_id, email, "email_verify");
+        sendResult = await sendVerificationCodeEmail(email, code, "verify");
+        if (!sendResult.sent && !sendResult.dev_code) fail("驗證信寄送失敗，請稍後再試。", "VERIFICATION_EMAIL_FAILED", 503);
+      }
+      return send(req, res, 200, {
+        status: "ok",
+        message: "若此信箱尚未完成驗證，驗證碼已重新寄出，請查收信箱。",
+        dev_code: sendResult.dev_code || undefined,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/forgot-password") {
+      const payload = await readBody(req);
+      const email = String(payload.email || "").trim().toLowerCase();
+      if (!email) fail("請提供電子信箱。", "MISSING_EMAIL", 400);
+      enforceRateLimit(`mail:ip:${clientIp(req)}`, AUTH_LIMITS.mailPerIp);
+      enforceRateLimit(`mail:email:${email}`, AUTH_LIMITS.mailPerEmail);
+
+      const identity = db.prepare("SELECT * FROM user_identities WHERE provider = 'password' AND provider_uid = ?").get(email);
+      let sendResult = { sent: false };
+      if (identity) {
+        const { code } = issueVerificationToken(identity.user_id, email, "password_reset");
+        sendResult = await sendVerificationCodeEmail(email, code, "reset");
+        if (!sendResult.sent) console.error("[Password Reset] Reset code was not delivered.");
+      }
+      return send(req, res, 200, {
+        status: "ok",
+        message: "若此信箱已註冊，重設密碼驗證碼已寄出，請於 15 分鐘內完成重設。",
+        dev_code: sendResult.dev_code || undefined,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/reset-password") {
+      const payload = await readBody(req);
+      const email = String(payload.email || "").trim().toLowerCase();
+      const code = String(payload.code || "").trim();
+      const newPassword = String(payload.new_password || "");
+      if (!email || !code) fail("請提供電子信箱與驗證碼。", "MISSING_VERIFICATION_FIELDS", 400);
+      assertPasswordPolicy(newPassword, "新密碼");
+      const resetKey = `code:password_reset:${email}`;
+      if (authLimiter.blocked(resetKey, AUTH_LIMITS.codeFailuresPerEmail.limit)) enforceRateLimit(resetKey, AUTH_LIMITS.codeFailuresPerEmail);
+
+      const at = now();
+      const tokenRow = db.prepare(`
+        SELECT * FROM user_verification_tokens
+        WHERE email = ? AND code = ? AND token_type = 'password_reset' AND used_at IS NULL AND expires_at > ?
+        ORDER BY id DESC LIMIT 1
+      `).get(email, code, at);
+      const identity = tokenRow && db.prepare("SELECT * FROM user_identities WHERE provider = 'password' AND provider_uid = ? AND user_id = ?").get(email, tokenRow.user_id);
+      if (!tokenRow || !identity) {
+        enforceRateLimit(resetKey, AUTH_LIMITS.codeFailuresPerEmail);
+        fail("驗證碼無效或已過期，請重新索取。", "INVALID_OR_EXPIRED_CODE", 400);
+      }
+      authLimiter.reset(resetKey);
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("UPDATE user_verification_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL").run(at, tokenRow.id);
+        db.prepare("UPDATE user_identities SET credential = ?, updated_at = ? WHERE id = ?").run(hashPassword(newPassword), at, identity.id);
+        db.prepare("UPDATE users SET token_version = token_version + 1, email_verified = 1, updated_at = ? WHERE user_id = ?").run(at, identity.user_id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      authLimiter.reset(`login:acct:${email}`);
+      return send(req, res, 200, { status: "ok", message: "密碼已重設，請以新密碼登入。先前的登入狀態已全部失效。" });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/logout") {
+      const user = getAuthUser(req, false);
+      if (user) db.prepare("UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE user_id = ?").run(now(), user.user_id);
+      return send(req, res, 200, { status: "ok" });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/google") {
+      const payload = await readBody(req);
+      const credential = payload.credential || payload.id_token || payload.token;
+      const claims = await verifyGoogleCredential(credential);
+      let user;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        ({ user } = resolveGoogleSignIn(db, claims, { uid, now }));
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
+        throw error;
+      }
+
+      const token = signUserToken(user);
+      return send(req, res, 200, {
+        status: "ok",
+        token,
+        user: sanitizeUser(user),
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: User Profile & Account Settings Endpoints
+    // -------------------------------------------------------------------------
+    if (req.method === "GET" && url.pathname === "/api/v1/user/profile") {
+      const user = getAuthUser(req, true);
+      const identities = db.prepare("SELECT provider, provider_uid, created_at FROM user_identities WHERE user_id = ?").all(user.user_id);
+      return send(req, res, 200, {
+        user: sanitizeUser(user),
+        identities: identities.map((i) => ({
+          provider: i.provider,
+          provider_uid: i.provider === "password" ? i.provider_uid : (i.provider_uid.slice(0, 4) + "..." + i.provider_uid.slice(-4)),
+          created_at: i.created_at,
+        })),
+      });
+    }
+
+    if (req.method === "PUT" && url.pathname === "/api/v1/user/profile") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const at = now();
+      const name = payload.name !== undefined ? String(payload.name).trim() : user.name;
+      const avatarUrl = payload.avatar_url !== undefined ? String(payload.avatar_url).trim() : user.avatar_url;
+
+      db.prepare("UPDATE users SET name = ?, avatar_url = ?, updated_at = ? WHERE user_id = ?")
+        .run(name, avatarUrl, at, user.user_id);
+      const updated = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user.user_id);
+      return send(req, res, 200, {
+        status: "ok",
+        user: sanitizeUser(updated),
+        message: "個人資料已儲存更新",
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/change-password") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const oldPassword = String(payload.old_password || "");
+      const newPassword = String(payload.new_password || "");
+      assertPasswordPolicy(newPassword, "新密碼");
+      enforceRateLimit(`chpw:user:${user.user_id}`, AUTH_LIMITS.loginPerAccount);
+
+      const identity = db.prepare("SELECT * FROM user_identities WHERE user_id = ? AND provider = 'password'").get(user.user_id);
+      const at = now();
+      if (identity) {
+        if (!verifyPassword(oldPassword, identity.credential)) {
+          fail("目前密碼輸入錯誤。", "INVALID_CURRENT_PASSWORD", 400);
+        }
+        const newHash = hashPassword(newPassword);
+        db.prepare("UPDATE user_identities SET credential = ?, updated_at = ? WHERE id = ?").run(newHash, at, identity.id);
+      } else {
+        const newHash = hashPassword(newPassword);
+        const identityId = uid("ident");
+        db.prepare(`
+          INSERT INTO user_identities (identity_id, user_id, provider, provider_uid, credential, identity_data, created_at, updated_at)
+          VALUES (?, ?, 'password', ?, ?, '{}', ?, ?)
+        `).run(identityId, user.user_id, user.email, newHash, at, at);
+      }
+
+      const nextVersion = (user.token_version || 1) + 1;
+      db.prepare("UPDATE users SET token_version = ?, updated_at = ? WHERE user_id = ?").run(nextVersion, at, user.user_id);
+      const updated = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user.user_id);
+      const newToken = signUserToken(updated);
+      return send(req, res, 200, {
+        status: "ok",
+        token: newToken,
+        message: "密碼變更成功！已更新安全連線。",
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/bind/google") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const credential = payload.credential || payload.id_token || payload.token;
+      const claims = await verifyGoogleCredential(credential);
+      let result;
+      try {
+        result = bindGoogleIdentity(db, user.user_id, claims, { uid, now });
+      } catch (error) {
+        if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
+        throw error;
+      }
+      if (result.status === "already_bound") {
+        return send(req, res, 200, { status: "ok", message: "此 Google 帳號已綁定於您的會員身分。" });
+      }
+
+      return send(req, res, 200, {
+        status: "ok",
+        message: "Google 帳號綁定成功！",
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Per-User Isolated Space Endpoints
+    // -------------------------------------------------------------------------
+    if (req.method === "GET" && url.pathname === "/api/v1/user/projects") {
+      const user = getAuthUser(req, true);
+      const rows = db.prepare(`
+        SELECT * FROM stylematch_projects
+        WHERE user_id = ? OR (user_id IS NULL AND LOWER(user_email) = ?)
+        ORDER BY COALESCE(updated_at, synced_at) DESC, id DESC
+      `).all(user.user_id, user.email.toLowerCase());
+      return send(req, res, 200, { projects: rows.map(serializeStyleMatchProject) });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/projects/sync") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const database = payload.database || payload;
+      const projects = Array.isArray(database.projects) ? database.projects : [];
+      const styleTests = Array.isArray(database.styleTests) ? database.styleTests : [];
+      const syncedAt = now();
+      const imported = { projects: 0, style_tests: 0 };
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const project of projects) {
+          if (upsertStyleMatchProject(project, syncedAt, user.user_id)) imported.projects += 1;
+        }
+        for (const styleTest of styleTests) {
+          if (upsertStyleMatchStyleTest(styleTest, syncedAt, user.user_id)) imported.style_tests += 1;
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+
+      return send(req, res, 200, {
+        status: "synced",
+        synced_at: syncedAt,
+        imported,
+        message: `已成功將 ${imported.projects} 個專案與 ${imported.style_tests} 個風格測驗同步至您的雲端個人空間。`,
+      });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/user/generations") {
+      const user = getAuthUser(req, true);
+      const rows = db.prepare(`
+        SELECT * FROM ai_image_tasks
+        WHERE user_id = ?
+        ORDER BY created_at DESC
+      `).all(user.user_id);
+      return send(req, res, 200, { tasks: rows.map(serializeImageTask) });
     }
     const isCaseRequest = url.pathname === "/api/v1/isafe/cases"
       || url.pathname === "/api/cases"
@@ -3286,11 +4023,6 @@ const server = createServer(async (req, res) => {
     if (isCaseRequest) assertCaseRequestContext(req);
     const scopedCaseRequest = url.pathname.match(/^\/(?:api\/v1\/isafe\/cases|api\/cases)\/([^/]+)/);
     if (scopedCaseRequest) assertCaseAuthorization(decodeURIComponent(scopedCaseRequest[1]), ctx);
-    if (req.method === 'POST' && url.pathname === '/api/v1/stylematch/stylemix/analyze') {
-      assertWriteAccess(req);
-      assertMemberTier(ctx, ['headquarter', 'dealer', 'certified_member'], 'stylemix_analyze');
-      return send(req, res, 200, await analyzeStyleMixImage(await readBody(req), { python: COMFYUI_PYTHON, script: join(root, 'stylemix-vision.py') }));
-    }
     if (req.method === "GET" && url.pathname === "/api/v1/stylematch/videomcp/capabilities") return send(req, res, 200, videoMcp.capabilities());
     const videoCapabilityToken = req.headers["x-render-capability"]
       || req.headers["x-capability-token"]
@@ -3303,6 +4035,9 @@ const server = createServer(async (req, res) => {
         assertWriteAccess(req);
       }
       const payload = await readBody(req);
+      if (!isAnonymousTrial && payload.project_id) {
+        assertStyleMatchCaseAuthorization(payload.project_id, ctx);
+      }
       const effectiveCtx = isAnonymousTrial
         ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
         : ctx;
@@ -3310,6 +4045,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/videomcp/mask-suggestions") {
       // CPU-only suggestion; refused with VIDEO_STAGING_DISABLED while the staging flag is off.
+      enforceRateLimit(`mask-suggest:ip:${clientIp(req)}`, { limit: 30, windowMs: 10 * 60 * 1000 });
       const payload = await readBody(req);
       return send(req, res, 200, videoMcp.suggestMask(payload));
     }
@@ -3319,7 +4055,7 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req).catch(() => ({}));
       const token = videoCapabilityToken || body?.capability_token || null;
       const isAnonymousTrial = (!req.headers.authorization && !req.oidcClaims) || Boolean(token);
-      if (!isAnonymousTrial) {
+      if (!token) {
         assertWriteAccess(req);
       }
       const effectiveCtx = isAnonymousTrial
@@ -3379,9 +4115,20 @@ const server = createServer(async (req, res) => {
       assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "connector_package_create");
       return send(req, res, 201, productionAdapters.createConnectorPackage(decodeURIComponent(exchangeMatch[1]), exchangeMatch[2], await readBody(req), ctx));
     }
-    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/style-test-deliveries") {
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/stylemix/analyze") {
       assertWriteAccess(req);
-      return send(req, res, 201, await deliverStyleTestResult(await readBody(req), ctx));
+      assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "stylemix_analyze");
+      return send(req, res, 200, await analyzeStyleMixImage(await readBody(req), { python: COMFYUI_PYTHON, script: join(root, "stylemix-vision.py") }));
+    }
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/style-test-deliveries") {
+      const isAnonymous = !req.headers.authorization && !req.oidcClaims;
+      if (!isAnonymous && req.headers.authorization !== `Bearer ${LOCAL_TOKEN}`) {
+        assertWriteAccess(req);
+      }
+      const effectiveCtx = isAnonymous
+        ? { user_id: "anonymous_lead", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_lead_${Date.now()}` }
+        : ctx;
+      return send(req, res, 201, await deliverStyleTestResult(await readBody(req), effectiveCtx));
     }
     if (req.method === "GET" && url.pathname === "/api/v1/stylematch/style-test-leads") {
       return send(req, res, 200, {
@@ -3746,7 +4493,6 @@ const server = createServer(async (req, res) => {
     }
     const imageFileMatch = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/image$/);
     if (req.method === "GET" && imageFileMatch) {
-      assertAiTaskAuthorization(decodeURIComponent(imageFileMatch[1]), ctx);
       const task = await refreshImageTask(decodeURIComponent(imageFileMatch[1]));
       if (task.status !== "completed") fail("Image is not ready.", "AI_IMAGE_NOT_READY", 409);
       const output = await readImageTaskOutput(task);
@@ -3820,5 +4566,9 @@ const server = createServer(async (req, res) => {
   }
 });
 
-cleanupExpiredStyleTestLeads();
+// Support chat: drop conversations whose visitor stopped polling (content deleted at once).
+const supportSweep = setInterval(() => { try { supportService.sweepOffline(); } catch (error) { console.error("[Support] sweep failed:", error.message); } }, 15_000);
+supportSweep.unref();
+// Retention purge at start and every 6 h (unref'd): expired style-test leads and verification tokens older than 30 days.
+scheduleRetentionPurge(db, (leadId) => updateStyleTestLeadPrivacy(leadId, "delete", { member_tier: "headquarter" }));
 server.listen(PORT, HOST, () => console.log(`iSAFE R9 / Patent V7 aligned, R5.2-authoritative local API listening on http://${HOST}:${PORT}/api/v1/health`));

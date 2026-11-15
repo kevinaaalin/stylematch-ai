@@ -8,11 +8,17 @@ const R5_CONTEXT = {
 
 async function request(path, options = {}) {
   const identity = getIsafeIdentity();
+  let token = "";
+  try {
+    token = localDevelopmentToken();
+  } catch {
+    token = "";
+  }
   const response = await fetch(`${ISAFE_API_ORIGIN}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${localDevelopmentToken()}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "X-Tenant-Id": R5_CONTEXT.tenantId,
       "X-Organization-Id": R5_CONTEXT.organizationId,
       "X-Purpose": "isafe_governance_handover",

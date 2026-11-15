@@ -4,6 +4,8 @@ import { Suspense } from 'react';
 import { HashRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import BusinessAccessGate from './components/auth/BusinessAccessGate';
+import { AuthProvider } from './lib/authContext';
+import AuthModal from './components/auth/AuthModal';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -50,8 +52,11 @@ const LocalApp = () => {
 function App() {
   return (
     <Router>
-      <LocalApp />
-      <Toaster />
+      <AuthProvider>
+        <LocalApp />
+        <AuthModal />
+        <Toaster />
+      </AuthProvider>
     </Router>
   )
 }

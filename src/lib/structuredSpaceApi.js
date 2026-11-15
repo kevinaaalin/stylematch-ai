@@ -1,10 +1,15 @@
-import { API_ORIGIN, localDevelopmentToken } from './deploymentConfig.js';
+import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from './deploymentConfig.js';
 
 function headers(write = false) {
-  localDevelopmentToken(); // Read requests also carry development identity headers.
+  let token = "";
+  try {
+    token = localDevelopmentToken();
+  } catch {
+    token = "";
+  }
   return {
     "Content-Type": "application/json",
-    ...(write ? { Authorization: `Bearer ${localDevelopmentToken()}`, "Idempotency-Key": crypto.randomUUID() } : {}),
+    ...(write && token ? { Authorization: `Bearer ${token}`, "Idempotency-Key": crypto.randomUUID() } : {}),
     "X-Tenant-Id": "tenant_local_tigi",
     "X-Organization-Id": "org_local_headquarter",
     "X-User-Id": "stylematch-local-user",
@@ -20,8 +25,19 @@ function headers(write = false) {
 
 async function read(response) {
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message || data.error || "StructuredSpace 服務暫時無法使用");
+  if (!response.ok) {
+    notifyMemberGate(data.code);
+    const error = new Error(data.message || data.error || "StructuredSpace 服務暫時無法使用");
+    error.code = data.code;
+    error.status = response.status;
+    throw error;
+  }
   return data;
+}
+
+// Paid / formal-project writes: member session token only, no shared token or identity headers.
+function memberHeaders() {
+  return { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(), ...memberAuthHeaders() };
 }
 
 export async function listStructuredSpaces(projectId) {
@@ -102,7 +118,7 @@ export async function listGovernanceHandoffsV2(projectId) {
 
 export async function buildGovernanceHandoffV2(projectId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/governance-handoffs/v2`, {
-    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+    method: "POST", headers: memberHeaders(), body: JSON.stringify(payload),
   }).then(read);
 }
 
@@ -187,13 +203,13 @@ export async function getPlatformCapabilities() {
 
 export async function createProjectPaymentOrder(projectId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/payment-orders`, {
-    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+    method: "POST", headers: memberHeaders(), body: JSON.stringify(payload),
   }).then(read);
 }
 
 export async function createTwcidMatch(projectId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/twcid/matches`, {
-    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+    method: "POST", headers: memberHeaders(), body: JSON.stringify(payload),
   }).then(read);
 }
 
