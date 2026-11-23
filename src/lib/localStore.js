@@ -668,7 +668,7 @@ export const localStore = {
 
   async commitGeneratedRevision(projectId, data, payment) {
     const included = canDeliverLocalSingleProposal(readDatabase().projects.find(item => item.project_id === projectId)) && payment?.type === 'proposal_space_completion';
-    if (!included) requireBusinessPlan("生成成果儲存與扣點");
+    if (!included && !payment?.paidByMemberPoints) requireBusinessPlan("生成成果儲存與扣點");
     const effectivePayment = included ? { ...payment, cost: 0 } : payment;
     if (!navigator.locks) throw new Error("此瀏覽器不支援安全的本地圖片交易，請使用最新版 Edge 或 Chrome。");
     await validateGeneratedImage(data.image_url);
@@ -777,41 +777,45 @@ export const localStore = {
     return { transaction, balance: database.point_balance, reused: false };
   },
 
-  generateProposalWithPoints(projectId, { idempotencyKey, cost = PROPOSAL_GENERATION_COST, approvedAssets = [] } = {}) {
+  generateProposalWithPoints(projectId, { idempotencyKey, cost = PROPOSAL_GENERATION_COST, approvedAssets = [], paidByMemberPoints = false, serverCost = null } = {}) {
     const database = readDatabase();
     const project = database.projects.find((item) => item.id === projectId || item.project_id === projectId);
     if (!project) throw new Error("找不到專案。");
     const included = canDeliverLocalSingleProposal(project);
+    const useMemberPoints = !included && paidByMemberPoints === true;
     const key = idempotencyKey || `proposal-${project.project_id}-${project.active_confirmed_reference_set_id}`;
     const existing = (database.point_ledger || []).find((item) => item.idempotency_key === key && item.project_id === project.project_id && item.type === 'proposal_generation');
     if (existing) return { project, transaction: existing, balance: database.point_balance, reused: true };
-    if (!included) requireBusinessPlan("正式提案扣點生成");
+    if (!included && !useMemberPoints) requireBusinessPlan("正式提案扣點生成");
     if (included) cost = 0;
     const confirmedSet = (project.confirmed_reference_sets || []).find((item) => item.confirmed_reference_set_id === project.active_confirmed_reference_set_id);
     if (!confirmedSet) throw new Error("請先確認採用的參考圖片。");
     const missingContext = proposalContextIssues(project, confirmedSet);
     if (missingContext.length) throw new Error(`提案資料不足：${missingContext.join("、")}。`);
-    if (!Number.isFinite(cost) || (included ? cost !== 0 : cost <= 0)) throw new Error("提案點數設定無效。");
+    if (!Number.isFinite(cost) || (included || useMemberPoints ? cost < 0 : cost <= 0)) throw new Error("提案點數設定無效。");
     if (included) {
       assertSingleProposalSpaceLimit(project);
       const rooms = completionRooms(project);
       if (!rooms.length || rooms.some(room => room.revisions.filter(revision => confirmedSet.revision_ids.includes(revision.revision_id)).length < 4)) throw new Error('除陽台外，每個提案空間須確認至少 4 張生成參考圖。');
     }
-    if ((database.point_balance || 0) < cost) throw new Error(`點數不足，需要 ${cost} 點。`);
+    const localCost = useMemberPoints ? 0 : Math.abs(cost);
+    if (!useMemberPoints && (database.point_balance || 0) < localCost) throw new Error(`點數不足，需要 ${localCost} 點。`);
     const at = nowIso();
+    const recordedPoints = included ? 0 : useMemberPoints ? -(Number(serverCost ?? cost) || 0) : -Math.abs(cost);
     const transaction = {
       transaction_id: randomId("points"),
       idempotency_key: key,
       project_id: project.project_id,
       type: "proposal_generation",
-      points: -Math.abs(cost),
+      points: recordedPoints,
+      billing: included ? 'included_local_acceptance' : useMemberPoints ? 'member_points' : 'business_points',
       status: "completed",
       confirmed_reference_set_id: confirmedSet.confirmed_reference_set_id,
       created_at: at,
     };
     const workflow = runDesignProposalWorkflow(project, { versionId: randomId("proposal"), at, approvedAssets });
     if (workflow.status !== "draft") throw new Error(`提案資料不足：${workflow.missing_inputs.join("、")}。`);
-    database.point_balance -= Math.abs(cost);
+    database.point_balance -= localCost;
     database.point_ledger.unshift(transaction);
     project.proposal_generation = {
       status: "completed",

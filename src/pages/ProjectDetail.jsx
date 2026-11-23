@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { buildIsafeWorkspaceUrl } from "@/lib/isafeContract";
+import { isPdfMediaUrl } from "@/lib/floorPlanMedia";
 import { localStore } from "@/lib/localStore";
 import { createPageUrl } from "@/utils";
 import { resolveProposalVersion } from "@/lib/proposalVersions";
@@ -93,8 +94,16 @@ export default function ProjectDetail() {
             <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {[...(media.reference_photos || []).map((url) => ({ room: "風格參考", url })), ...photos].map((photo, index) => (
                 <figure key={`${photo.url}-${index}`} className="border border-stone-200 bg-white">
-                  <img src={photo.url} alt={`${roomLabels[photo.room] || photo.room} ${index + 1}`} className="h-56 w-full object-cover" />
-                  <figcaption className="p-3 text-sm font-medium">{roomLabels[photo.room] || photo.room}</figcaption>
+                  {isPdfMediaUrl(photo.url) ? (
+                    <div className="flex h-56 w-full flex-col items-center justify-center gap-2 bg-stone-50 p-4 text-center text-stone-700" role="img" aria-label={`${roomLabels[photo.room] || photo.room} PDF`}>
+                      <FileText className="h-10 w-10 text-rose-600" />
+                      <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800">PDF 平面圖</span>
+                      <span className="text-xs text-stone-500">可供平面圖視覺化頁面進行結構化幾何解析</span>
+                    </div>
+                  ) : (
+                    <img src={photo.url} alt={`${roomLabels[photo.room] || photo.room} ${index + 1}`} className="h-56 w-full object-cover" />
+                  )}
+                  <figcaption className="p-3 text-sm font-medium">{roomLabels[photo.room] || photo.room}{isPdfMediaUrl(photo.url) ? "（PDF）" : ""}</figcaption>
                 </figure>
               ))}
             </div>

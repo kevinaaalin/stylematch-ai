@@ -47,7 +47,7 @@ export default function ServiceIntroduction({ delivery, onNext }) {
         <div className={"flex items-start gap-3 rounded-md border p-4 " + deliveryTone}>
           {delivered ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" /> : <Mail className="mt-0.5 h-5 w-5 shrink-0" />}
           <div>
-            <p className="font-semibold">{delivered ? "風格結果與 4 張參考圖已寄出" : "風格結果已建立於本機待寄匣"}</p>
+            <p className="font-semibold">{delivered ? "風格結果與 4 張參考圖已寄出" : delivery.delivery_status === "queued_background" ? "4 張專屬參考圖正在背景產生，完成後寄出" : "風格結果已建立於本機待寄匣"}</p>
             <p className="mt-1 text-sm">{delivery.message || "寄送作業已完成，請選擇下一步服務方向。"}</p>
           </div>
         </div>

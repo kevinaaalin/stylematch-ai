@@ -37,13 +37,16 @@ import { createPageUrl } from "@/utils";
 import { STYLE_CATALOG, getStyleById, normalizeStyleId } from "@/data/styleCatalog";
 import { analyzeImageStyleFallback } from "@/lib/imageStyleFallback";
 import { projectSpacePhotos, sourcePhotoResults } from "@/lib/spacePhotoContract";
+import { isPdfMediaUrl, normalizeImageSourceMediaUrls } from "@/lib/floorPlanMedia";
 
 import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from '@/lib/deploymentConfig';
 import { taskImageDataUrl } from '@/lib/aiTaskImage';
+import { useAuth } from "@/lib/authContext";
+import { projectClaimSnapshot, unlockAiTaskWithPoints } from "@/lib/structuredSpaceApi";
 const API_BASE = `${API_ORIGIN}/api/v1`;
 const AI_TASK_SESSION_KEY = "stylematch_ai_current_task_v1";
 const IMAGE_GENERATION_COST = 10;
-const PANORAMA_GENERATION_COST = 15;
+const PANORAMA_GENERATION_COST = 20;
 const stylePresets = STYLE_CATALOG.map(({ name }) => name);
 const roomPresets = ["客廳", "餐廳", "客餐廳（開放式）", "主臥室", "次臥室", "書房", "廚房", "衛浴", "辦公室", "商業空間", "接待／門市", "其他"];
 const inputTypeOptions = ["空間實景照片", "3D 設計圖／場景", "手繪草圖", "平面配置圖", "無圖片，純文字生成"];
@@ -108,7 +111,7 @@ function UploadField({ label, hint, preview, onChange, disabled = false }) {
       <span className="flex items-center gap-2 text-sm font-medium text-stone-800"><Upload className="h-4 w-4" />{label}</span>
       <span className="mt-1 block text-xs text-stone-500">{hint}</span>
       <input className="sr-only" type="file" accept="image/*" disabled={disabled} onChange={onChange} />
-      {preview && <img src={preview} alt={`${label}預覽`} className="mt-3 h-24 w-full rounded object-cover" />}
+      {preview && !isPdfMediaUrl(preview) && <img src={preview} alt={`${label}預覽`} className="mt-3 h-24 w-full rounded object-cover" />}
     </label>
   );
 }
@@ -154,19 +157,22 @@ function proposalImagesFor(project, room, styleKey) {
 }
 
 function collectProjectMedia(project, room, proposalImages) {
-  if (!project) return { floorPlan: "", roomImages: [], referenceImages: [], all: [] };
+  if (!project) return { floorPlan: "", excludedPdfFloorPlan: false, roomImages: [], referenceImages: [], all: [] };
   const media = project.proposal_media || {};
   const spacePhotos = media.space_photos || project.space_photos || {};
   const roomImages = (roomMediaKeys[room] || [])
     .flatMap((key) => spacePhotos[key] || [])
     .filter(Boolean);
-  const floorPlan = spacePhotos.floor_plan?.[0] || project.floor_plan_url || "";
+  const rawFloorPlan = spacePhotos.floor_plan?.[0] || project.floor_plan_url || "";
+  const excludedPdfFloorPlan = isPdfMediaUrl(rawFloorPlan);
+  const floorPlan = excludedPdfFloorPlan ? "" : rawFloorPlan;
   const referenceImages = [...new Set(proposalImages.filter(Boolean))];
   return {
     floorPlan,
+    excludedPdfFloorPlan,
     roomImages,
     referenceImages,
-    all: [...new Set([floorPlan, ...roomImages, ...referenceImages].filter(Boolean))],
+    all: normalizeImageSourceMediaUrls([floorPlan, ...roomImages, ...referenceImages]),
   };
 }
 
@@ -182,6 +188,7 @@ function projectRequirements(project) {
 }
 
 export default function AIGenerate() {
+  const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints, openAuthModal } = useAuth();
   const [searchParams] = useSearchParams();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const projects = database.projects || [];
@@ -347,6 +354,9 @@ export default function AIGenerate() {
         setTask(data.task);
         if (data.task?.status === "failed") {
           setError(readableTraditionalChineseError(data.task.error, "AI 圖片生成失敗，請稍後再試。"));
+          if (isAuthenticated) refreshPoints();
+        } else if (data.task?.status === "completed") {
+          if (isAuthenticated) refreshPoints();
         }
       } catch (pollError) {
         setError(readableTraditionalChineseError(pollError.message, "無法取得 AI 圖片生成進度，請確認服務連線後再試。"));
@@ -543,6 +553,7 @@ export default function AIGenerate() {
             style_catalog_version: "stylematch.style-catalog.v1",
             stylematch_project_id: selectedProject?.stylematch_project_id || projectId || null,
             case_code: selectedProject?.case_code || null,
+            project: projectClaimSnapshot(selectedProject),
             width: 1024,
             height: 1024,
             output_type: "perspective_draft",
@@ -569,6 +580,7 @@ export default function AIGenerate() {
           throw new Error("伺服器未回傳任務編號。");
         }
         setTask(createdTask);
+        if (isAuthenticated) refreshPoints();
         const historyItem = {
           render_id: createdTask.ai_task_id,
           ai_task_id: createdTask.ai_task_id,
@@ -619,6 +631,7 @@ export default function AIGenerate() {
             setCurrentTrialRender((prev) => ({ ...prev, status: "failed", message: failMsg }));
             setTrialError(failMsg);
           }
+          if (isAuthenticated) refreshPoints();
           setTrialBusy(false);
           const syncedHistory = updatedHistory.map((h) =>
             h.render_id === finalTask.ai_task_id ? { ...h, status: finalTask.status } : h
@@ -711,9 +724,10 @@ export default function AIGenerate() {
     setTrialError("");
     setRightView("canvas");
     try {
+      const authHeaders = isAuthenticated ? memberAuthHeaders() : {};
       const createRes = await fetch(`${API_BASE}/stylematch/videomcp/renders`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           reference_image: activeImage,
           style_id: getStyleById(style).id,
@@ -725,6 +739,7 @@ export default function AIGenerate() {
       });
       if (!createRes.ok) {
         const errJson = await createRes.json().catch(() => ({}));
+        notifyMemberGate(errJson.code);
         throw new Error(errJson.message || `建立任務失敗 (${createRes.status})`);
       }
       const createData = await createRes.json();
@@ -756,13 +771,16 @@ export default function AIGenerate() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Render-Capability": capability_token,
+          ...authHeaders,
+          ...(capability_token ? { "X-Render-Capability": capability_token } : {}),
         },
       });
       if (!runRes.ok) {
         const errJson = await runRes.json().catch(() => ({}));
+        if (isAuthenticated) refreshPoints();
         throw new Error(errJson.message || `啟動運算失敗 (${runRes.status})`);
       }
+      if (isAuthenticated) refreshPoints();
       setCurrentTrialRender((prev) => ({ ...prev, status: "running" }));
 
       if (pollTimerRef.current) {
@@ -772,7 +790,10 @@ export default function AIGenerate() {
       pollTimerRef.current = setInterval(async () => {
         try {
           const statRes = await fetch(`${API_BASE}/stylematch/videomcp/renders/${render_id}`, {
-            headers: { "X-Render-Capability": capability_token },
+            headers: {
+              ...authHeaders,
+              ...(capability_token ? { "X-Render-Capability": capability_token } : {}),
+            },
           });
           if (statRes.ok) {
             const statData = await statRes.json();
@@ -798,8 +819,11 @@ export default function AIGenerate() {
               }
               setTrialBusy(false);
               if (statData.status === "low_change") {
-                setTrialError(statData.message || "本次生成變化過小，未扣除試用額度，請調整風格描述後重試");
+                setTrialError(statData.message || "本次生成變化過小，已自動退回點數／額度，請調整風格描述後重試");
+              } else if (statData.status === "failed") {
+                setTrialError(statData.message || "AI 彩現失敗，點數已自動退回至您的錢包。");
               }
+              if (isAuthenticated) refreshPoints();
               loadTrialCapabilities();
               const syncedHistory = updatedHistory.map((h) =>
                 h.render_id === render_id ? { ...h, status: statData.status } : h
@@ -844,6 +868,13 @@ export default function AIGenerate() {
         {
           type: "space_image_generation",
           cost: 0,
+          paidByMemberPoints: isAuthenticated,
+          serverCost:
+            currentTrialRender.mode === "txt2img"
+              ? (pointsPricing?.ai_txt2img?.cost ?? 5)
+              : currentTrialRender.staging
+                ? (pointsPricing?.ai_staging?.cost ?? 10)
+                : (pointsPricing?.ai_restyle?.cost ?? 10),
           idempotencyKey: `trial-task-${currentTrialRender.render_id}`,
         }
       );
@@ -897,7 +928,9 @@ export default function AIGenerate() {
     setTask(null);
     const panorama = mode === "panorama";
     try {
-      requireBusinessPlan(panorama ? "360° 環景生成" : "空間創意彩現");
+      if (!isAuthenticated) {
+        requireBusinessPlan(panorama ? "360° 環景生成" : "空間創意彩現");
+      }
       if (!selectedProject) throw new Error("請先選擇 StyleMatch 專案。");
       if (!panorama && sourcePhotoKey && !selectedPhoto) throw new Error("原始照片已變動，請重新選取。");
       if (!panorama && spacePhotoInputs.length && !sourceImage) throw new Error("請先選擇一張空間原始照片，每張原圖各自生成對應參考圖。");
@@ -944,6 +977,7 @@ export default function AIGenerate() {
           style_catalog_version: "stylematch.style-catalog.v1",
           stylematch_project_id: selectedProject?.stylematch_project_id || projectId || null,
           case_code: selectedProject?.case_code || null,
+          project: projectClaimSnapshot(selectedProject),
           width: panorama ? 1536 : 1024,
           height: panorama ? 768 : 768,
           output_type: panorama ? "equirectangular_2_1" : "perspective_draft",
@@ -955,18 +989,18 @@ export default function AIGenerate() {
           room: space,
           room_geometry: { ...roomSize, height_notes: heightNotes },
           viewpoint,
-          source_media_urls: [...new Set((panorama ? panoramaSourceEntries.map((entry) => entry.media_url) : selectedPhoto ? [selectedPhoto.url] : [
+          source_media_urls: normalizeImageSourceMediaUrls(panorama ? panoramaSourceEntries.map((entry) => entry.media_url) : selectedPhoto ? [selectedPhoto.url] : [
             sourceImage,
             ...importedMedia.referenceImages,
             floorPlan,
             ...importedMedia.all,
-          ]).filter(Boolean))],
-          source_media_count: [...new Set((panorama ? panoramaSourceEntries.map((entry) => entry.media_url) : selectedPhoto ? [selectedPhoto.url] : [
+          ]),
+          source_media_count: normalizeImageSourceMediaUrls(panorama ? panoramaSourceEntries.map((entry) => entry.media_url) : selectedPhoto ? [selectedPhoto.url] : [
             sourceImage,
             ...importedMedia.referenceImages,
             floorPlan,
             ...importedMedia.all,
-          ]).filter(Boolean))].length,
+          ]).length,
           source_content: {
             atmosphere_description: selectedProject?.atmosphere_description || null,
             special_requirements: selectedProject?.special_requirements || null,
@@ -997,8 +1031,12 @@ export default function AIGenerate() {
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(readableTraditionalChineseError(data.message, "無法建立 AI 圖片生成任務，請稍後再試。"));
+      if (!response.ok) {
+        notifyMemberGate(data.code);
+        throw new Error(readableTraditionalChineseError(data.message, "無法建立 AI 圖片生成任務，請稍後再試。"));
+      }
       setTask(data.task);
+      if (isAuthenticated) refreshPoints();
       setHealth((value) => ({ ...value, comfyui: "online" }));
     } catch (requestError) {
       setError(readableTraditionalChineseError(requestError.message, "無法建立 AI 圖片生成任務，請確認服務連線後再試。"));
@@ -1047,7 +1085,9 @@ export default function AIGenerate() {
       space: task.operation?.space || space,
     }, {
       type: panorama ? "space_panorama_generation" : "space_image_generation",
-      cost: panorama ? PANORAMA_GENERATION_COST : IMAGE_GENERATION_COST,
+      cost: isAuthenticated ? 0 : (panorama ? PANORAMA_GENERATION_COST : IMAGE_GENERATION_COST),
+      paidByMemberPoints: isAuthenticated,
+      serverCost: panorama ? PANORAMA_GENERATION_COST : IMAGE_GENERATION_COST,
       idempotencyKey: `ai-task-${task.ai_task_id}`,
     }).catch((saveError) => setError(saveError.message)).finally(() => { savingTask.current = null; });
   }, [generatedImage, selectedProject, space, task]);
@@ -1069,6 +1109,24 @@ export default function AIGenerate() {
       URL.revokeObjectURL(objectUrl);
     } catch {
       setError("下載失敗，請確認付款與下載權限後再試一次。");
+    }
+  };
+
+  const unlockWithMemberPoints = async () => {
+    if (!task?.ai_task_id || task?.status !== "completed") return;
+    setError("");
+    setPaymentBusy(true);
+    try {
+      const res = await unlockAiTaskWithPoints(task.ai_task_id);
+      if (res.entitlement) {
+        setEntitlement(res.entitlement);
+        setPaymentInfoOpen(false);
+      }
+      await refreshPoints();
+    } catch (err) {
+      setError(readableTraditionalChineseError(err.message, "點數解鎖下載失敗，請確認點數餘額。"));
+    } finally {
+      setPaymentBusy(false);
     }
   };
 
@@ -1129,9 +1187,11 @@ export default function AIGenerate() {
         </header>
 
         <div className="flex flex-wrap items-center gap-3 border border-stone-200 bg-white p-4 text-sm">
-          <span className={`rounded-md px-3 py-1.5 font-medium ${isBusinessPlan(planId) ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700"}`}>{isBusinessPlan(planId) ? "商業方案已啟用" : "需升級商業方案"}</span>
-          <span className="text-stone-600"><Coins className="mr-1 inline h-4 w-4" />空間彩現 {IMAGE_GENERATION_COST} 點／360° 環景 {PANORAMA_GENERATION_COST} 點</span>
-          {!isBusinessPlan(planId) && <Button asChild size="sm" variant="outline"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />升級商業方案</Link></Button>}
+          <span className={`rounded-md px-3 py-1.5 font-medium ${(isAuthenticated || isBusinessPlan(planId)) ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700"}`}>
+            {isAuthenticated ? `已登入點數：${pointsBalance} 點` : isBusinessPlan(planId) ? "商業方案已啟用" : "需登入或升級商業方案"}
+          </span>
+          <span className="text-stone-600"><Coins className="mr-1 inline h-4 w-4" />文生圖 {pointsPricing?.ai_txt2img?.cost ?? 5} 點／空間彩現 {IMAGE_GENERATION_COST} 點／360° 環景 {PANORAMA_GENERATION_COST} 點</span>
+          {!isAuthenticated && !isBusinessPlan(planId) && <Button asChild size="sm" variant="outline"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />查看點數與方案</Link></Button>}
         </div>
 
         {projectId && !selectedProject && <p role="alert">找不到指定專案，請重新選擇專案。</p>}
@@ -1193,7 +1253,7 @@ export default function AIGenerate() {
                     </div>
                     <label className="mt-3 flex gap-2 text-sm"><input type="checkbox" checked={captureConfirmed} onChange={(event) => setCaptureConfirmed(event.target.checked)} />{Object.values(panoramaSources).some(Boolean) ? "已確認方向配置、同一空間與共同拍攝中心。未確認真實方位時，以前／右／後／左為準。" : "零照片：我接受依空間尺寸與設計需求產生四方向純概念圖，全部內容皆為 AI 推估，不代表現場重建。"}</label>
                     {!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified && <p className="mt-2 text-sm text-amber-900">零照片模式暫未開放：目前模型尚未通過真正 360° ERP 品質驗收。請先提供已知方向照片。</p>}
-                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={Boolean(busy) || directionSetBusy || health?.comfyui !== "online" || !captureConfirmed || (!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified) || !selectedProject || !isBusinessPlan(planId)} onClick={() => generate(true)}>補生成四方向參考圖（{PANORAMA_GENERATION_COST} 點）</Button>
+                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={Boolean(busy) || directionSetBusy || health?.comfyui !== "online" || !captureConfirmed || (!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified) || !selectedProject || (!isAuthenticated && !isBusinessPlan(planId))} onClick={() => generate(true)}>補生成四方向參考圖（{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）</Button>
                     {task?.status === "completed" && task.operation?.direction_completion && <Button type="button" variant="outline" className="mt-2 w-full" disabled={directionSetBusy} onClick={loadDirectionReferences}>{directionSetBusy ? "檢查並取出四方向中…" : "檢查並載入四方向參考圖"}</Button>}
                     {directionSet && <div className="mt-3 text-sm"><p>{directionSet.concept_only ? "四圖為同一底圖的純概念設計，沒有現場照片佐證。" : "四圖來自同一底圖；原圖未遮罩區域已保留。"}自動檢查不代表門窗與家具正確。</p><label className="mt-2 flex gap-2"><input type="checkbox" checked={directionReviewed} onChange={(event) => setDirectionReviewed(event.target.checked)} />已逐方向檢查門窗、家具、光線、重疊與左右接縫，接受 AI 推估內容後交給 360° 接合。</label></div>}
                     <p className="mt-3 text-xs leading-5 text-amber-900">系統會先校正與投影，再接合四方向照片並修補缺口與接縫；不是把四張照片當成切換選項。手機錄影與掃描資料之後也會轉成相同方向影格後進入此流程。</p>
@@ -1414,12 +1474,26 @@ export default function AIGenerate() {
                 {mode === "panorama" && selectedProject && (
                   <div className={`rounded-md border p-3 text-sm ${importedMedia.all.length ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
                     <p className="font-medium">{importedMedia.all.length ? `已從專案自動導入 ${importedMedia.all.length} 張來源圖片` : "此舊專案沒有可還原的來源圖片"}</p>
-                    <p className="mt-1 text-xs leading-5">{importedMedia.all.length ? "風格、需求、平面圖及所選空間圖片會隨任務送出。" : "舊資料只保存照片數量；可在上方重新選圖，之後建立的新專案會保存可用的提案圖片。"}</p>
+                    <p className="mt-1 text-xs leading-5">
+                      {importedMedia.all.length ? "風格、需求、平面圖（圖片格式）及所選空間圖片會隨任務送出。" : "舊資料只保存照片數量；可在上方重新選圖，之後建立的新專案會保存可用的提案圖片。"}
+                      {importedMedia.excludedPdfFloorPlan ? " 原專案平面圖為 PDF 格式，已自動略過不傳送至 GPU 圖像算圖任務。" : ""}
+                    </p>
                   </div>
                 )}
 
                 {mode === "image" ? (
                   <div className="space-y-2">
+                    {isAuthenticated && (
+                      <div className="flex items-center justify-between rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+                        <span className="flex items-center gap-1.5 font-medium text-amber-900">
+                          <Coins className="h-3.5 w-3.5 text-amber-600" />
+                          可用點數：{pointsBalance} 點
+                        </span>
+                        <span className="font-semibold text-stone-700">
+                          本次消耗：{isTextOnlyMode ? (pointsPricing?.ai_txt2img?.cost ?? 5) : stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點
+                        </span>
+                      </div>
+                    )}
                     <Button
                       type="button"
                       className="w-full bg-amber-600 text-white hover:bg-amber-700 font-semibold"
@@ -1427,35 +1501,66 @@ export default function AIGenerate() {
                         trialBusy ||
                         (!isTextOnlyMode && !sourceImage && !trialImage) ||
                         (!isTextOnlyMode && stagingActive && !maskCoverageOk) ||
-                        (!isTextOnlyMode && trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
+                        (!isAuthenticated && !isTextOnlyMode && trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
                       }
                       onClick={startImageGeneration}
                     >
                       {trialBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
                       {trialBusy
                         ? (isTextOnlyMode ? "SDXL 純文字文生圖運算中..." : "L4 GPU 空間重構中...")
-                        : (isTextOnlyMode ? "啟動純文字文生圖 (SDXL 1024×1024)" : "啟動空間創意彩現 (L4 GPU)")}
+                        : (isTextOnlyMode
+                          ? `啟動純文字文生圖 (${isAuthenticated ? `${pointsPricing?.ai_txt2img?.cost ?? 5} 點` : "SDXL 1024×1024"})`
+                          : `啟動空間創意彩現 (${isAuthenticated ? `${stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點` : "L4 GPU"})`)}
                     </Button>
-                    {!isTextOnlyMode && trialCapabilities?.quota && (
+                    {!isTextOnlyMode && !isAuthenticated && trialCapabilities?.quota && (
                       <p className="text-center text-xs text-stone-500">
                         台北時間今日剩餘 {trialCapabilities.quota.remaining ?? trialCapabilities.daily_limit ?? 10} 次 · 公開試用總額度剩餘 {trialCapabilities.trial_budget?.remaining_units ?? trialCapabilities.trial_budget?.total_cap ?? 200} units
                       </p>
                     )}
-                    {isTextOnlyMode && (
+                    {isTextOnlyMode && !isAuthenticated && (
                       <p className="text-center text-xs text-stone-500">
-                        純文字文生圖模式（需登入並驗證 Email，固定輸出 1024×1024）
+                        純文字文生圖模式（<button type="button" onClick={() => openAuthModal("login")} className="underline text-amber-700 font-medium">請先登入並驗證 Email</button>，每次 {pointsPricing?.ai_txt2img?.cost ?? 5} 點）
                       </p>
                     )}
-                    {trialError && <p className="rounded-md bg-rose-50 p-2.5 text-xs text-rose-700">{trialError}</p>}
+                    {trialError && (
+                      <div className="rounded-md bg-rose-50 p-2.5 text-xs text-rose-700 space-y-1">
+                        <p>{trialError}</p>
+                        {trialError.includes("點數") && (
+                          <Link to="/Profile?tab=points" className="inline-block underline font-semibold text-amber-800">
+                            查看點數錢包或請管理員儲值 →
+                          </Link>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <>
-                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || !isBusinessPlan(planId) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
+                    {isAuthenticated && (
+                      <div className="flex items-center justify-between rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs mb-2">
+                        <span className="flex items-center gap-1.5 font-medium text-amber-900">
+                          <Coins className="h-3.5 w-3.5 text-amber-600" />
+                          可用點數：{pointsBalance} 點
+                        </span>
+                        <span className="font-semibold text-stone-700">
+                          360° 全景消耗：{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點
+                        </span>
+                      </div>
+                    )}
+                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || (!isAuthenticated && !isBusinessPlan(planId)) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
                       {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
-                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${PANORAMA_GENERATION_COST} 點）`}
+                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）`}
                     </Button>
                     <StatusPill online={health?.comfyui === "online"} health={health} />
-                    {error && <p className="rounded-md bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
+                    {error && (
+                      <div className="rounded-md bg-rose-50 p-3 text-sm text-rose-700 space-y-1">
+                        <p>{error}</p>
+                        {error.includes("點數") && (
+                          <Link to="/Profile?tab=points" className="inline-block underline text-xs font-semibold text-amber-800">
+                            前往我的點數錢包 →
+                          </Link>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </CardContent>
@@ -1681,10 +1786,15 @@ export default function AIGenerate() {
                   )}
                   {paymentInfoOpen && !entitlement?.download_unlocked && (
                     <div className="mt-3 border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-stone-700">
-                      <p className="font-semibold text-stone-900">正式檔案下載規則</p>
-                      <p className="mt-1 leading-6">畫面預覽免費；正式圖片檔須完成單次付款。付款由 Stripe Checkout 處理，後端確認成功後才會解鎖此任務的下載權限。</p>
+                      <p className="font-semibold text-stone-900">正式檔案下載解鎖</p>
+                      <p className="mt-1 leading-6">畫面預覽免費；若未於建立時自動扣點解鎖，可直接使用會員點數解鎖下載（或透過 Stripe／測試模式確認）。</p>
                       <div className="mt-3 flex flex-wrap gap-2">
-                        <Button type="button" size="sm" className="bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={() => openPayment(false)}>
+                        {isAuthenticated && (
+                          <Button type="button" size="sm" className="bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={unlockWithMemberPoints}>
+                            {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Coins className="mr-2 h-4 w-4" />}使用會員點數解鎖（{pointsPricing?.ai_panorama_360?.cost ?? 20} 點）
+                          </Button>
+                        )}
+                        <Button type="button" size="sm" variant={isAuthenticated ? "outline" : "default"} className={isAuthenticated ? "" : "bg-amber-600 text-white hover:bg-amber-700"} disabled={paymentBusy} onClick={() => openPayment(false)}>
                           {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}前往安全付款
                         </Button>
                         <Button type="button" size="sm" variant="outline" disabled={paymentBusy} onClick={() => openPayment(true)}>

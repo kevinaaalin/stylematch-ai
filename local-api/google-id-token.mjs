@@ -11,10 +11,19 @@ export class GoogleIdTokenError extends Error {
 }
 
 // Verifies a Google Identity Services ID token server-side.
-// `client` is injectable so tests can supply fixed signing certificates.
-export function createGoogleIdTokenVerifier({ clientId, client } = {}) {
+// `client` / `testCerts` are injectable so tests can supply fixed signing certificates.
+export function createGoogleIdTokenVerifier({ clientId, client, testCerts } = {}) {
   if (!clientId) return null;
-  const oauthClient = client || new OAuth2Client({ clientId });
+  let oauthClient = client;
+  if (!oauthClient) {
+    oauthClient = new OAuth2Client({ clientId });
+    if (testCerts && typeof testCerts === "object") {
+      oauthClient.getFederatedSignonCertsAsync = async () => ({
+        certs: testCerts,
+        format: "PEM",
+      });
+    }
+  }
   return async function verifyGoogleIdToken(idToken) {
     if (!idToken || typeof idToken !== "string" || idToken.split(".").length !== 3) {
       throw new GoogleIdTokenError("Google 憑證格式無效。", "INVALID_GOOGLE_CREDENTIAL", 400);

@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
+  Coins,
   Home,
   Layers3,
   LogIn,
@@ -13,6 +14,7 @@ import {
   Menu,
   Palette,
   PenTool,
+  ShieldCheck,
   Sparkles,
   User,
   X,
@@ -50,9 +52,18 @@ export default function Layout({ children }) {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [planId, setPlanId] = useState(readActivePlan);
-  const hasBusinessAccess = isBusinessPlan(planId);
+  const {
+    user,
+    isAuthenticated,
+    isAdmin,
+    pointsBalance,
+    firstLoginBonusNotice,
+    dismissFirstLoginBonusNotice,
+    openAuthModal,
+    logout,
+  } = useAuth();
+  const hasBusinessAccess = isBusinessPlan(planId) || isAuthenticated;
   const isBusinessPage = businessNavigation.some((item) => item.url === location.pathname);
-  const { user, isAuthenticated, openAuthModal, logout } = useAuth();
 
   useEffect(() => {
     const refreshPlan = () => setPlanId(readActivePlan());
@@ -85,6 +96,31 @@ export default function Layout({ children }) {
 
             <div className="h-5 w-px bg-stone-200" />
 
+            {isAuthenticated && user && (
+              <Link
+                to="/Profile?tab=points"
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
+                title="檢視我的點數錢包與消費紀錄"
+              >
+                <Coins className="h-3.5 w-3.5 text-amber-600" />
+                <span>點數: {pointsBalance} 點</span>
+              </Link>
+            )}
+
+            {isAuthenticated && isAdmin && (
+              <Link
+                to={createPageUrl("AdminPoints")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                  location.pathname === createPageUrl("AdminPoints")
+                    ? "bg-stone-900 text-amber-300"
+                    : "border border-stone-300 bg-white text-stone-800 hover:bg-stone-100"
+                }`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+                <span>點數後台</span>
+              </Link>
+            )}
+
             {/* Member status / Auth buttons */}
             {isAuthenticated && user ? (
               <DropdownMenu>
@@ -105,10 +141,18 @@ export default function Layout({ children }) {
                       {user.name || "StyleMatch 會員"}
                     </p>
                     <p className="text-xs text-stone-500 truncate">{user.email}</p>
-                    <div className="mt-2 flex items-center gap-1.5">
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className="inline-flex items-center rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-700 uppercase">
                         {user.tier || "FREE"}
                       </span>
+                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        <Coins className="h-3 w-3" />{pointsBalance} 點
+                      </span>
+                      {isAdmin && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-stone-900 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                          <ShieldCheck className="h-3 w-3" />管理員
+                        </span>
+                      )}
                       {user.email_verified ? (
                         <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
                           <CheckCircle2 className="h-3 w-3" />已驗證
@@ -121,6 +165,20 @@ export default function Layout({ children }) {
                     </div>
                   </div>
                   <DropdownMenuSeparator />
+                  <DropdownMenuItem asChild>
+                    <Link to="/Profile?tab=points" className="flex cursor-pointer items-center gap-2">
+                      <Coins className="h-4 w-4 text-amber-600" />
+                      <span>我的點數錢包 ({pointsBalance} 點)</span>
+                    </Link>
+                  </DropdownMenuItem>
+                  {isAdmin && (
+                    <DropdownMenuItem asChild>
+                      <Link to={createPageUrl("AdminPoints")} className="flex cursor-pointer items-center gap-2 font-medium text-amber-900">
+                        <ShieldCheck className="h-4 w-4 text-amber-600" />
+                        <span>點數儲值管理後台</span>
+                      </Link>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem asChild>
                     <Link to="/Profile" className="flex cursor-pointer items-center gap-2">
                       <User className="h-4 w-4 text-stone-500" />
@@ -165,19 +223,26 @@ export default function Layout({ children }) {
           <nav className="border-t border-stone-200 bg-white px-4 py-3 lg:hidden" aria-label="行動版選單">
             <div className="mx-auto grid max-w-7xl gap-1">
               {isAuthenticated && user && (
-                <div className="mb-2 rounded-lg bg-stone-50 p-2.5 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
+                <div className="mb-2 rounded-lg bg-stone-50 p-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
                       {user.name ? user.name.slice(0, 1) : user.email ? user.email.slice(0, 1) : "U"}
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-stone-900 truncate">{user.name || user.email.split("@")[0]}</p>
-                      <p className="text-[10px] text-stone-500 truncate">{user.email}</p>
+                      <p className="text-[10px] text-amber-700 font-semibold">點數餘額：{pointsBalance} 點</p>
                     </div>
                   </div>
-                  <Link to="/Profile" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-medium text-amber-700 hover:underline">
-                    設定
-                  </Link>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Link to="/Profile?tab=points" onClick={() => setIsMobileMenuOpen(false)} className="text-xs font-medium text-amber-700 hover:underline">
+                      點數錢包
+                    </Link>
+                    {isAdmin && (
+                      <Link to={createPageUrl("AdminPoints")} onClick={() => setIsMobileMenuOpen(false)} className="rounded bg-stone-900 px-2 py-1 text-xs font-semibold text-amber-300">
+                        點數後台
+                      </Link>
+                    )}
+                  </div>
                 </div>
               )}
               {generalNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
@@ -202,9 +267,48 @@ export default function Layout({ children }) {
         )}
       </header>
 
+      {firstLoginBonusNotice && (
+        <div className="mx-auto max-w-7xl px-4 pt-3 sm:px-6 lg:px-8">
+          <div
+            role="status"
+            className={`flex items-start justify-between gap-3 rounded-lg border px-4 py-3 text-sm shadow-xs ${
+              firstLoginBonusNotice.status === "blocked_ip_cap"
+                ? "border-amber-300 bg-amber-50 text-amber-950"
+                : "border-emerald-300 bg-emerald-50 text-emerald-950"
+            }`}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              {firstLoginBonusNotice.status === "blocked_ip_cap" ? (
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              ) : (
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+              )}
+              <div className="min-w-0">
+                <p className="font-semibold">
+                  {firstLoginBonusNotice.status === "blocked_ip_cap"
+                    ? "同來源 IP 已達首次登入自動贈點上限"
+                    : `🎉 年底測試期首次登入贈送 ${firstLoginBonusNotice.awarded || 100} 點已入帳！`}
+                </p>
+                {firstLoginBonusNotice.message ? (
+                  <p className="mt-0.5 text-xs opacity-90">{firstLoginBonusNotice.message}</p>
+                ) : null}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissFirstLoginBonusNotice}
+              aria-label="關閉贈點通知"
+              className="shrink-0 rounded p-1 opacity-70 transition hover:bg-black/5 hover:opacity-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="min-h-screen">{children}</main>
       <KnowledgeChat />
-      <footer className="border-t border-stone-800 bg-stone-950 text-stone-300"><div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-8 text-sm sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8"><div><strong className="text-white">StyleMatch AI</strong><span className="ml-3 text-stone-400">裝修規劃、設計媒合與工程治理流程</span></div><div className="flex gap-4 text-stone-400"><Link to={createPageUrl("MyProjects")}>我的專案</Link><Link to={createPageUrl("PricingPlans")}>方案價格</Link></div></div></footer>
+      <footer className="border-t border-stone-800 bg-stone-950 text-stone-300"><div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 pt-8 pb-24 text-sm sm:px-6 sm:pb-8 md:flex-row md:items-center md:justify-between lg:px-8"><div><strong className="text-white">StyleMatch AI</strong><span className="ml-3 text-stone-400">裝修規劃、設計媒合與工程治理流程</span></div><div className="flex gap-4 text-stone-400"><Link to={createPageUrl("MyProjects")}>我的專案</Link><Link to={createPageUrl("PricingPlans")}>方案價格</Link></div></div></footer>
     </div>
   );
 }

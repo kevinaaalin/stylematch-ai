@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { isPdfMediaUrl } from "@/lib/floorPlanMedia";
 
 function extentFor(space) {
   const points = [];
@@ -34,7 +35,11 @@ export default function StructuredSpaceEditor({ snapshot, floorPlanUrl, onCommit
   };
   const polygonPoints = (room) => (room.polygon || []).map((point) => `${((Number(point[0]) - extent.x) / extent.width) * 1000},${((Number(point[1]) - extent.y) / extent.depth) * 800}`).join(" ");
   return <div ref={canvasRef} className="relative aspect-[5/4] min-h-80 touch-none overflow-hidden border border-stone-300 bg-stone-100" onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}>
-    {floorPlanUrl && <img src={floorPlanUrl} alt="平面圖視覺校正底圖" className="absolute inset-0 h-full w-full object-contain opacity-35" />}
+    {floorPlanUrl && (isPdfMediaUrl(floorPlanUrl) ? (
+      <div className="pointer-events-none absolute top-2 left-2 rounded bg-stone-900/75 px-2 py-0.5 text-[11px] text-white">底圖：PDF 平面圖（已解析向量多邊形）</div>
+    ) : (
+      <img src={floorPlanUrl} alt="平面圖視覺校正底圖" className="absolute inset-0 h-full w-full object-contain opacity-35" />
+    ))}
     <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox="0 0 1000 800" preserveAspectRatio="none">
       {(snapshot?.structured_space?.walls || []).map((wall) => Array.isArray(wall.start) && Array.isArray(wall.end) ? <line key={wall.id} x1={((wall.start[0] - extent.x) / extent.width) * 1000} y1={((wall.start[1] - extent.y) / extent.depth) * 800} x2={((wall.end[0] - extent.x) / extent.width) * 1000} y2={((wall.end[1] - extent.y) / extent.depth) * 800} stroke="#57534e" strokeWidth="5" /> : null)}
       {rooms.map((room) => <polygon key={room.id} points={polygonPoints(room)} fill="rgba(245,158,11,.12)" stroke="#d97706" strokeWidth="3" />)}

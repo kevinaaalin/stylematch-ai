@@ -17,7 +17,7 @@ const SHARED = "shared-test-token-not-a-member-token";
 
 const child = spawn(process.execPath, ["server.mjs"], {
   cwd: __dirname,
-  env: { ...process.env, COMFYUI_URL: "http://127.0.0.1:9", AI_IMAGE_PROVIDER: "comfyui", GOOGLE_GENAI_API_KEY: "", GEMINI_API_KEY: "", ISAFE_API_PORT: String(port), ISAFE_DB_PATH: dbPath, ISAFE_DATA_DIR: dataDir, ISAFE_LOCAL_TOKEN: SHARED, AUTH_SECRET: "member-gate-test-secret", STYLEMATCH_ALLOW_TEST_GOOGLE: "true", SMTP_HOST: "", STRIPE_SECRET_KEY: "", STRIPE_PANORAMA_PRICE_ID: "" },
+  env: { ...process.env, COMFYUI_URL: "http://127.0.0.1:9", AI_IMAGE_PROVIDER: "comfyui", GOOGLE_GENAI_API_KEY: "", GEMINI_API_KEY: "", ISAFE_API_PORT: String(port), ISAFE_DB_PATH: dbPath, ISAFE_DATA_DIR: dataDir, ISAFE_LOCAL_TOKEN: SHARED, AUTH_SECRET: "member-gate-test-secret", STYLEMATCH_ALLOW_TEST_GOOGLE: "true", STYLEMATCH_POINTS_ENFORCED: "false", SMTP_HOST: "", STRIPE_SECRET_KEY: "", STRIPE_PANORAMA_PRICE_ID: "" },
   stdio: "ignore",
 });
 
@@ -160,6 +160,79 @@ test("verified-member gate on paid and formal-project routes", async (t) => {
       const row = check.prepare("SELECT user_id FROM stylematch_projects WHERE stylematch_project_id='P-OTHER'").get();
       check.close();
       assert.equal(row.user_id, other.userId);
+    });
+
+    const projectRow = (id) => {
+      const check = new DatabaseSync(dbPath);
+      const row = check.prepare("SELECT user_id, case_code, source_payload FROM stylematch_projects WHERE stylematch_project_id=?").get(id);
+      check.close();
+      return row;
+    };
+
+    await t.test("(1) unsynced browser-only project + snapshot -> payment order 201 and project claimed by the member", async () => {
+      const id = `project_claim_${stamp}`;
+      assert.equal(projectRow(id), undefined);
+      const r = await call(pay(id), { token: owner.token, body: { plan_id: "single", amount: 299900, currency: "twd", project: { id, project_id: id, stylematch_project_id: id, case_code: "SM-2026-0001", house_type: "公寓", user_id: other.userId, cover_image: "data:image/png;base64,AAAA" } } });
+      assert.equal(r.status, 201, JSON.stringify(r.data));
+      assert.equal(r.data.stylematch_project_id, id);
+      const row = projectRow(id);
+      assert.equal(row.user_id, owner.userId);
+      assert.equal(row.case_code, "SM-2026-0001");
+      assert.ok(!row.source_payload.includes("data:image"), "snapshot must not persist media");
+      const again = await call(pay(id), { token: owner.token, body: { plan_id: "single", amount: 299900, currency: "twd" } });
+      assert.equal(again.status, 201, JSON.stringify(again.data));
+    });
+
+    await t.test("(2) unsynced project without snapshot -> 404 PROJECT_NOT_FOUND", async () => {
+      const r = await call(pay(`project_missing_${stamp}`), { token: owner.token, body: { amount: 299900 } });
+      assert.equal(r.status, 404, JSON.stringify(r.data));
+      assert.equal(r.data.code, "PROJECT_NOT_FOUND");
+      const mismatch = await call(pay(`project_missing_${stamp}`), { token: owner.token, body: { amount: 299900, project: { stylematch_project_id: "P-ELSEWHERE" } } });
+      assert.equal(mismatch.status, 400, JSON.stringify(mismatch.data));
+      assert.equal(mismatch.data.code, "PROJECT_SNAPSHOT_MISMATCH");
+      assert.equal(projectRow(`project_missing_${stamp}`), undefined);
+    });
+
+    await t.test("(3) member B with or without snapshot on member A's project -> 403, owner unchanged", async () => {
+      const bare = await call(pay("P-OTHER"), { token: owner.token, body: { amount: 299900 } });
+      assert.equal(bare.status, 403); assert.equal(bare.data.code, "PROJECT_NOT_OWNED");
+      const withSnap = await call(pay("P-OTHER"), { token: owner.token, body: { amount: 299900, project: { stylematch_project_id: "P-OTHER", case_code: "SM-OTHER" } } });
+      assert.equal(withSnap.status, 403); assert.equal(withSnap.data.code, "PROJECT_NOT_OWNED");
+      const twcid = await call("/api/v1/stylematch/projects/P-OTHER/twcid/matches", { token: owner.token, body: { project: { stylematch_project_id: "P-OTHER" } } });
+      assert.equal(twcid.status, 403); assert.equal(twcid.data.code, "PROJECT_NOT_OWNED");
+      assert.equal(projectRow("P-OTHER").user_id, other.userId);
+      const tasks = await call("/api/v1/ai/image-tasks", { token: owner.token, body: { prompt: "x", stylematch_project_id: "P-OTHER", project: { stylematch_project_id: "P-OTHER" } } });
+      assert.equal(tasks.status, 403); assert.equal(tasks.data.code, "PROJECT_NOT_OWNED");
+      assert.equal(projectRow("P-OTHER").user_id, other.userId);
+    });
+
+    await t.test("(4) colliding case_code SM-2026-0099 resolves to each member's own row", async () => {
+      const seed = new DatabaseSync(dbPath);
+      const at = new Date().toISOString();
+      const ins = seed.prepare("INSERT INTO stylematch_projects (stylematch_project_id,case_code,user_id,source_payload,synced_at,created_at,updated_at) VALUES (?,?,?,'{}',?,?,?)");
+      ins.run(`P-COLLIDE-OTHER-${stamp}`, "SM-2026-0099", other.userId, at, at, at);
+      ins.run(`P-COLLIDE-OWNER-${stamp}`, "SM-2026-0099", owner.userId, at, at, at);
+      seed.close();
+      for (const member of [owner, other]) {
+        const r = await call("/api/v1/ai/image-tasks", { token: member.token, body: { prompt: "x", case_code: "SM-2026-0099" } });
+        assert.notEqual(r.data.code, "PROJECT_NOT_OWNED", JSON.stringify(r.data));
+        assert.equal(r.status, 503, JSON.stringify(r.data));
+        assert.equal(r.data.code, "COMFYUI_OFFLINE");
+      }
+      const none = await call("/api/v1/ai/image-tasks", { token: owner.token, body: { prompt: "x", case_code: "SM-NOBODY-0001" } });
+      assert.equal(none.status, 404); assert.equal(none.data.code, "PROJECT_NOT_FOUND");
+    });
+
+    await t.test("(5) image task with unsynced stylematch_project_id + snapshot is accepted and claims the project", async () => {
+      const id = `project_img_claim_${stamp}`;
+      const r = await call("/api/v1/ai/image-tasks", { token: owner.token, body: { prompt: "x", stylematch_project_id: id, case_code: "SM-2026-0001", project: { project_id: id, stylematch_project_id: id, case_code: "SM-2026-0001" } } });
+      assert.notEqual(r.data.code, "PROJECT_NOT_OWNED", JSON.stringify(r.data));
+      assert.notEqual(r.data.code, "PROJECT_NOT_FOUND", JSON.stringify(r.data));
+      assert.equal(r.status, 503, JSON.stringify(r.data));
+      assert.equal(r.data.code, "COMFYUI_OFFLINE");
+      assert.equal(projectRow(id).user_id, owner.userId);
+      const bare = await call("/api/v1/ai/image-tasks", { token: owner.token, body: { prompt: "x", stylematch_project_id: `project_img_missing_${stamp}` } });
+      assert.equal(bare.status, 404); assert.equal(bare.data.code, "PROJECT_NOT_FOUND");
     });
   } finally {
     const exited = once(child, "exit");

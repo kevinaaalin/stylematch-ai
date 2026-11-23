@@ -1,5 +1,6 @@
 import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from './deploymentConfig.js';
 import { taskImageDataUrl } from './aiTaskImage.js';
+import { normalizeImageSourceMediaUrls } from './floorPlanMedia.js';
 const API_BASE = `${API_ORIGIN}/api/v1`;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -61,6 +62,7 @@ export async function createAndWaitForImageTask({
   sourcePage,
   taskScope,
 }) {
+  const filteredSourceMediaUrls = normalizeImageSourceMediaUrls(sourceMediaUrls);
   const idempotencyKey = suppliedKey || `${outputType}-${project?.project_id || "local"}-${crypto.randomUUID()}`;
   const headers = aiTaskHeaders({ idempotencyKey, purpose, caseCode: project?.case_code || "*" });
   const created = await readResponse(await fetch(`${API_BASE}/ai/image-tasks`, {
@@ -78,8 +80,8 @@ export async function createAndWaitForImageTask({
       height,
       output_type: outputType,
       proposal_scope: "stylematch_pre_match_concept",
-      source_media_urls: [...new Set(sourceMediaUrls.filter(Boolean))],
-      source_media_count: [...new Set(sourceMediaUrls.filter(Boolean))].length,
+      source_media_urls: filteredSourceMediaUrls,
+      source_media_count: filteredSourceMediaUrls.length,
       operation,
       provider,
       quality,

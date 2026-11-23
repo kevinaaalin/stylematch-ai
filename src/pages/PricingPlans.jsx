@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Coins, CreditCard, Crown, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, Coins, CreditCard, Crown, Gift, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { readActivePlan, setActivePlan } from "@/lib/planAccess";
 import { localStore } from "@/lib/localStore";
-import { confirmProjectPaymentOrder, createProjectPaymentOrder } from "@/lib/structuredSpaceApi";
+import { confirmProjectPaymentOrder, createProjectPaymentOrder, memberProjectErrorMessage, projectClaimSnapshot } from "@/lib/structuredSpaceApi";
 import { useAuth } from "@/lib/authContext";
 import { createPageUrl } from "@/utils";
 
@@ -29,8 +29,17 @@ function PlanCard({ plan, business, onSelect, activePlan }) {
   </Card>;
 }
 
+function formatPromoDate(isoText, fallback = "2026/12/31") {
+  if (!isoText || typeof isoText !== "string") return fallback;
+  const match = isoText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[1]}/${match[2]}/${match[3]}`;
+  const date = new Date(isoText);
+  if (Number.isNaN(date.getTime())) return fallback;
+  return date.toLocaleDateString("zh-TW", { timeZone: "Asia/Taipei" });
+}
+
 export default function PricingPlans() {
-  const { isAuthenticated, authFetch } = useAuth();
+  const { isAuthenticated, isAdmin, pointsBalance, pointsPricing, firstLoginBonusInfo, authFetch, openAuthModal } = useAuth();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [activePlan, setPlan] = useState(readActivePlan);
@@ -94,6 +103,7 @@ export default function PricingPlans() {
         amount: 299900,
         currency: "twd",
         customer_email: project?.user_email || "",
+        project: projectClaimSnapshot(project),
       });
       setCurrentOrder(order);
       if (order.checkout_url) {
@@ -103,7 +113,7 @@ export default function PricingPlans() {
       setPaymentMode("configuration_required");
       setPaymentError("尚未設定 Stripe 金流金鑰；系統已建立待確認訂單，您可於下方執行沙盒／匯款確認完成驗收。");
     } catch (error) {
-      setPaymentError(error.message || "無法建立付款頁面。");
+      setPaymentError(memberProjectErrorMessage(error, "無法建立付款頁面。"));
     } finally {
       setPaymentBusy(false);
     }
@@ -122,9 +132,71 @@ export default function PricingPlans() {
   }
 
   return <div className="min-h-screen bg-stone-50 py-10"><div className="mx-auto max-w-6xl space-y-10 px-4 sm:px-6 lg:px-8">
-    <header className="text-center"><h1 className="text-3xl font-bold">方案與使用資格</h1><p className="mx-auto mt-3 max-w-2xl text-stone-600">屋主單次服務與專業商業工具分開選擇，避免在同一個決策裡混淆。</p></header>
+    <header className="text-center"><h1 className="text-3xl font-bold">會員點數制度與方案</h1><p className="mx-auto mt-3 max-w-2xl text-stone-600">已登入會員可使用帳號點數立即解鎖並體驗全部 AI 生成與 Colab L4 GPU 進階功能，無須信用卡付費牆。</p></header>
+
+    <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-6 shadow-xs space-y-5">
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-600 px-3 py-1 text-xs font-semibold text-white">
+            <Coins className="h-3.5 w-3.5" /> 會員點數扣點制（立即可用）
+          </span>
+          <h2 className="mt-2 text-xl font-bold text-stone-900">用會員點數立即開啟全部進階 AI 功能</h2>
+          <p className="mt-1 text-sm text-stone-700">
+            註冊並驗證信箱後，請將您的會員 Email 提供給系統管理員手動儲值測試點數；AI 任務若運算失敗將自動退回點數。
+          </p>
+        </div>
+        <div className="shrink-0 rounded-lg border border-amber-200 bg-white px-5 py-3 text-center">
+          <p className="text-xs text-stone-500">目前帳號可用點數</p>
+          <p className="text-2xl font-bold text-amber-700">{isAuthenticated ? `${pointsBalance} 點` : "尚未登入"}</p>
+          <div className="mt-2 flex items-center justify-center gap-2">
+            {isAuthenticated ? (
+              <>
+                <Button asChild size="sm" variant="outline" className="h-7 text-xs">
+                  <Link to="/Profile?tab=points">點數明細</Link>
+                </Button>
+                {isAdmin && (
+                  <Button asChild size="sm" className="h-7 bg-stone-900 text-white text-xs">
+                    <Link to={createPageUrl("AdminPoints")}>管理員儲值後台</Link>
+                  </Button>
+                )}
+              </>
+            ) : (
+              <Button type="button" size="sm" onClick={() => openAuthModal("login")} className="h-7 bg-stone-900 text-white text-xs">
+                登入查看點數
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {firstLoginBonusInfo?.active && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-950">
+          <div className="flex items-start gap-2.5">
+            <Gift className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+            <div className="space-y-1">
+              <p className="font-semibold text-emerald-900">
+                年底測試優惠（即日起至 {formatPromoDate(firstLoginBonusInfo.end_at)}）：首次登入成功並完成驗證即贈送 {Number(firstLoginBonusInfo.points ?? 100)} 點測試點數！
+              </p>
+              <p className="text-xs leading-relaxed text-emerald-900/90">
+                同一來源 IP 設有防濫用上限（每 IP 最多 {Number(firstLoginBonusInfo.ip_cap ?? 3)} 組自動領取），如遇共用網路達上限可由管理員於後台人工補發。
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {Object.values(pointsPricing || {}).map((item) => (
+          <div key={item.key} className="rounded-lg border border-stone-200 bg-white p-3.5 flex flex-col justify-between">
+            <p className="text-xs font-semibold text-stone-800">{item.label}</p>
+            <p className="mt-2 text-lg font-bold text-amber-700">{item.cost} <span className="text-xs font-normal text-stone-500">{item.unit || "點 / 次"}</span></p>
+          </div>
+        ))}
+      </div>
+    </section>
+
     <section><div className="mb-4"><p className="text-sm font-semibold text-amber-700">屋主服務</p><h2 className="text-2xl font-bold">測驗與單次提案</h2></div><div className="grid gap-5 md:grid-cols-2">{homeownerPlans.map((plan) => <PlanCard key={plan.id} plan={plan} />)}</div></section>
-    <section className="border-t border-stone-200 pt-9"><div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm font-semibold text-amber-700">專業工具</p><h2 className="text-2xl font-bold">商業方案</h2></div><Badge variant="outline" className="w-fit px-3 py-2"><Coins className="mr-2 h-4 w-4" />所有扣點功能皆須商業方案</Badge></div><div className="grid gap-5 md:grid-cols-2">{businessPlans.map((plan) => <PlanCard key={plan.id} plan={plan} business onSelect={chooseBusinessPlan} activePlan={activePlan} />)}</div></section>
-    <div className="border border-stone-200 bg-white p-5"><div className="flex items-start gap-3"><Crown className="mt-0.5 h-5 w-5 text-amber-600" /><div><p className="font-semibold">資格規則</p><p className="mt-1 text-sm leading-6 text-stone-600">單次提案內含上述生成參考圖與完整提案，不扣商業點數。另行使用平面圖視覺化、鳥瞰生成、遮罩區域重繪、指定視角、圖片改版、空間彩現與 360° 等進階工具，須商業方案並依次扣點。</p></div></div></div>
+    <section className="border-t border-stone-200 pt-9"><div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm font-semibold text-amber-700">專業工具</p><h2 className="text-2xl font-bold">商業訂閱與點數共用資格</h2></div><Badge variant="outline" className="w-fit px-3 py-2"><Coins className="mr-2 h-4 w-4" />有會員點數即可直接使用進階工具</Badge></div><div className="grid gap-5 md:grid-cols-2">{businessPlans.map((plan) => <PlanCard key={plan.id} plan={plan} business onSelect={chooseBusinessPlan} activePlan={activePlan} />)}</div></section>
+    <div className="border border-stone-200 bg-white p-5"><div className="flex items-start gap-3"><Crown className="mt-0.5 h-5 w-5 text-amber-600" /><div><p className="font-semibold">點數與資格說明</p><p className="mt-1 text-sm leading-6 text-stone-600">單次提案內含上述生成參考圖與完整提案，不額外扣點。登入會員持有可用點數即可直接執行純文字文生圖（5 點）、實景改風格／空屋佈置／平面圖視覺化（10 點）、360° 全景生圖及高解析下載（20 點）與建立設計提案草稿（30 點）。</p></div></div></div>
   </div></div>;
 }

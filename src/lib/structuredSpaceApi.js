@@ -207,6 +207,31 @@ export async function getPlatformCapabilities() {
   return fetch(`${API_ORIGIN}/api/v1/platform/capabilities`).then(read);
 }
 
+const PROJECT_CLAIM_FIELDS = [
+  "id", "project_id", "stylematch_project_id", "case_code", "status", "match_status", "stage_status", "current_stage",
+  "service_option", "house_type", "room_layout", "square_footage", "budget_range", "trace_id", "correlation_id",
+  "created_at", "updated_at",
+];
+
+// Minimal scalar snapshot so the server can claim a browser-only project for the logged-in member (no media).
+export function projectClaimSnapshot(project) {
+  if (!project || typeof project !== "object") return undefined;
+  const snapshot = {};
+  for (const key of PROJECT_CLAIM_FIELDS) {
+    const value = project[key];
+    if (typeof value === "number" && Number.isFinite(value)) snapshot[key] = value;
+    else if (typeof value === "string" && value.trim() && !/^data:/i.test(value.trim())) snapshot[key] = value.trim().slice(0, 200);
+  }
+  if (!snapshot.stylematch_project_id) snapshot.stylematch_project_id = snapshot.project_id || snapshot.id;
+  return snapshot.stylematch_project_id ? snapshot : undefined;
+}
+
+export function memberProjectErrorMessage(error, fallback) {
+  if (error?.code === "PROJECT_NOT_FOUND") return "找不到此專案的雲端紀錄，請到『我的專案』按『同步至雲端』後再試。";
+  if (error?.code === "PROJECT_NOT_OWNED") return "此專案不屬於目前登入的會員。";
+  return error?.message || fallback;
+}
+
 export async function createProjectPaymentOrder(projectId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/payment-orders`, {
     method: "POST", headers: memberHeaders(), body: JSON.stringify(payload),
@@ -276,5 +301,73 @@ export async function listProjectBudgetScenarios(projectId) {
 export async function saveProjectBudgetScenario(projectId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/budget-scenarios`, {
     method: "POST", headers: headers(true), body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function getPointsPricing() {
+  return fetch(`${API_ORIGIN}/api/v1/points/pricing`).then(read);
+}
+
+export async function getUserPoints(limit = 50) {
+  return fetch(`${API_ORIGIN}/api/v1/user/points?limit=${encodeURIComponent(limit)}`, {
+    headers: memberHeaders(),
+  }).then(read);
+}
+
+export async function spendUserPoints({ feature_key, reference_id, note = "" }) {
+  return fetch(`${API_ORIGIN}/api/v1/user/points/spend`, {
+    method: "POST",
+    headers: memberHeaders(),
+    body: JSON.stringify({ feature_key, reference_id, note }),
+  }).then(read);
+}
+
+export async function unlockAiTaskWithPoints(aiTaskId) {
+  return fetch(`${API_ORIGIN}/api/v1/ai/image-tasks/${encodeURIComponent(aiTaskId)}/unlock-with-points`, {
+    method: "POST",
+    headers: memberHeaders(),
+    body: JSON.stringify({}),
+  }).then(read);
+}
+
+export async function getAdminMembers(q = "") {
+  const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+  return fetch(`${API_ORIGIN}/api/v1/admin/members${qs}`, {
+    headers: memberHeaders(),
+  }).then(read);
+}
+
+export async function adminTopupMember(userId, payload) {
+  return fetch(`${API_ORIGIN}/api/v1/admin/members/${encodeURIComponent(userId)}/points/topup`, {
+    method: "POST",
+    headers: memberHeaders(),
+    body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function adminTopupMemberByEmail(payload) {
+  return fetch(`${API_ORIGIN}/api/v1/admin/members/topup-by-email`, {
+    method: "POST",
+    headers: memberHeaders(),
+    body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function adminUpdateMemberRole(userId, payload) {
+  return fetch(`${API_ORIGIN}/api/v1/admin/members/${encodeURIComponent(userId)}/role`, {
+    method: "PUT",
+    headers: memberHeaders(),
+    body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function getAdminPointTransactions({ userId = "", txType = "", limit = 100 } = {}) {
+  const params = new URLSearchParams();
+  if (userId) params.set("user_id", userId);
+  if (txType) params.set("tx_type", txType);
+  if (limit) params.set("limit", String(limit));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return fetch(`${API_ORIGIN}/api/v1/admin/points/transactions${qs}`, {
+    headers: memberHeaders(),
   }).then(read);
 }

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/lib/authContext";
+import { getUserPoints } from "@/lib/structuredSpaceApi";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,6 +17,8 @@ import {
   MessageSquare,
   Loader2,
   ArrowRight,
+  Coins,
+  RefreshCw,
 } from "lucide-react";
 import { createPageUrl } from "@/utils";
 import GoogleSignInButton, { GOOGLE_CLIENT_ID } from "@/components/auth/GoogleSignInButton";
@@ -24,6 +27,10 @@ export default function UserProfile() {
   const {
     user,
     isAuthenticated,
+    isAdmin,
+    pointsBalance,
+    pointsPricing,
+    refreshPoints,
     loading: authLoading,
     openAuthModal,
     updateProfile,
@@ -32,7 +39,13 @@ export default function UserProfile() {
     authFetch,
   } = useAuth();
 
-  const [activeTab, setActiveTab] = useState("profile");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = ["profile", "points", "password", "identities"].includes(searchParams.get("tab"))
+    ? searchParams.get("tab")
+    : "profile";
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [pointsSummary, setPointsSummary] = useState(null);
+  const [pointsLoading, setPointsLoading] = useState(false);
   const [name, setName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
@@ -232,8 +245,36 @@ export default function UserProfile() {
     }
   };
 
+  const loadPointsWallet = async () => {
+    if (!isAuthenticated) return;
+    setPointsLoading(true);
+    try {
+      const data = await getUserPoints(50);
+      setPointsSummary(data);
+      await refreshPoints();
+    } catch {
+      // Non-fatal
+    } finally {
+      setPointsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const paramTab = searchParams.get("tab");
+    if (["profile", "points", "password", "identities"].includes(paramTab)) {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (isAuthenticated && activeTab === "points") {
+      loadPointsWallet();
+    }
+  }, [isAuthenticated, activeTab]);
+
   const tabs = [
     { id: "profile", label: "基本個人資料", icon: User },
+    { id: "points", label: "我的點數錢包", icon: Coins },
     { id: "password", label: "密碼安全維護", icon: Lock },
     { id: "identities", label: "多元身分綁定", icon: ShieldCheck },
   ];
@@ -257,7 +298,10 @@ export default function UserProfile() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setSearchParams(tab.id === "profile" ? {} : { tab: tab.id });
+                  }}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
                     active ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-600 hover:bg-stone-200"
                   }`}
@@ -287,6 +331,16 @@ export default function UserProfile() {
             </div>
 
             <div className="mt-3 pt-3 border-t border-stone-100 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-stone-500">可用點數</span>
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab("points"); setSearchParams({ tab: "points" }); }}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-200"
+                >
+                  <Coins className="h-3 w-3" /> {pointsSummary?.wallet?.balance ?? pointsBalance} 點
+                </button>
+              </div>
               <div className="flex items-center justify-between">
                 <span className="text-stone-500">方案級別</span>
                 <Badge variant="outline" className="uppercase font-semibold text-stone-800 bg-stone-100 text-[10px]">
@@ -326,6 +380,100 @@ export default function UserProfile() {
 
           {/* Right: Active Setting Panel */}
           <div className="md:col-span-2 rounded-xl border border-stone-200 bg-white p-4 sm:p-5 shadow-sm flex flex-col justify-between">
+            {activeTab === "points" && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm sm:text-base font-bold text-stone-900 flex items-center gap-1.5">
+                      <Coins className="h-4 w-4 text-amber-600" /> 我的點數錢包與消費紀錄
+                    </h2>
+                    <p className="text-xs text-stone-500">使用會員點數即可啟用全站進階 AI 生成與 360° 全景功能；AI 任務若生成失敗將自動退點。</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isAdmin && (
+                      <Link to={createPageUrl("AdminPoints")}>
+                        <Button type="button" size="sm" variant="outline" className="h-7 text-xs border-amber-300 text-amber-900">
+                          前往點數管理後台
+                        </Button>
+                      </Link>
+                    )}
+                    <Button type="button" size="sm" variant="outline" onClick={loadPointsWallet} disabled={pointsLoading} className="h-7 text-xs">
+                      {pointsLoading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
+                      重新整理
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+                    <p className="text-[11px] text-amber-800">目前可用點數</p>
+                    <p className="mt-1 text-xl font-bold text-amber-900">{pointsSummary?.wallet?.balance ?? pointsBalance} 點</p>
+                  </div>
+                  <div className="rounded-lg border border-stone-200 bg-stone-50 p-3">
+                    <p className="text-[11px] text-stone-500">累計儲值／贈點</p>
+                    <p className="mt-1 text-xl font-bold text-emerald-700">{pointsSummary?.wallet?.total_topped_up ?? 0} 點</p>
+                  </div>
+                  <div className="rounded-lg border border-stone-200 bg-stone-50 p-3">
+                    <p className="text-[11px] text-stone-500">累計功能消費</p>
+                    <p className="mt-1 text-xl font-bold text-stone-800">{pointsSummary?.wallet?.total_spent ?? 0} 點</p>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-stone-200 bg-stone-50/60 p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-xs font-semibold text-stone-800">進階 AI 功能計費標準</p>
+                    <span className="text-[11px] text-stone-500">如需測試點數請聯繫管理員儲值</span>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-1.5 text-xs">
+                    {Object.values(pointsSummary?.pricing || pointsPricing || {}).map((item) => (
+                      <div key={item.key} className="flex items-center justify-between rounded bg-white border border-stone-200 px-2.5 py-1.5">
+                        <span className="text-stone-700">{item.label}</span>
+                        <span className="font-bold text-amber-800 shrink-0 ml-2">{item.cost} 點</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-stone-800">最近點數異動明細</p>
+                  <div className="max-h-64 overflow-y-auto rounded-lg border border-stone-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-stone-50 border-b border-stone-200 text-stone-600">
+                        <tr>
+                          <th className="px-3 py-2">時間</th>
+                          <th className="px-3 py-2">項目／備註</th>
+                          <th className="px-3 py-2 text-right">點數異動</th>
+                          <th className="px-3 py-2 text-right">餘額</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-100">
+                        {(pointsSummary?.transactions || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="px-3 py-6 text-center text-stone-400">
+                              目前尚無點數異動紀錄。請聯繫管理員為您的信箱（{user.email}）儲值點數即可體驗所有 AI 功能。
+                            </td>
+                          </tr>
+                        ) : (
+                          (pointsSummary?.transactions || []).map((tx) => (
+                            <tr key={tx.tx_id}>
+                              <td className="px-3 py-2 whitespace-nowrap text-stone-500">
+                                {tx.created_at ? new Date(tx.created_at).toLocaleString("zh-TW") : "-"}
+                              </td>
+                              <td className="px-3 py-2 text-stone-800">{tx.note || tx.feature_key || tx.tx_type}</td>
+                              <td className={`px-3 py-2 text-right font-mono font-bold ${tx.delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                                {tx.delta >= 0 ? `+${tx.delta}` : tx.delta}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-stone-700">{tx.balance_after}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {activeTab === "profile" && (
               <form onSubmit={handleProfileSubmit} className="space-y-3">
                 <div>

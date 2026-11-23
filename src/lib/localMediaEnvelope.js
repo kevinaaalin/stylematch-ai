@@ -3,7 +3,7 @@ export function encodeLocalDatabase(database) {
   const media = [];
   const indexes = new Map();
   const data = JSON.parse(JSON.stringify(database, (_key, value) => {
-    if (typeof value !== 'string' || !value.startsWith('data:image/')) return value;
+    if (typeof value !== 'string' || (!value.startsWith('data:image/') && !value.startsWith('data:application/pdf'))) return value;
     if (!indexes.has(value)) { indexes.set(value, media.length); media.push(value); }
     return { __stylematch_inline_media_v1: indexes.get(value) };
   }));

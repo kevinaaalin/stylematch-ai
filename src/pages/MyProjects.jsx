@@ -47,7 +47,7 @@ function downloadJson(payload, filename) {
 }
 
 export default function MyProjects() {
-  const { user, isAuthenticated, openAuthModal, syncUserProjects, authFetch } = useAuth();
+  const { user, isAuthenticated, pointsBalance, openAuthModal, syncUserProjects, authFetch } = useAuth();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const [planId, setPlanId] = useState(readActivePlan);
   const [dataTransferStatus, setDataTransferStatus] = useState(null);
@@ -440,7 +440,7 @@ export default function MyProjects() {
                         <div>
                           <p className="text-sm font-semibold text-stone-900">已儲存付款方式與發票抬頭</p>
                           <p className="text-xs text-stone-500">
-                            點數餘額：{subscription?.point_balance ?? 100} 點 · 訂閱狀態：{subscription?.status || "active"}
+                            點數餘額：{isAuthenticated ? `${pointsBalance ?? subscription?.point_balance ?? 0} 點` : "登入後查看"} · 訂閱狀態：{subscription?.status || "active"}
                           </p>
                         </div>
                         {!isAuthenticated && (

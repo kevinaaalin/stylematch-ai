@@ -4,8 +4,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Camera, Upload, X, Image as ImageIcon, Loader2, Home } from "lucide-react";
+import { Camera, Upload, X, Image as ImageIcon, Loader2, Home, FileText } from "lucide-react";
 import { UploadFile } from "@/lib/localAdapters";
+import { isImageFile, isPdfFile, isPdfMediaUrl, normalizeFloorPlanFile } from "@/lib/floorPlanMedia";
 import { assertSpacePhotoCount, MAX_SPACE_PHOTOS } from "@/lib/spacePhotoContract";
 
 const spaceTypes = [
@@ -46,20 +47,23 @@ export default function PhotoUploadForm({ formData, onChange }) {
       // 逐一上傳每個檔案
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        
-        // 檢查檔案類型
-        if (!file.type.startsWith('image/')) {
-          throw new Error('請上傳圖片檔案（JPG、PNG等格式）');
+        const isFloorPlan = spaceType === "floor_plan";
+
+        // 檢查檔案類型（平面圖額外支援 PDF，空間照片維持圖片限定）
+        const isSupported = isFloorPlan ? (isImageFile(file) || isPdfFile(file)) : file.type.startsWith("image/");
+        if (!isSupported) {
+          throw new Error(isFloorPlan ? "請上傳圖片或 PDF 檔案（JPG、PNG 或 PDF 格式）" : "請上傳圖片檔案（JPG、PNG等格式）");
         }
-        
+
         // 本地版以瀏覽器儲存，限制單檔 1MB 避免超過容量
         if (file.size > 1 * 1024 * 1024) {
-          throw new Error('本地版圖片檔案不能超過 1MB');
+          throw new Error(isFloorPlan ? "本地版平面圖檔案不能超過 1MB" : "本地版圖片檔案不能超過 1MB");
         }
-        
-        
+
+        const preparedFile = isFloorPlan ? normalizeFloorPlanFile(file) : file;
+
         // 直接傳遞 File 物件給 UploadFile 整合
-        const result = await UploadFile({ file: file });
+        const result = await UploadFile({ file: preparedFile });
         
         if (result && result.file_url) {
           newPhotoUrls.push(result.file_url);
@@ -204,7 +208,7 @@ export default function PhotoUploadForm({ formData, onChange }) {
               type="file"
               multiple
               aria-label={`${activeSpaceData.name}照片上傳`}
-              accept="image/*"
+              accept={activeSpace === "floor_plan" ? "image/*,application/pdf,.pdf" : "image/*"}
               onChange={handleFileInputChange}
               className="hidden"
             />
@@ -218,13 +222,13 @@ export default function PhotoUploadForm({ formData, onChange }) {
             </div>
             
             <h4 className="font-semibold text-stone-800 mb-1">
-              上傳{activeSpaceData.name}照片
+              {activeSpace === "floor_plan" ? `上傳${activeSpaceData.name}（圖片或 PDF）` : `上傳${activeSpaceData.name}照片`}
             </h4>
             <p className="text-stone-600 mb-3 text-sm">
-              拖拽照片到此處，或點擊下方按鈕選擇檔案
+              {activeSpace === "floor_plan" ? "拖拽平面圖或 PDF 到此處，或點擊下方按鈕選擇檔案" : "拖拽照片到此處，或點擊下方按鈕選擇檔案"}
             </p>
             <p className="text-xs text-stone-500 mb-3">
-              支援 JPG、PNG 格式，本地版單檔不超過 1MB
+              {activeSpace === "floor_plan" ? "支援 JPG、PNG 或 PDF，本地版單檔不超過 1MB" : "支援 JPG、PNG 格式，本地版單檔不超過 1MB"}
             </p>
             
             <Button
@@ -234,7 +238,7 @@ export default function PhotoUploadForm({ formData, onChange }) {
               className="gap-2"
             >
               <ImageIcon className="w-4 h-4" />
-              {isUploading ? "上傳中..." : activeSpace !== "floor_plan" && (formData.space_photos[activeSpace]?.length || 0) >= MAX_SPACE_PHOTOS ? "已達 4 張上限" : "選擇照片"}
+              {isUploading ? "上傳中..." : activeSpace !== "floor_plan" && (formData.space_photos[activeSpace]?.length || 0) >= MAX_SPACE_PHOTOS ? "已達 4 張上限" : activeSpace === "floor_plan" ? "選擇平面圖／PDF" : "選擇照片"}
             </Button>
           </div>
         </div>
@@ -249,14 +253,30 @@ export default function PhotoUploadForm({ formData, onChange }) {
               {formData.space_photos[activeSpace].map((photoUrl, index) => (
                 <div key={index} className="relative group">
                   <div className="aspect-square rounded-lg overflow-hidden bg-stone-100">
-                    <img
-                      src={photoUrl}
-                      alt={`${activeSpaceData.name}照片 ${index + 1}`}
-                      className="w-full h-full object-cover"
-                      onError={(e) => {
-                        e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZGRkIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtZmFtaWx5PSJBcmlhbCIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5OSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZHk9Ii4zZW0iPueZvue9ruWksei0pTwvdGV4dD48L3N2Zz4=';
-                      }}
-                    />
+                    {isPdfMediaUrl(photoUrl) ? (
+                      <div
+                        className="flex h-full w-full flex-col items-center justify-center gap-2 border border-stone-200 bg-stone-50 p-4 text-center text-stone-700"
+                        role="img"
+                        aria-label={`${activeSpaceData.name} PDF ${index + 1}`}
+                      >
+                        <FileText className="h-10 w-10 text-rose-600" />
+                        <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800">
+                          PDF 平面圖
+                        </span>
+                        <span className="text-[11px] leading-relaxed text-stone-500">
+                          已載入・可供結構化平面解析與提案附錄使用
+                        </span>
+                      </div>
+                    ) : (
+                      <img
+                        src={photoUrl}
+                        alt={`${activeSpaceData.name}照片 ${index + 1}`}
+                        className="w-full h-full object-cover"
+                        onError={(e) => {
+                          e.target.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSIjZGRkIi8+PHRleHQgeD0iNTAlIiB5PSI1MCUiIGZvbnQtZmFtaWx5PSJBcmlhbCIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5OSIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZHk9Ii4zZW0iPueZvue9ruWksei0pTwvdGV4dD48L3N2Zz4=';
+                        }}
+                      />
+                    )}
                   </div>
                   <Button
                     variant="destructive"

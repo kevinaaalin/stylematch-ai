@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Wand2, Loader2 } from 'lucide-react';
+import { Wand2, Loader2, Coins } from 'lucide-react';
 import { STYLE_CATALOG } from '@/data/styleCatalog';
 import { fuseStyleDNA, buildStyleMixPrompt, MIX_DIMENSIONS } from '@/lib/styleMixWorkflow';
 import StyleMixImageSource from '@/components/StyleMixImageSource';
@@ -8,6 +8,7 @@ import { createAndWaitForImageTask } from '@/lib/aiImageTasks';
 import { requireBusinessPlan } from '@/lib/planAccess';
 import { Button } from '@/components/ui/button';
 import { localStore } from '@/lib/localStore';
+import { useAuth } from '@/lib/authContext';
 
 function catalogSource(id) {
   const style = STYLE_CATALOG.find(item => item.id === id);
@@ -19,6 +20,8 @@ function catalogSource(id) {
 }
 
 export default function StyleMix() {
+  const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints } = useAuth();
+  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 5;
   const [a, setA] = useState(STYLE_CATALOG[0].id);
   const [b, setB] = useState(STYLE_CATALOG[1].id);
   const [weight, setWeight] = useState(70);
@@ -39,10 +42,12 @@ export default function StyleMix() {
   async function generate() {
     setError('');
     try {
-      requireBusinessPlan('StyleMix');
+      if (!isAuthenticated) {
+        requireBusinessPlan('StyleMix');
+      }
       if (!project) throw new Error('請選擇儲存成果的專案。');
       if (!space.trim()) throw new Error('請填寫空間或物件名稱。');
-      if (database.point_balance < 5) throw new Error('點數不足，需要 5 點。');
+      if (!isAuthenticated && database.point_balance < 5) throw new Error('點數不足，需要 5 點。');
       setBusy(true);
       if (analyzing || (imageMode && (!imageA || !imageB))) throw new Error('請先完成兩張圖片的分析。');
       const fusion = fuseStyleDNA({ a: imageMode ? imageA : catalogSource(a), b: imageMode ? imageB : catalogSource(b), globalWeight: weight / 100, dimensionWeights });
@@ -56,10 +61,13 @@ export default function StyleMix() {
         workflow_version: fusion.workflow_version, generation_source: output.generation_source,
         authoritative: output.authoritative, prompt: request.prompt,
         stylemix: { fusion, target, sources: imageMode ? [imageA, imageB] : [catalogSource(a), catalogSource(b)], conditioning_weights: request.conditioning_weights },
-      }, { type: 'stylemix_generation', cost: 5, detail: 'StyleMix', idempotencyKey: `stylemix-${output.task.ai_task_id}` });
+      }, { type: 'stylemix_generation', cost: isAuthenticated ? 0 : 5, paidByMemberPoints: isAuthenticated, serverCost: txt2imgCost, detail: 'StyleMix', idempotencyKey: `stylemix-${output.task.ai_task_id}` });
       setResult({ ...output, fusion, projectId, revision, saved: true });
     } catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      if (isAuthenticated) refreshPoints();
+    }
   }
   return <main className="mx-auto max-w-5xl px-4 py-8">
     <h1 className="text-2xl font-bold">StyleMix 風格混搭</h1>
@@ -74,8 +82,15 @@ export default function StyleMix() {
       <details className="sm:col-span-2"><summary>逐項混搭比例</summary>{MIX_DIMENSIONS.map(key => <label key={key} className="mt-2 grid gap-1">{key} · A {Math.round((dimensionWeights[key] ?? weight / 100) * 100)}%<input type="range" min="0" max="100" value={(dimensionWeights[key] ?? weight / 100) * 100} onChange={event => setDimensionWeights(previous => ({ ...previous, [key]: Number(event.target.value) / 100 }))} /></label>)}</details>
       <label className="grid gap-2">設計目標<select value={target} onChange={event => setTarget(event.target.value)} className="rounded border p-2">{Object.entries({ interior:'室內空間', furniture:'沙發', appliance:'家電', fashion:'服裝', sculpture:'雕塑' }).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
     </fieldset>
-    <Button className="mt-5" disabled={busy} onClick={generate}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}產生候選圖</Button>
-    <Link to={projectId ? `/ReferenceCanvas?project=${encodeURIComponent(projectId)}` : '/ReferenceCanvas'} className="ml-5 underline">提案圖確認</Link>
+    <div className="mt-5 flex flex-wrap items-center gap-4">
+      <Button disabled={busy} onClick={generate}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}產生候選圖（{txt2imgCost} 點）</Button>
+      {isAuthenticated && (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-900">
+          <Coins className="h-3.5 w-3.5 text-amber-600" /> 可用點數：{pointsBalance} 點
+        </span>
+      )}
+      <Link to={projectId ? `/ReferenceCanvas?project=${encodeURIComponent(projectId)}` : '/ReferenceCanvas'} className="underline">提案圖確認</Link>
+    </div>
     {error && <p role="alert" className="mt-4 text-red-700">{error}</p>}
     {result && <figure className="mt-6"><img className="aspect-[4/3] w-full object-contain" src={result.url} alt="StyleMix 生成候選" /><figcaption className="mt-2 text-sm">{result.saved ? `已保存 v${result.revision.version} · 尚未人工核准` : '已生成，但尚未保存至專案'}</figcaption><a href={result.url} target="_blank" rel="noopener noreferrer" className="underline">開啟生成圖片</a></figure>}
   </main>;

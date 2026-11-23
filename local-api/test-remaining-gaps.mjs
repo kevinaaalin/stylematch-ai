@@ -406,6 +406,7 @@ rl.on("line", (line) => {
         },
       }),
       STYLEMATCH_VIDEOMCP_RUN_ENABLED: "true",
+      STYLEMATCH_POINTS_ENFORCED: "false",
       STYLEMATCH_VGPUMCP_DAV_SOCKET: davSockPath,
       VGPU_CLIENT_ACCOUNT_PRIORITY: "kinmencabin",
       VIDEOMCP_COMMAND: JSON.stringify([process.execPath, mockVideoMcpScript]),

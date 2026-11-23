@@ -42,7 +42,8 @@ export async function GenerateImage({ prompt, style, outputType = "perspective_d
 }
 
 export async function SendEmail(message) {
-  if (!message.lead || !Array.isArray(message.ai_task_ids)) {
+  const isStyleTestDelivery = Boolean(message.lead) && (message.mode === "background" || Array.isArray(message.ai_task_ids));
+  if (!isStyleTestDelivery) {
     const response = await fetch(`${API_ORIGIN}/api/v1/stylematch/notifications/email`, {
       method: "POST",
       headers: aiTaskHeaders({

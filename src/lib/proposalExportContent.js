@@ -1,4 +1,5 @@
 import { proposalImageProvenance } from './proposalImageProvenance.js';
+import { isPdfMediaUrl } from './floorPlanMedia.js';
 
 const labels = {
   title: '主題', narrative: '設計說明', planning: '空間規劃', requirement: '特殊需求',
@@ -47,11 +48,18 @@ export function proposalExportPages(document) {
   }
   const images = [
     ...(document.delivery.adopted || []).map(image => ({ title: `${image.status === 'candidate' ? '候選參考圖片' : '採用圖片'} ${image.space || ''}`, url: image.image_url, ref: `${image.revision_id} / v${image.version || ''}`, provenance: proposalImageProvenance(image) })),
-    ...(p.floorPlans || []).map((url, i) => ({ title: '平面圖', url, ref: `floorplan-${i + 1}` })),
+    ...(p.floorPlans || []).map((url, i) => ({ title: '平面圖', url, ref: `floorplan-${i + 1}`, isPdf: isPdfMediaUrl(url) })),
     ...(p.references || []).map((url, i) => ({ title: '喜好參考圖片', url, ref: `reference-${i + 1}` })),
   ];
   for (const image of images) {
     if (!image.url) throw new Error('圖片來源不完整。');
+    if (image.isPdf) {
+      pages.push({
+        title: `${image.title}（PDF）`,
+        lines: [image.ref, '已檢附 PDF 格式平面配置檔（供結構化平面解析；不直接作為點陣圖像嵌於匯出頁面）。'],
+      });
+      continue;
+    }
     pages.push({ title: image.title, lines: [image.ref, image.provenance].filter(Boolean), image: image.url });
   }
   return pages;

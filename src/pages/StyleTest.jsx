@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -56,6 +56,8 @@ export default function StyleTest() {
   const [userInfo, setUserInfo] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [postSubmitStep, setPostSubmitStep] = useState("confirmation");
+  const [isBottomCtaVisible, setIsBottomCtaVisible] = useState(false);
+  const bottomCtaRef = useRef(null);
 
   useEffect(() => {
     if (!userInfo || postSubmitStep !== "confirmation") return undefined;
@@ -140,11 +142,29 @@ export default function StyleTest() {
   const showFullResult = () => {
     if (completedFullCount < FULL_MINIMUM) return;
     setTestResult(calculateStyleResult(fullRatings, "expanded_30", questionImages.length));
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  useEffect(() => {
+    if (mode !== "full" || testResult || typeof IntersectionObserver === "undefined") {
+      setIsBottomCtaVisible(false);
+      return undefined;
+    }
+    const target = bottomCtaRef.current;
+    if (!target) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setIsBottomCtaVisible(entries.some((entry) => entry.isIntersecting));
+      },
+      { threshold: 0.15 }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [mode, testResult]);
 
   if (testResult && userInfo === null) {
     return (
-      <div className="min-h-screen bg-stone-50 py-8">
+      <div className="min-h-screen bg-stone-50 pt-6 pb-28 sm:pt-8 sm:pb-12">
         <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
           <ContactForm
             testResult={testResult}
@@ -159,9 +179,12 @@ export default function StyleTest() {
 
   if (testResult && userInfo !== null) {
     if (postSubmitStep === "confirmation") {
-      const delivered = userInfo.delivery?.delivery_status === "sent";
+      const deliveryStatus = userInfo.delivery?.delivery_status;
+      const queuedBackground = deliveryStatus === "queued_background";
+      const delivered = deliveryStatus === "sent" || queuedBackground;
+      const deliveryErrored = deliveryStatus === "local_only" || deliveryStatus === "delivery_failed";
       return (
-        <div className="min-h-screen bg-stone-50 py-10 sm:py-16">
+        <div className="min-h-screen bg-stone-50 pt-10 pb-28 sm:py-16">
           <div className="mx-auto max-w-2xl px-4 sm:px-6 lg:px-8">
             <Card className={`border shadow-lg ${delivered ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
               <CardContent className="p-8 text-center sm:p-10">
@@ -169,17 +192,23 @@ export default function StyleTest() {
                   <MailCheck className="h-8 w-8 text-white" />
                 </div>
                 <h1 className="mt-5 text-2xl font-bold text-stone-900 sm:text-3xl">
-                  {delivered ? "寄送完成" : "結果已完成並保存"}
+                  {queuedBackground ? "風格分析已完成" : delivered ? "寄送完成" : deliveryErrored ? "測驗結果已保留（寄信未完成）" : "結果已完成並保存"}
                 </h1>
                 <p className="mt-4 text-lg leading-8 text-stone-700">
-                  {delivered
+                  {queuedBackground
+                    ? `4 張專屬參考圖正在產生，完成後會寄到 ${userInfo.email}（約 15–30 分鐘，依排隊狀況而定），您可以關閉此頁。`
+                    : delivered
                     ? "您的喜好風格排名以及 4 張參考照片已經寄到您的信箱"
-                    : "您的喜好風格排名以及 4 張參考照片已保存至本機待寄匣"}
+                    : deliveryErrored
+                      ? "您的喜好風格排名已先保留，可直接進入下一步查看裝修規劃與服務選項。"
+                      : "您的喜好風格排名以及 4 張參考照片已保存至本機待寄匣"}
                 </p>
-                <p className="mt-2 break-all font-semibold text-stone-950">{userInfo.email}</p>
+                {!queuedBackground && <p className="mt-2 break-all font-semibold text-stone-950">{userInfo.email}</p>}
                 {!delivered && (
                   <p className="mt-3 text-sm leading-6 text-amber-900">
-                    尚未設定 SMTP 郵件帳號；完成設定後即可寄送到上述信箱。
+                    {deliveryErrored
+                      ? `寄送異常說明：${userInfo.delivery?.message || "連線或影像服務暫時異常"}`
+                      : "尚未設定 SMTP 郵件帳號；完成設定後即可寄送到上述信箱。"}
                   </p>
                 )}
                 <div className="mt-7 flex items-center justify-center gap-2 text-sm text-stone-600">
@@ -210,7 +239,7 @@ export default function StyleTest() {
   }
 
   return (
-    <div className="min-h-screen bg-stone-50 py-6 sm:py-8">
+    <div className="min-h-screen bg-stone-50 pt-6 pb-28 sm:pt-8 sm:pb-12">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="mx-auto max-w-3xl text-center">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-amber-100 px-4 py-2 text-sm font-medium text-amber-800">
@@ -332,6 +361,43 @@ export default function StyleTest() {
                 );
               })}
             </div>
+
+            <Card
+              ref={bottomCtaRef}
+              className={`mt-8 shadow-md transition ${
+                completedFullCount >= FULL_MINIMUM
+                  ? "border-amber-300 bg-amber-50/50"
+                  : "border-stone-200 bg-white"
+              }`}
+            >
+              <CardContent className="p-5 sm:p-6">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-base font-bold text-stone-900">
+                      已評分 {completedFullCount} / {questionImages.length} 張
+                    </p>
+                    <p className="mt-1 text-sm leading-6 text-stone-600">
+                      {completedFullCount < FULL_MINIMUM
+                        ? `還差 ${FULL_MINIMUM - completedFullCount} 張即可查看結果（至少需評分 ${FULL_MINIMUM} 張；完成全部 ${questionImages.length} 張準確度最高）。`
+                        : completedFullCount < questionImages.length
+                          ? `已達最低評分門檻，現在即可查看風格結果；繼續完成剩餘 ${questionImages.length - completedFullCount} 張可提升分析準確度。`
+                          : `已完成全部 ${questionImages.length} 張評分！點擊下方按鈕立即查看您的風格分析結果。`}
+                    </p>
+                    <Progress value={fullProgress} className="mt-3 h-2.5" />
+                  </div>
+                  <Button
+                    type="button"
+                    size="lg"
+                    onClick={showFullResult}
+                    disabled={completedFullCount < FULL_MINIMUM}
+                    className="w-full shrink-0 bg-stone-900 text-white hover:bg-stone-800 sm:w-auto sm:min-w-[220px]"
+                  >
+                    查看風格結果
+                    <ArrowRight className="ml-2 h-5 w-5" />
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
           </section>
         ) : (
           <section className="mx-auto mt-8 max-w-xl">
@@ -391,6 +457,35 @@ export default function StyleTest() {
           </section>
         )}
       </div>
+
+      {mode === "full" && completedFullCount > 0 && !isBottomCtaVisible && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-stone-200 bg-white/95 px-4 py-3 pr-20 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] backdrop-blur sm:hidden"
+          style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-stone-900">
+                已評分 {completedFullCount} / {questionImages.length} 張
+              </p>
+              <p className="truncate text-xs text-stone-600">
+                {completedFullCount < FULL_MINIMUM
+                  ? `再評 ${FULL_MINIMUM - completedFullCount} 張即可看結果`
+                  : "已達門檻，可查看結果"}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={showFullResult}
+              disabled={completedFullCount < FULL_MINIMUM}
+              className="shrink-0 bg-stone-900 text-white hover:bg-stone-800"
+            >
+              查看風格結果
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

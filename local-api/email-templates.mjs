@@ -113,7 +113,7 @@ export function renderCodeEmail({ kind, code, minutes = 15 }, cfg = MAIL_DEFAULT
 }
 
 /** Style test result mail. All values come from structured fields and are escaped. */
-export function renderStyleTestResultEmail({ name, primaryStyle, secondaryStyle, ranked = [], attachmentCount = 0, marketingConsent = false }, cfg = MAIL_DEFAULTS) {
+export function renderStyleTestResultEmail({ name, primaryStyle, secondaryStyle, ranked = [], attachmentCount = 0, marketingConsent = false, notice = "" }, cfg = MAIL_DEFAULTS) {
   const subject = `您的 StyleMatch AI 風格結果：${primaryStyle}`;
   const rankedLines = ranked.slice(0, 5).map((r, i) => `${i + 1}. ${r.name}：${r.score} 分`);
   const tryUrl = `${cfg.publicBaseUrl}/#/AIGenerate`;
@@ -125,6 +125,7 @@ export function renderStyleTestResultEmail({ name, primaryStyle, secondaryStyle,
     `${name} 您好，`, "", "感謝您完成 StyleMatch AI 喜好風格測驗，以下是您的結果：", "",
     `主要風格：${primaryStyle}`, ...(secondaryStyle ? [`次要風格：${secondaryStyle}`] : []), "",
     ...(rankedLines.length ? ["風格分數排名：", ...rankedLines, ""] : []),
+    ...(notice ? [notice, ""] : []),
     ...(attachLine ? [attachLine, ""] : []),
     "想看看這個風格放進您家的樣子？可以到「AI 創意彩現」上傳空間照片試試：", tryUrl, "",
     consentLine, "", footerText(cfg),
@@ -137,6 +138,7 @@ export function renderStyleTestResultEmail({ name, primaryStyle, secondaryStyle,
     + para(`<span style="color:${C.muted};font-size:13px;">主要風格</span><br><strong style="font-size:22px;color:${C.accent};">${escapeHtml(primaryStyle)}</strong>`
       + (secondaryStyle ? `<br><span style="color:${C.muted};font-size:13px;">次要風格</span><br><strong style="font-size:16px;">${escapeHtml(secondaryStyle)}</strong>` : ""))
     + (rows ? `<tr><td style="padding:8px 28px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${rows}</table></td></tr>` : "")
+    + (notice ? para(escapeHtml(notice)) : "")
     + (attachLine ? para(escapeHtml(attachLine)) : "")
     + para("想看看這個風格放進您家的樣子？可以到「AI 創意彩現」上傳空間照片試試。")
     + button(tryUrl, "前往 AI 創意彩現")

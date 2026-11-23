@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { API_ORIGIN } from "@/lib/deploymentConfig";
 
 export const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
 const GIS_SRC = "https://accounts.google.com/gsi/client";
@@ -24,15 +25,55 @@ function loadGis() {
   return gisPromise;
 }
 
-// Renders the official Google Identity Services button. The ID token is passed to onCredential
-// and verified server-side. Without VITE_GOOGLE_CLIENT_ID the button stays in its coming-soon state.
-export default function GoogleSignInButton({ onCredential, onError, text = "signin_with", comingSoonLabel = "Google 登入即將開放", compact = false }) {
+function persistGoogleReturnPath() {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("google_auth_code");
+    url.searchParams.delete("google_auth_error");
+    const rel = `${url.pathname}${url.search}${url.hash}`;
+    if (rel.startsWith("/") && !rel.startsWith("//")) {
+      window.sessionStorage.setItem("stylematch_google_return_to", rel);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// Renders the official Google Identity Services button. Supports both redirect (for Safari/iOS)
+// and popup (e.g. inline profile identity binding).
+export default function GoogleSignInButton({
+  onCredential,
+  onError,
+  onBeforeRedirect,
+  uxMode = "popup",
+  text = "signin_with",
+  comingSoonLabel = "Google 登入即將開放",
+  compact = false,
+}) {
   const containerRef = useRef(null);
   const callbackRef = useRef(onCredential);
   const errorRef = useRef(onError);
+  const beforeRedirectRef = useRef(onBeforeRedirect);
   const [ready, setReady] = useState(false);
   callbackRef.current = onCredential;
   errorRef.current = onError;
+  beforeRedirectRef.current = onBeforeRedirect;
+
+  const baseOrigin = (API_ORIGIN || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
+  const loginUri = `${baseOrigin}/api/v1/auth/google/callback`;
+  const isRedirect = uxMode === "redirect";
+
+  const handleBeforeRedirect = () => {
+    if (!isRedirect) return;
+    beforeRedirectRef.current?.();
+    persistGoogleReturnPath();
+  };
+
+  useEffect(() => {
+    if (isRedirect) {
+      persistGoogleReturnPath();
+    }
+  }, [isRedirect]);
 
   useEffect(() => {
     if (!GOOGLE_CLIENT_ID) return undefined;
@@ -40,13 +81,19 @@ export default function GoogleSignInButton({ onCredential, onError, text = "sign
     loadGis()
       .then(() => {
         if (cancelled || !containerRef.current) return;
-        window.google.accounts.id.initialize({
+        const initConfig = {
           client_id: GOOGLE_CLIENT_ID,
-          callback: (response) => callbackRef.current?.(response.credential),
-          ux_mode: "popup",
+          ux_mode: isRedirect ? "redirect" : "popup",
+          itp_support: true,
           auto_select: false,
           cancel_on_tap_outside: true,
-        });
+        };
+        if (isRedirect) {
+          initConfig.login_uri = loginUri;
+        } else {
+          initConfig.callback = (response) => callbackRef.current?.(response.credential);
+        }
+        window.google.accounts.id.initialize(initConfig);
         // Compact rows (profile binding) use the official square icon button: the standard
         // button has a 200px minimum width and overflows narrow single-screen cards.
         const options = compact
@@ -68,7 +115,7 @@ export default function GoogleSignInButton({ onCredential, onError, text = "sign
     return () => {
       cancelled = true;
     };
-  }, [text, compact]);
+  }, [text, compact, isRedirect, loginUri]);
 
   if (!GOOGLE_CLIENT_ID) {
     return (
@@ -79,7 +126,11 @@ export default function GoogleSignInButton({ onCredential, onError, text = "sign
   }
 
   return (
-    <div className={compact ? "flex shrink-0 justify-end" : "w-full"}>
+    <div
+      className={compact ? "flex shrink-0 justify-end" : "w-full"}
+      onPointerDown={handleBeforeRedirect}
+      onClick={handleBeforeRedirect}
+    >
       <div ref={containerRef} aria-label={compact ? "連結 Google 帳號" : undefined} className={compact ? "h-8 w-8 overflow-hidden" : "w-full min-h-[40px] flex justify-center"} />
       {!ready && <span className="sr-only">Google 登入載入中</span>}
     </div>

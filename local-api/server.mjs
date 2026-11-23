@@ -27,10 +27,12 @@ import { createRateLimiter, AUTH_LIMITS, MIN_PASSWORD_LENGTH, generateVerificati
 import { scheduleRetentionPurge } from "./retention-purge.mjs";
 import { createSupportService, supportConfigFromEnv } from "./support-chat.mjs";
 import { mailConfigFromEnv, renderCodeEmail, renderStyleTestResultEmail, buildMimeMessage as buildTemplateMime } from "./email-templates.mjs";
+import { createStyleTestDeliveryQueue, STYLE_TEST_IMAGE_TOTAL } from "./style-test-delivery-queue.mjs";
 import { createVgpuTxt2ImgProvider, formatUserErrorMessage, VGPUMCP_TXT2IMG_BACKEND, FIXED_TXT2IMG_CANVAS } from "./vgpumcp-txt2img-provider.mjs";
 import { ensurePanorama2to1Png, compositeKnownPixelsOnEquirectangular, extractNodeImageTraits } from "./png-utils.mjs";
 import { estimateRenovationBudget } from "./budget-estimator.mjs";
 import { imageDimensions } from "./ai-quality.mjs";
+import { createPointsLedger } from "./points-ledger.mjs";
 
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
 // Experimental only: enable after the configured provider passes real ERP quality acceptance.
@@ -86,7 +88,13 @@ const STYLEMATCH_APP_URL = process.env.STYLEMATCH_APP_URL || "http://127.0.0.1:4
 const ALLOW_TEST_AUTH = process.env.STYLEMATCH_ALLOW_TEST_GOOGLE === "true";
 const ALLOW_ANON_STYLETEST_AI = process.env.STYLEMATCH_ALLOW_ANON_STYLETEST_AI === "true";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
-const verifyGoogleIdToken = createGoogleIdTokenVerifier({ clientId: GOOGLE_CLIENT_ID });
+const TEST_GOOGLE_CERTS = (ALLOW_TEST_AUTH && process.env.STYLEMATCH_TEST_GOOGLE_CERTS_FILE && existsSync(process.env.STYLEMATCH_TEST_GOOGLE_CERTS_FILE))
+  ? JSON.parse(readFileSync(process.env.STYLEMATCH_TEST_GOOGLE_CERTS_FILE, "utf8"))
+  : null;
+const verifyGoogleIdToken = createGoogleIdTokenVerifier({
+  clientId: GOOGLE_CLIENT_ID,
+  ...(TEST_GOOGLE_CERTS ? { testCerts: TEST_GOOGLE_CERTS } : {}),
+});
 const SMTP_HOST = process.env.SMTP_HOST || "";
 const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
 const SMTP_SECURE = process.env.SMTP_SECURE === "true";
@@ -796,7 +804,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS user_subscriptions (
     user_id TEXT PRIMARY KEY,
     plan_id TEXT NOT NULL DEFAULT 'free',
-    point_balance INTEGER NOT NULL DEFAULT 100,
+    point_balance INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     auto_renew INTEGER NOT NULL DEFAULT 0,
     billing_cycle TEXT NOT NULL DEFAULT 'monthly',
@@ -975,11 +983,27 @@ function persistFieldMedia(mediaId, dataUrl, filename, declaredMimeType) {
 }
 const fieldEvidence = createFieldEvidenceService({ db, now, uid, sha256, fail, persistMedia: persistFieldMedia });
 const videoMcp = createVideoMcpAdapter(db, { dataDir });
+const pointsLedger = createPointsLedger(db, { now, uid });
+// Background StyleTest deliveries: one serial in-process worker; started after boot (see bottom of file).
+const styleTestQueue = createStyleTestDeliveryQueue(db, {
+  now,
+  uid,
+  runImage: (job) => runStyleTestBackgroundImage(job),
+  sendResult: (job) => sendStyleTestBackgroundResult(job),
+  recoverInFlightTask: (aiTaskId) => db.prepare("SELECT status FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)?.status || null,
+});
 
-// Online rendering spends compute units: only an OIDC-verified user, or a local-token caller naming a real user, qualifies.
+// Online rendering spends compute units: only an OIDC-verified user, logged-in member, or a local-token caller naming a real user qualifies.
 function isAuthenticatedRenderUser(req) {
-  if (req.oidcClaims) return true;
+  if (req.oidcClaims || req.authUser) return true;
   return !OIDC_ISSUER && req.headers.authorization === `Bearer ${LOCAL_TOKEN}` && Boolean(String(req.headers["x-user-id"] || "").trim());
+}
+
+function assertAdminUser(req) {
+  const user = req.authUser || getAuthUser(req, false);
+  if (!user) fail("請先登入管理員帳號。", "UNAUTHORIZED", 401);
+  if (!pointsLedger.isAdminUser(user)) fail("此功能僅限系統管理員操作。", "ADMIN_REQUIRED", 403);
+  return user;
 }
 
 function migrateLegacyStateMachine() {
@@ -1112,11 +1136,77 @@ function memberContext(baseCtx, user, ownedRefs = []) {
   };
 }
 
-function assertMemberOwnsProject(projectIdOrCode, user) {
-  const row = projectIdOrCode
-    ? db.prepare("SELECT stylematch_project_id, case_code, user_id FROM stylematch_projects WHERE stylematch_project_id=? OR case_code=?").get(projectIdOrCode, projectIdOrCode)
+const PROJECT_NOT_FOUND_MESSAGE = "找不到此專案的雲端紀錄，請到『我的專案』按『同步至雲端』後再試。";
+const MEMBER_PROJECT_SNAPSHOT_MAX_BYTES = 64 * 1024;
+const MEMBER_PROJECT_SNAPSHOT_FIELDS = [
+  "id", "project_id", "stylematch_project_id", "case_code", "status", "match_status", "stage_status", "current_stage",
+  "service_option", "house_type", "room_layout", "square_footage", "budget_range", "trace_id", "correlation_id",
+  "created_at", "updated_at",
+];
+
+// Member-owned rows win over same-case_code rows of other members (case_code is a per-browser sequence and collides).
+function findMemberOwnedProject(projectIdOrCode, user) {
+  return db.prepare(`SELECT stylematch_project_id, case_code, user_id FROM stylematch_projects
+    WHERE (stylematch_project_id=? OR case_code=?) AND user_id=?
+    ORDER BY CASE WHEN stylematch_project_id=? THEN 0 ELSE 1 END, id DESC LIMIT 1`)
+    .get(projectIdOrCode, projectIdOrCode, user.user_id, projectIdOrCode);
+}
+
+function failProjectNotOwnedOrMissing(projectIdOrCode) {
+  const exists = projectIdOrCode
+    ? db.prepare("SELECT 1 FROM stylematch_projects WHERE stylematch_project_id=? OR case_code=? LIMIT 1").get(projectIdOrCode, projectIdOrCode)
     : null;
-  if (!row || row.user_id !== user.user_id) fail("此專案不屬於目前登入的會員。", "PROJECT_NOT_OWNED", 403);
+  if (exists) fail("此專案不屬於目前登入的會員。", "PROJECT_NOT_OWNED", 403);
+  fail(PROJECT_NOT_FOUND_MESSAGE, "PROJECT_NOT_FOUND", 404);
+}
+
+function assertMemberOwnsProject(projectIdOrCode, user) {
+  const row = projectIdOrCode ? findMemberOwnedProject(projectIdOrCode, user) : null;
+  if (!row) failProjectNotOwnedOrMissing(projectIdOrCode);
+  return row;
+}
+
+// Whitelisted scalar fields only: no media, data URLs, nested objects or client-supplied ownership.
+function sanitizeMemberProjectSnapshot(snapshot) {
+  if (snapshot === undefined || snapshot === null) return null;
+  if (typeof snapshot !== "object" || Array.isArray(snapshot)) fail("專案資料格式不正確。", "PROJECT_SNAPSHOT_INVALID", 400);
+  if (Buffer.byteLength(JSON.stringify(snapshot), "utf8") > MEMBER_PROJECT_SNAPSHOT_MAX_BYTES) {
+    fail("專案資料過大，請到『我的專案』按『同步至雲端』後再試。", "PROJECT_SNAPSHOT_TOO_LARGE", 413);
+  }
+  const clean = {};
+  for (const key of MEMBER_PROJECT_SNAPSHOT_FIELDS) {
+    const value = snapshot[key];
+    if (typeof value === "number" && Number.isFinite(value)) clean[key] = value;
+    else if (typeof value === "string" && value.trim() && !/^data:/i.test(value.trim())) clean[key] = value.trim().slice(0, 200);
+  }
+  return clean;
+}
+
+// Owned -> row. Owned by someone else -> 403. Missing (or unowned) + snapshot whose id equals ref -> claimed for this member.
+// Missing without snapshot -> 404 PROJECT_NOT_FOUND.
+function ensureMemberProject(projectRef, member, snapshot) {
+  if (!projectRef) fail(PROJECT_NOT_FOUND_MESSAGE, "PROJECT_NOT_FOUND", 404);
+  const owned = findMemberOwnedProject(projectRef, member);
+  if (owned) return owned;
+  const clean = sanitizeMemberProjectSnapshot(snapshot);
+  if (!clean) return failProjectNotOwnedOrMissing(projectRef);
+  if (clean.stylematch_project_id !== projectRef && clean.project_id !== projectRef) {
+    fail("專案資料與請求的專案不一致。", "PROJECT_SNAPSHOT_MISMATCH", 400);
+  }
+  const byId = db.prepare("SELECT user_id FROM stylematch_projects WHERE stylematch_project_id=?").get(projectRef);
+  if (byId?.user_id && byId.user_id !== member.user_id) fail("此專案不屬於目前登入的會員。", "PROJECT_NOT_OWNED", 403);
+  const claimed = upsertStyleMatchProject(
+    { ...clean, stylematch_project_id: projectRef, project_id: projectRef, user_email: member.email, user_id: member.user_id },
+    now(),
+    member.user_id,
+  );
+  const row = claimed ? db.prepare("SELECT stylematch_project_id, case_code, user_id FROM stylematch_projects WHERE stylematch_project_id=? AND user_id=?").get(projectRef, member.user_id) : null;
+  if (!row) fail("此專案不屬於目前登入的會員。", "PROJECT_NOT_OWNED", 403);
+  const claimTrace = clean.trace_id || uid("tr");
+  emitEvent("stylematch.member_project_claimed", {
+    tenant_id: DEFAULT_TENANT, organization_id: DEFAULT_ORGANIZATION, trace_id: claimTrace,
+    idempotency_key: `member_project_claim:${member.user_id}:${projectRef}`,
+  }, { stylematch_project_id: projectRef, case_code: row.case_code || null, user_id: member.user_id });
   return row;
 }
 
@@ -2686,6 +2776,76 @@ async function createImageTask(payload, ctx) {
     fail("vgpumcp txt2img-sdxl-colab 僅支援純文字生成，不可傳入參考圖片。", "VGPUMCP_SOURCE_IMAGES_UNSUPPORTED", 422);
   }
   const requestedProvider = explicitProvider || AI_IMAGE_PROVIDER;
+  const featureKey = panorama ? "ai_panorama_360" : sourceMedia ? "ai_img2img" : "ai_txt2img";
+  const freeStyleTest = isStyleTestAiPayload(payload);
+  const costFeatureKey = freeStyleTest ? "style_test_free" : featureKey;
+  const costUserId = ctx.user_id || payload.user_id || "anonymous";
+  const taskStartedMs = Date.now();
+  const elapsedSeconds = () => Number(Math.max(0, (Date.now() - taskStartedMs) / 1000).toFixed(2));
+  const extractReceiptMetrics = (receipt) => {
+    const r = receipt && typeof receipt === "object" ? receipt : {};
+    const d = r.data && typeof r.data === "object" ? r.data : r;
+    const gpuSecRaw = d.gpu_seconds ?? d.telemetry?.gpu_seconds ?? r.gpu_seconds;
+    const cuRaw = d.compute_units ?? d.spent_units ?? d.spend?.data?.spent_units ?? r.compute_units;
+    const inTok = Number(d.input_tokens ?? d.usage?.input_tokens ?? r.input_tokens ?? 0) || 0;
+    const outTok = Number(d.output_tokens ?? d.usage?.output_tokens ?? r.output_tokens ?? 0) || 0;
+    const totTok = d.total_tokens ?? d.usage?.total_tokens ?? r.total_tokens;
+    return {
+      gpuSeconds: Number.isFinite(Number(gpuSecRaw)) && Number(gpuSecRaw) > 0 ? Number(gpuSecRaw) : elapsedSeconds(),
+      computeUnits: Number.isFinite(Number(cuRaw)) && Number(cuRaw) >= 0 ? Number(cuRaw) : 0,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      totalTokens: totTok !== undefined && totTok !== null ? Number(totTok) : null,
+    };
+  };
+  let spendResult = null;
+  const chargeMemberPointsOnce = () => {
+    if (!pointsLedger.enforced || !ctx.charge_member_points || !ctx.user_id || spendResult) return spendResult;
+    spendResult = pointsLedger.spendForFeature({
+      userId: ctx.user_id,
+      featureKey,
+      referenceId: aiTaskId,
+      note: panorama ? "360° 全景生圖 (equirectangular_2_1)" : sourceMedia ? "AI 參考圖生圖" : "AI 純文字文生圖",
+    });
+    return spendResult;
+  };
+  const startUsageCost = (provider, modelName, colabAccount = null) => {
+    pointsLedger.recordUsageCostStart({
+      txId: spendResult?.tx?.id ?? null,
+      userId: costUserId,
+      email: ctx.user_email || null,
+      featureKey: costFeatureKey,
+      referenceId: aiTaskId,
+      pointsCharged: spendResult?.charged || 0,
+      provider,
+      modelName,
+      colabAccount,
+    });
+  };
+  const finishUsageCost = ({ status = "completed", pointsRefunded = 0, provider = null, modelName = null, colabAccount = null, receipt = null, imageCount = 0 } = {}) => {
+    const metrics = extractReceiptMetrics(receipt);
+    pointsLedger.finalizeUsageCost({
+      referenceId: aiTaskId,
+      status,
+      pointsRefunded,
+      provider,
+      modelName,
+      colabAccount,
+      gpuSeconds: metrics.gpuSeconds,
+      computeUnits: metrics.computeUnits,
+      inputTokens: metrics.inputTokens,
+      outputTokens: metrics.outputTokens,
+      totalTokens: metrics.totalTokens,
+      imageCount,
+    });
+  };
+  const refundMemberPointsOnFailure = (reason) => {
+    if (!spendResult?.charged) return null;
+    return pointsLedger.refundFeature({ userId: ctx.user_id, referenceId: aiTaskId, reason });
+  };
+  const pointMeta = () => (spendResult
+    ? { points_charged: spendResult.charged, points_balance_after: spendResult.balance_after, feature_key: featureKey }
+    : (ctx.charge_member_points && ctx.user_id ? { points_charged: 0, points_balance_after: pointsLedger.getBalance(ctx.user_id), feature_key: featureKey } : {}));
   if (requestedProvider === "vgpumcp") {
     const videoRunReady = Boolean(videoMcp.capabilities().run_enabled);
     const txt2imgReady = vgpuTxt2ImgProvider.isConfigured();
@@ -2700,6 +2860,8 @@ async function createImageTask(payload, ctx) {
       const targetWidth = Number(payload.width) >= 1536 && Number(payload.width) === Number(payload.height) * 2 ? Number(payload.width) : 2048;
       const targetHeight = Math.round(targetWidth / 2);
       const panoPrep = await prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, targetHeight);
+      chargeMemberPointsOnce();
+      startUsageCost("vgpumcp", VGPUMCP_TXT2IMG_BACKEND);
       const panoPrompt = `360-degree full-sphere equirectangular interior panorama (exact 2:1 projection, 360x180 FOV), seamless left-right horizontal wrap boundary, single shared camera center, continuous ceiling and floor, photorealistic architectural interior visualization, ${payload.prompt.trim()}`;
       const panoNegative = `${negativePrompt}, split screen, visible vertical seam, duplicated furniture, human figure, text, watermark`;
       const wfVersion = panoPrep?.manifest?.workflow_version || "vgpumcp-panorama-erp-v1";
@@ -2756,13 +2918,44 @@ async function createImageTask(payload, ctx) {
               now(),
               aiTaskId
             );
+          finishUsageCost({
+            status: "completed",
+            provider: "vgpumcp",
+            modelName: VGPUMCP_TXT2IMG_BACKEND,
+            colabAccount: generated.account || null,
+            receipt: generated.receipt,
+            imageCount: 1,
+          });
+          if (spendResult?.charged > 0) {
+            fulfillCheckoutSession({
+              id: `points_${aiTaskId}`,
+              client_reference_id: aiTaskId,
+              payment_status: "paid",
+              amount_total: spendResult.charged,
+              currency: "points",
+              metadata: { ai_task_id: aiTaskId, unlocked_by_points: true, feature_key: featureKey },
+            });
+          }
         } catch (error) {
           const safeMessage = formatUserErrorMessage(error);
           db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(safeMessage, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", job_id: error?.details?.job_id || null, account: error?.details?.account || null }), now(), aiTaskId);
+          const refundRes = refundMemberPointsOnFailure(safeMessage || "360° 全景生圖失敗自動退回點數");
+          finishUsageCost({
+            status: refundRes?.refunded ? "refunded" : "failed",
+            pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+            provider: "vgpumcp",
+            modelName: VGPUMCP_TXT2IMG_BACKEND,
+            colabAccount: error?.details?.account || null,
+          });
         }
       })();
-      return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+      return {
+        task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+        created: true,
+        ...pointMeta(),
+        unlocked_by_points: Boolean(spendResult?.charged > 0),
+      };
     }
 
     if (sourceMedia) {
@@ -2783,8 +2976,10 @@ async function createImageTask(payload, ctx) {
       if (!srcDims && primarySource.bytes.length < 32) {
         fail("提供的參考圖片格式或尺寸無效，無法解析。", "SOURCE_IMAGE_INVALID", 422);
       }
+      chargeMemberPointsOnce();
       const useRestyle = videoRunReady && payload.operation?.vgpumcp_mode !== "txt2img_synthesis";
       const initModel = useRestyle ? VIDEOMCP_BACKEND_NAME : VGPUMCP_TXT2IMG_BACKEND;
+      startUsageCost("vgpumcp", initModel);
       const initWorkflow = useRestyle ? "vgpumcp-interior-restyle-colab-v1" : "vgpumcp-img2img-synthesis-v1";
       const initW = srcDims?.width || (useRestyle ? width : FIXED_TXT2IMG_CANVAS.width);
       const initH = srcDims?.height || (useRestyle ? height : FIXED_TXT2IMG_CANVAS.height);
@@ -2836,6 +3031,14 @@ async function createImageTask(payload, ctx) {
               now(),
               aiTaskId
             );
+          finishUsageCost({
+            status: "completed",
+            provider: "vgpumcp",
+            modelName: VGPUMCP_TXT2IMG_BACKEND,
+            colabAccount: generated.account || null,
+            receipt: generated.receipt,
+            imageCount: 1,
+          });
         };
 
         try {
@@ -2887,6 +3090,14 @@ async function createImageTask(payload, ctx) {
                     now(),
                     aiTaskId
                   );
+                finishUsageCost({
+                  status: "completed",
+                  provider: "vgpumcp",
+                  modelName: VIDEOMCP_BACKEND_NAME,
+                  colabAccount: createdRender.client_account || renderStat.account || null,
+                  receipt: { compute_units: renderStat.actual_cost_units, ...(renderStat.backend?.data?.result || {}) },
+                  imageCount: 1,
+                });
                 return;
               }
               if (renderStat.status === "low_change" && txt2imgReady) {
@@ -2920,11 +3131,25 @@ async function createImageTask(payload, ctx) {
           const safeMessage = formatUserErrorMessage(error);
           db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(safeMessage, JSON.stringify({ backend: initModel, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", job_id: error?.details?.job_id || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
+          const refundRes = refundMemberPointsOnFailure(safeMessage || "參考圖生成失敗自動退回點數");
+          finishUsageCost({
+            status: refundRes?.refunded ? "refunded" : "failed",
+            pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+            provider: "vgpumcp",
+            modelName: initModel,
+            colabAccount: error?.details?.account || null,
+          });
         }
       })();
-      return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+      return {
+        task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+        created: true,
+        ...pointMeta(),
+      };
     }
 
+    chargeMemberPointsOnce();
+    startUsageCost("vgpumcp", VGPUMCP_TXT2IMG_BACKEND);
     const fixedWidth = FIXED_TXT2IMG_CANVAS.width;
     const fixedHeight = FIXED_TXT2IMG_CANVAS.height;
     db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -2942,6 +3167,8 @@ async function createImageTask(payload, ctx) {
           cfg: payload.cfg,
           execTimeoutSeconds: payload.exec_timeout_seconds,
           outputDir: vgpuOutputDir,
+          // Internal only (background StyleTest queue): never read from the HTTP payload.
+          startAfterAccount: ctx.vgpu_start_after_account || undefined,
           onSlotAcquired: () => {
             db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
           },
@@ -2971,6 +3198,14 @@ async function createImageTask(payload, ctx) {
             now(),
             aiTaskId
           );
+        finishUsageCost({
+          status: "completed",
+          provider: "vgpumcp",
+          modelName: VGPUMCP_TXT2IMG_BACKEND,
+          colabAccount: generated.account || null,
+          receipt: generated.receipt,
+          imageCount: 1,
+        });
       } catch (error) {
         const safeMessage = formatUserErrorMessage(error);
         db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
@@ -2982,15 +3217,30 @@ async function createImageTask(payload, ctx) {
               job_id: error?.details?.job_id || null,
               account: error?.details?.account || null,
               outcome_class: error?.details?.outcome_class || null,
+              teardown_code: error?.details?.teardown_code || null,
             }),
             now(),
             aiTaskId
           );
+        const refundRes = refundMemberPointsOnFailure(safeMessage || "純文字文生圖失敗自動退回點數");
+        finishUsageCost({
+          status: refundRes?.refunded ? "refunded" : "failed",
+          pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+          provider: "vgpumcp",
+          modelName: VGPUMCP_TXT2IMG_BACKEND,
+          colabAccount: error?.details?.account || null,
+        });
       }
     })();
-    return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+    return {
+      task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+      created: true,
+      ...pointMeta(),
+    };
   }
   if (requestedProvider === "google_gemini") {
+    chargeMemberPointsOnce();
+    startUsageCost("google_gemini", GOOGLE_IMAGE_DEFAULT_MODEL);
     let generated;
     try {
       generated = await generateGeminiImage({
@@ -3004,8 +3254,21 @@ async function createImageTask(payload, ctx) {
         mimeType: "image/png",
       });
     } catch (error) {
+      const refundRes = refundMemberPointsOnFailure(error.message || "Gemini 圖片生成失敗自動退回點數");
+      finishUsageCost({
+        status: refundRes?.refunded ? "refunded" : "failed",
+        pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+        provider: "google_gemini",
+      });
       fail(error.message, error.code || "GEMINI_IMAGE_REQUEST_FAILED", error.status || 502);
     }
+    finishUsageCost({
+      status: "completed",
+      provider: generated.provider || "google_gemini",
+      modelName: generated.model || GOOGLE_IMAGE_DEFAULT_MODEL,
+      receipt: generated.usage ? { usage: generated.usage } : null,
+      imageCount: 1,
+    });
     const cloudDir = join(dataDir, "cloud-image-tasks");
     mkdirSync(cloudDir, { recursive: true });
     const outputPath = join(cloudDir, `${aiTaskId}.png`);
@@ -3020,7 +3283,22 @@ async function createImageTask(payload, ctx) {
     if (effectiveUserId) {
       db.prepare("UPDATE ai_image_tasks SET user_id=? WHERE ai_task_id=?").run(effectiveUserId, aiTaskId);
     }
-    return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+    if (panorama && spendResult?.charged > 0) {
+      fulfillCheckoutSession({
+        id: `points_${aiTaskId}`,
+        client_reference_id: aiTaskId,
+        payment_status: "paid",
+        amount_total: spendResult.charged,
+        currency: "points",
+        metadata: { ai_task_id: aiTaskId, unlocked_by_points: true, feature_key: featureKey },
+      });
+    }
+    return {
+      task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+      created: true,
+      ...pointMeta(),
+      ...(panorama && spendResult?.charged > 0 ? { unlocked_by_points: true } : {}),
+    };
   }
   let sourceImage = null;
   let panoramaManifest = null;
@@ -3042,13 +3320,31 @@ async function createImageTask(payload, ctx) {
   const workflow = panorama
     ? buildPanoramaWorkflow({ prompt: payload.prompt.trim(), negativePrompt, seed, filenamePrefix: `StyleMatchAI/${aiTaskId}`, sourceImage, conceptOnly: panoramaManifest?.concept_only === true })
     : buildSdxlWorkflow({ prompt: photoPolicy ? `${photoPolicy.prompt} ${payload.prompt.trim()}` : payload.prompt.trim(), negativePrompt: photoPolicy ? `${negativePrompt}, ${photoPolicy.negative}` : negativePrompt, seed, width, height, filenamePrefix: `StyleMatchAI/${aiTaskId}`, sourceImage, denoise: photoPolicy?.denoise });
+  chargeMemberPointsOnce();
+  startUsageCost("comfyui", COMFYUI_CHECKPOINT);
   let response;
   try {
     response = await fetch(`${COMFYUI_URL}/prompt`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: workflow, client_id: "stylematch-local-api" }) });
   } catch (error) {
+    const refundRes = refundMemberPointsOnFailure("ComfyUI 連線失敗自動退回點數");
+    finishUsageCost({
+      status: refundRes?.refunded ? "refunded" : "failed",
+      pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+      provider: "comfyui",
+      modelName: COMFYUI_CHECKPOINT,
+    });
     fail("ComfyUI is not reachable. Start the local ComfyUI service on port 8188.", "COMFYUI_OFFLINE", 503, { cause: error.message, comfyui_url: COMFYUI_URL });
   }
-  if (!response.ok) fail("ComfyUI rejected the workflow.", "COMFYUI_WORKFLOW_REJECTED", 502, { response: await response.text() });
+  if (!response.ok) {
+    const refundRes = refundMemberPointsOnFailure("ComfyUI 拒絕工作流程自動退回點數");
+    finishUsageCost({
+      status: refundRes?.refunded ? "refunded" : "failed",
+      pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+      provider: "comfyui",
+      modelName: COMFYUI_CHECKPOINT,
+    });
+    fail("ComfyUI rejected the workflow.", "COMFYUI_WORKFLOW_REJECTED", 502, { response: await response.text() });
+  }
   const queued = await response.json();
   db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(aiTaskId, queued.prompt_id, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, panorama ? PANORAMA_WORKFLOW_VERSION : sourceImage ? "stylematch-sdxl-img2img-v1" : "stylematch-sdxl-v1", COMFYUI_CHECKPOINT, seed, width, height, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, Number(payload.source_media_count) || 0, payload.output_type || "perspective_draft", JSON.stringify(panoramaManifest ? { ...operation, panorama_capture: panoramaManifest } : operation));
@@ -3056,7 +3352,12 @@ async function createImageTask(payload, ctx) {
   if (effectiveUserIdComfy) {
     db.prepare("UPDATE ai_image_tasks SET user_id=? WHERE ai_task_id=?").run(effectiveUserIdComfy, aiTaskId);
   }
-  return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+  return {
+    task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+    created: true,
+    ...pointMeta(),
+    ...(panorama && spendResult?.charged > 0 ? { unlocked_by_points: true } : {}),
+  };
 }
 
 async function refreshImageTask(aiTaskId) {
@@ -3083,8 +3384,27 @@ async function refreshImageTask(aiTaskId) {
         }
       } catch { /* Completion remains valid; QA can be retried while ComfyUI restarts. */ }
       db.prepare("UPDATE ai_image_tasks SET status='completed',output_filename=?,output_subfolder=?,output_type=?,quality_report=?,output_sha256=?,updated_at=? WHERE ai_task_id=?").run(image.filename, image.subfolder || "", image.type || "output", qualityReport ? JSON.stringify(qualityReport) : null, outputSha256, now(), aiTaskId);
+      const comfyElapsed = Number(Math.max(0, (Date.now() - (Date.parse(row.created_at) || Date.now())) / 1000).toFixed(2));
+      pointsLedger.finalizeUsageCost({
+        referenceId: aiTaskId,
+        status: "completed",
+        provider: "comfyui",
+        modelName: row.checkpoint || COMFYUI_CHECKPOINT,
+        gpuSeconds: comfyElapsed,
+        imageCount: 1,
+      });
     } else if (item?.status?.status_str === "error") {
       db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run(JSON.stringify(item.status.messages || []), now(), aiTaskId);
+      const refundRes = pointsLedger.refundFeature({ userId: row.user_id || null, referenceId: aiTaskId, reason: "ComfyUI 生成失敗自動退回點數" });
+      const comfyElapsed = Number(Math.max(0, (Date.now() - (Date.parse(row.created_at) || Date.now())) / 1000).toFixed(2));
+      pointsLedger.finalizeUsageCost({
+        referenceId: aiTaskId,
+        status: refundRes?.refunded ? "refunded" : "failed",
+        pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+        provider: "comfyui",
+        modelName: row.checkpoint || COMFYUI_CHECKPOINT,
+        gpuSeconds: comfyElapsed,
+      });
     } else {
       db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=?").run(now(), aiTaskId);
     }
@@ -3093,6 +3413,25 @@ async function refreshImageTask(aiTaskId) {
 }
 
 function validateStyleTestDelivery(payload) {
+  const email = validateStyleTestLeadAndConsent(payload);
+  // Partial success is allowed: 1-4 unique generated reference images (a StyleTest may lose some
+  // parallel GPU jobs upstream). Zero is rejected; the frontend skips mail when all images fail.
+  const taskIds = Array.isArray(payload.ai_task_ids) ? payload.ai_task_ids : null;
+  if (
+    !taskIds
+    || taskIds.length < 1
+    || taskIds.length > 4
+    || taskIds.some((id) => typeof id !== "string" || !id.trim())
+    || new Set(taskIds.map((id) => id.trim())).size !== taskIds.length
+  ) {
+    fail("Between one and four unique generated reference images are required.", "REFERENCE_IMAGES_REQUIRED");
+  }
+  if (!String(payload.subject || "").trim() || !String(payload.body || "").trim()) fail("Email subject and body are required.", "EMAIL_CONTENT_REQUIRED");
+  return email;
+}
+
+function validateStyleTestLeadAndConsent(payload) {
+  if (!payload || typeof payload !== "object") fail("A delivery payload is required.", "STYLE_TEST_LEAD_REQUIRED");
   const email = String(payload.to || payload.lead?.email || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail("A valid recipient email is required.", "INVALID_EMAIL");
   if (!payload.lead?.style_test_id || !String(payload.lead?.name || "").trim() || !String(payload.lead?.phone || "").trim()) fail("Style test lead name and phone are required.", "STYLE_TEST_LEAD_REQUIRED");
@@ -3100,10 +3439,6 @@ function validateStyleTestDelivery(payload) {
   if (!payload.consent?.privacy_notice_version || !payload.consent?.consent_recorded_at || !payload.consent?.retention_until) {
     fail("Consent evidence is incomplete.", "CONSENT_EVIDENCE_REQUIRED");
   }
-  if (!Array.isArray(payload.ai_task_ids) || payload.ai_task_ids.length !== 4) {
-    fail("Exactly four generated reference images are required.", "REFERENCE_IMAGES_REQUIRED");
-  }
-  if (!String(payload.subject || "").trim() || !String(payload.body || "").trim()) fail("Email subject and body are required.", "EMAIL_CONTENT_REQUIRED");
   return email;
 }
 
@@ -3286,9 +3621,28 @@ async function sendSmtpMail(message) {
 
 async function deliverStyleTestResult(payload, ctx) {
   const email = validateStyleTestDelivery(payload);
+  const leadId = upsertStyleTestLead(payload, email);
+  const attachments = await loadStyleTestAttachments(payload, ctx);
+  const mail = await composeAndSendStyleTestMail({ leadId, email, payload, aiTaskIds: payload.ai_task_ids, attachments });
+  if (mail.delivery_status === "failed") {
+    console.error("[Mail] style-test result mail failed:", mail.error);
+    fail("結果信暫時無法寄出，我們已保留您的結果，稍後會再次嘗試寄送。", "EMAIL_DELIVERY_FAILED", 502, { delivery_id: mail.delivery_id });
+  }
+  return {
+    success: true,
+    delivery_id: mail.delivery_id,
+    lead_id: leadId,
+    delivery_status: mail.delivery_status,
+    marketing_consent: payload.consent.marketing_consent === true,
+    message: mail.delivery_status === "sent"
+      ? `郵件已寄至 ${email}。`
+      : `您的結果已保留，將盡快寄至 ${email}。`,
+  };
+}
+
+function upsertStyleTestLead(payload, email) {
   const at = now();
   const leadId = `lead_${createHash("sha256").update(`${payload.lead.style_test_id}:${email}`).digest("hex").slice(0, 20)}`;
-  const deliveryId = uid("mail");
   const marketingConsent = payload.consent.marketing_consent === true;
 
   db.prepare(`INSERT INTO style_test_leads
@@ -3315,17 +3669,27 @@ async function deliverStyleTestResult(payload, ctx) {
       at,
       at
     );
+  return leadId;
+}
 
-  const attachments = await loadStyleTestAttachments(payload, ctx);
-  // The server renders the mail from structured fields only; the client-supplied subject/body are not sent.
+// Renders the result mail from structured fields only (client-supplied subject/body are never sent),
+// writes the outbox copy, sends via SMTP when configured, and records style_test_email_deliveries.
+async function composeAndSendStyleTestMail({ leadId, email, payload, aiTaskIds, attachments, notice = "" }) {
+  const at = now();
+  const deliveryId = uid("mail");
+  const marketingConsent = payload.consent?.marketing_consent === true || payload.marketing_consent === true;
   const display = payload.result_display || {};
+  const rawRanked = Array.isArray(display.ranked)
+    ? display.ranked
+    : (Array.isArray(display.ranked_styles) ? display.ranked_styles : []);
   const rendered = renderStyleTestResultEmail({
     name: String(payload.lead.name).trim().slice(0, 60),
     primaryStyle: String(display.primary_style_name || payload.result?.primary_style || "").slice(0, 40),
     secondaryStyle: String(display.secondary_style_name || payload.result?.secondary_style || "").slice(0, 40),
-    ranked: (Array.isArray(display.ranked) ? display.ranked : []).slice(0, 5).map((r) => ({ name: String(r?.name || "").slice(0, 40), score: Number(r?.score) || 0 })),
+    ranked: rawRanked.slice(0, 5).map((r) => ({ name: String(r?.name || "").slice(0, 40), score: Number(r?.score) || 0 })),
     attachmentCount: attachments.length,
     marketingConsent,
+    notice,
   }, MAIL_CONFIG);
   const emailOutboxDir = join(dataDir, "email-outbox");
   mkdirSync(emailOutboxDir, { recursive: true });
@@ -3340,7 +3704,8 @@ async function deliverStyleTestResult(payload, ctx) {
     to: email,
     subject: rendered.subject,
     body: rendered.text,
-    ai_task_ids: payload.ai_task_ids,
+    ai_task_ids: aiTaskIds,
+    attachment_count: attachments.length,
     marketing_consent: marketingConsent,
     created_at: at,
   }, null, 2), "utf8");
@@ -3360,22 +3725,93 @@ async function deliverStyleTestResult(payload, ctx) {
   db.prepare(`INSERT INTO style_test_email_deliveries
     (delivery_id,lead_id,recipient_email,subject,ai_task_ids,status,provider_message_id,outbox_path,error,created_at,updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(deliveryId, leadId, email, rendered.subject, JSON.stringify(payload.ai_task_ids), status, providerMessageId, outboxPath, deliveryError, at, now());
+    .run(deliveryId, leadId, email, rendered.subject, JSON.stringify(aiTaskIds || []), status, providerMessageId, outboxPath, deliveryError, at, now());
+  return { delivery_id: deliveryId, delivery_status: status, error: deliveryError, attachment_count: attachments.length };
+}
 
-  if (status === "failed") {
-    console.error("[Mail] style-test result mail failed:", deliveryError);
-    fail("結果信暫時無法寄出，我們已保留您的結果，稍後會再次嘗試寄送。", "EMAIL_DELIVERY_FAILED", 502, { delivery_id: deliveryId });
-  }
-  return {
-    success: true,
-    delivery_id: deliveryId,
-    lead_id: leadId,
-    delivery_status: status,
-    marketing_consent: marketingConsent,
-    message: status === "sent"
-      ? `郵件已寄至 ${email}。`
-      : `您的結果已保留，將盡快寄至 ${email}。`,
+const STYLE_TEST_TASK_POLL_MS = Math.max(200, Number(process.env.STYLEMATCH_STYLETEST_TASK_POLL_MS || 5000));
+const STYLE_TEST_TASK_MAX_WAIT_MS = Math.max(60_000, Number(process.env.STYLEMATCH_STYLETEST_TASK_MAX_WAIT_MS || 30 * 60_000));
+
+// One background StyleTest image: creates a free style_test task through the normal createImageTask path
+// (charge_member_points=false -> usage_cost_records feature_key style_test_free) and waits for its terminal state.
+async function runStyleTestBackgroundImage({ deliveryId, index, space, attempt, payload, requesterKind, requesterUserId, preferAccountAfter, onTaskCreated }) {
+  const primaryStyleName = String(payload?.result_display?.primary_style_name || payload?.result?.primary_style || "modern").replace(/[\r\n]+/g, " ").slice(0, 40);
+  const base = {
+    tenant_id: "public_trial",
+    organization_id: "public_trial",
+    user_id: "anonymous_style_test",
+    user_email: null,
+    member_tier: "anonymous_trial",
+    case_authorization: null,
+    case_role: "reviewer",
+    server_role: null,
+    purpose: "stylematch_style_test_reference",
+    consent_ref: "consent_style_test_background",
   };
+  const member = requesterKind === "member" && requesterUserId
+    ? db.prepare("SELECT * FROM users WHERE user_id=?").get(requesterUserId)
+    : null;
+  const taskCtx = {
+    ...(member ? memberContext(base, member) : base),
+    trace_id: `tr_stbg_${deliveryId}_${index}_${attempt}`,
+    idempotency_key: `style_test_bg:${deliveryId}:${index}:${attempt}`,
+    charge_member_points: false,
+    vgpu_start_after_account: preferAccountAfter || null,
+  };
+  const created = await createImageTask({
+    prompt: `${primaryStyleName} ${space} interior design, Taiwan residence, practical storage, professional interior photography, natural lighting`,
+    output_type: "style_test_reference",
+    purpose: "stylematch_style_test_reference",
+    source_page: "style_test",
+    task_scope: "style_test",
+    width: 1024,
+    height: 1024,
+    operation: {
+      source_page: "style_test",
+      task_scope: "style_test",
+      primary_style: payload?.result?.primary_style || null,
+      reference_index: index,
+      style_test_id: payload?.lead?.style_test_id || null,
+      background_delivery_id: deliveryId,
+    },
+  }, taskCtx);
+  const aiTaskId = created.task.ai_task_id;
+  onTaskCreated?.(aiTaskId);
+  const deadline = Date.now() + STYLE_TEST_TASK_MAX_WAIT_MS;
+  for (;;) {
+    const row = await refreshImageTask(aiTaskId);
+    if (row.status === "completed") return { ok: true, ai_task_id: aiTaskId };
+    if (row.status === "failed") {
+      let meta = {};
+      try { meta = JSON.parse(row.provider_metadata || "{}"); } catch { meta = {}; }
+      return {
+        ok: false,
+        ai_task_id: aiTaskId,
+        code: meta.error_code || "STYLE_TEST_IMAGE_FAILED",
+        outcome_class: meta.outcome_class || null,
+        teardown_code: meta.teardown_code || null,
+        account: meta.account || null,
+      };
+    }
+    if (Date.now() >= deadline) return { ok: false, ai_task_id: aiTaskId, code: "STYLE_TEST_IMAGE_WAIT_TIMEOUT" };
+    await new Promise((resolve) => { const t = setTimeout(resolve, STYLE_TEST_TASK_POLL_MS); t.unref?.(); });
+  }
+}
+
+async function sendStyleTestBackgroundResult({ leadId, email, payload, aiTaskIds, imagesTotal, outcome }) {
+  if (!db.prepare("SELECT 1 FROM style_test_leads WHERE lead_id=?").get(leadId)) {
+    return { delivery_id: null, delivery_status: "failed", error: "LEAD_DELETED" };
+  }
+  const attachments = await loadStyleTestAttachments({ ai_task_ids: aiTaskIds, result: payload.result || {} }, null);
+  let notice = "";
+  if (outcome === "sent_partial") {
+    notice = `部分參考圖暫時無法產生（成功 ${aiTaskIds.length}/${imagesTotal}），本信先附上可用的參考圖。`;
+  } else if (outcome === "sent_analysis_only") {
+    notice = attachments.length
+      ? "AI 參考圖服務暫時忙碌，本次未能產生您的專屬參考圖；本信附上的是風格資料庫中的範例圖片，您的風格分析結果不受影響。"
+      : "AI 參考圖服務暫時忙碌，本次未能產生您的專屬參考圖；本信先提供您的風格分析結果。";
+  }
+  return composeAndSendStyleTestMail({ leadId, email, payload, aiTaskIds, attachments, notice });
 }
 
 function listStyleTestLeads(ctx, marketingOnly) {
@@ -3405,6 +3841,7 @@ function updateStyleTestLeadPrivacy(leadId, action, ctx) {
     return { lead_id: leadId, marketing_consent: false, marketing_consent_status: "withdrawn", marketing_withdrawn_at: at };
   }
 
+  styleTestQueue.deleteForLead(leadId);
   const deliveries = db.prepare("SELECT outbox_path FROM style_test_email_deliveries WHERE lead_id=?").all(leadId);
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -3438,6 +3875,7 @@ function getDownloadEntitlement(aiTaskId) {
     generation_status: task.status,
     payment_status: entitlement?.payment_status || "unpaid",
     download_unlocked: entitlement?.payment_status === "paid",
+    unlocked_by_points: Boolean(entitlement?.payment_status === "paid" && String(entitlement?.checkout_session_id || "").startsWith("points_")),
     checkout_session_id: entitlement?.checkout_session_id || null,
     paid_at: entitlement?.paid_at || null,
   };
@@ -3574,6 +4012,7 @@ function base64UrlDecode(str) {
 
 function sanitizeUser(user) {
   if (!user) return null;
+  const wallet = pointsLedger.ensureWallet(user.user_id);
   return {
     user_id: user.user_id,
     email: user.email,
@@ -3582,6 +4021,8 @@ function sanitizeUser(user) {
     avatar_url: user.avatar_url || "",
     tier: user.tier || "free",
     role: user.role || "user",
+    is_admin: pointsLedger.isAdminUser(user),
+    points_balance: Number(wallet?.balance ?? 0),
     created_at: user.created_at,
     updated_at: user.updated_at,
   };
@@ -3683,6 +4124,176 @@ async function verifyGoogleCredential(credential) {
     if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
     throw error;
   }
+}
+
+const GOOGLE_EXCHANGE_TTL_MS = 120_000;
+const GOOGLE_EXCHANGE_MAX_SIZE = 1000;
+const googleAuthExchangeCodes = new Map();
+const ALLOWED_PUBLIC_ORIGINS_HOSTS = new Set([
+  "www.stylematchai.com",
+  "beta.stylematchai.com",
+  "localhost",
+  "127.0.0.1",
+]);
+
+function pruneGoogleExchangeCodes(nowMs = Date.now()) {
+  for (const [key, entry] of googleAuthExchangeCodes.entries()) {
+    if (!entry || entry.expires_at <= nowMs) {
+      googleAuthExchangeCodes.delete(key);
+    }
+  }
+  while (googleAuthExchangeCodes.size >= GOOGLE_EXCHANGE_MAX_SIZE) {
+    const oldestKey = googleAuthExchangeCodes.keys().next().value;
+    if (!oldestKey) break;
+    googleAuthExchangeCodes.delete(oldestKey);
+  }
+}
+
+function normalizeIpAddress(value) {
+  const clean = String(value || "").trim().replace(/^::ffff:/i, "").trim();
+  return clean || "";
+}
+
+function resolveRealClientIp(req) {
+  const headers = req?.headers || {};
+  const xffFirst = String(headers["x-forwarded-for"] || "").split(",")[0];
+  const candidates = [
+    headers["cf-connecting-ip"],
+    headers["cf-real-ip"],
+    headers["x-real-ip"],
+    xffFirst,
+    req?.socket?.remoteAddress,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeIpAddress(candidate);
+    if (normalized) return normalized;
+  }
+  return "unknown";
+}
+
+function issueGoogleExchangeCode({ token, userId, firstLoginBonus = null }) {
+  const nowMs = Date.now();
+  pruneGoogleExchangeCodes(nowMs);
+  const code = randomBytes(24).toString("hex");
+  googleAuthExchangeCodes.set(code, {
+    token,
+    user_id: userId,
+    first_login_bonus: firstLoginBonus || null,
+    expires_at: nowMs + GOOGLE_EXCHANGE_TTL_MS,
+  });
+  return code;
+}
+
+function consumeGoogleExchangeCode(code) {
+  const clean = String(code || "").trim();
+  if (!clean) fail("Google 登入交換碼無效或已過期，請重新登入。", "INVALID_OR_EXPIRED_CODE", 400);
+  const entry = googleAuthExchangeCodes.get(clean);
+  if (entry) googleAuthExchangeCodes.delete(clean);
+  if (!entry || entry.expires_at <= Date.now()) {
+    fail("Google 登入交換碼無效或已過期，請重新登入。", "INVALID_OR_EXPIRED_CODE", 400);
+  }
+  return entry;
+}
+
+function parseCookieHeader(header = "") {
+  const cookies = {};
+  for (const part of String(header || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!name) continue;
+    try {
+      cookies[name] = decodeURIComponent(val);
+    } catch {
+      cookies[name] = val;
+    }
+  }
+  return cookies;
+}
+
+function resolveSafePublicOrigin(req) {
+  const explicit = String(process.env.STYLEMATCH_PUBLIC_ORIGIN || "").trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (["http:", "https:"].includes(parsed.protocol) && ALLOWED_PUBLIC_ORIGINS_HOSTS.has(parsed.hostname)) {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid override and fall back
+    }
+  }
+  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  const rawProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  if (rawHost) {
+    const proto = rawProto === "http" || rawProto === "https"
+      ? rawProto
+      : (rawHost.startsWith("localhost") || rawHost.startsWith("127.0.0.1") ? "http" : "https");
+    try {
+      const candidate = new URL(`${proto}://${rawHost}`);
+      if (ALLOWED_PUBLIC_ORIGINS_HOSTS.has(candidate.hostname)) {
+        return candidate.origin;
+      }
+    } catch {
+      // ignore malformed host header
+    }
+  }
+  return "https://www.stylematchai.com";
+}
+
+async function readFormBody(req, maxBytes = 65536) {
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    totalBytes += chunk.length;
+    if (totalBytes > maxBytes) {
+      fail("表單資料大小超過上限。", "PAYLOAD_TOO_LARGE", 413);
+    }
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+async function completeGoogleSignIn(credential, req = null) {
+  const claims = await verifyGoogleCredential(credential);
+  let user;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    ({ user } = resolveGoogleSignIn(db, claims, { uid, now }));
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
+    throw error;
+  }
+  user = pointsLedger.syncEnvAdminFlag(user) || user;
+  const ip = resolveRealClientIp(req);
+  const userAgent = String(req?.headers?.["user-agent"] || "");
+  pointsLedger.enforceIp24hAccountLimit({
+    ip,
+    userId: user.user_id,
+    email: user.email,
+    eventType: "login_google",
+    userAgent,
+  });
+  pointsLedger.recordIpAuditEvent({
+    ip,
+    userId: user.user_id,
+    email: user.email,
+    eventType: "login_google",
+    status: "ok",
+    userAgent,
+  });
+  const firstLoginBonus = pointsLedger.maybeGrantFirstLoginBonus({
+    userId: user.user_id,
+    email: user.email,
+    ip,
+    userAgent,
+    loginMethod: "google",
+  });
+  const token = signUserToken(user);
+  return { user, token, first_login_bonus: firstLoginBonus };
 }
 
 function upsertStyleMatchProject(project, syncedAt = now(), explicitUserId = null) {
@@ -4220,8 +4831,9 @@ const server = createServer(async (req, res) => {
       const memberHandoff = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/governance-handoffs\/v2$/);
       const memberCheckout = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/checkout-session$/);
       const memberSandboxCheckout = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/sandbox-checkout$/);
+      const memberUnlockWithPoints = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/unlock-with-points$/);
       const memberImageTask = url.pathname === "/api/v1/ai/image-tasks";
-      if (memberPayment || memberOrderConfirm || memberTwcid || (memberTwcidConfirm && req.authUser) || memberHandoff || memberCheckout || memberSandboxCheckout || memberImageTask) {
+      if (memberPayment || memberOrderConfirm || memberTwcid || (memberTwcidConfirm && req.authUser) || memberHandoff || memberCheckout || memberSandboxCheckout || memberUnlockWithPoints || memberImageTask) {
         if (memberImageTask && ALLOW_ANON_STYLETEST_AI && !req.authUser && !req.oidcClaims) {
           const hasForeignBearer = Boolean(req.headers.authorization && req.headers.authorization !== `Bearer ${LOCAL_TOKEN}`);
           if (!hasForeignBearer) {
@@ -4281,9 +4893,10 @@ const server = createServer(async (req, res) => {
           return send(req, res, 200, productionAdapters.confirmMatch(matchId, body, { ...mctx, tenant_id: matchRow.tenant_id, organization_id: matchRow.organization_id }));
         }
         if (memberPayment || memberTwcid || memberHandoff) {
-          const project = assertMemberOwnsProject(decodeURIComponent((memberPayment || memberTwcid || memberHandoff)[1]), member);
+          const rawBody = await readBody(req);
+          const { project: projectSnapshot, ...body } = rawBody && typeof rawBody === "object" ? rawBody : {};
+          const project = ensureMemberProject(decodeURIComponent((memberPayment || memberTwcid || memberHandoff)[1]), member, projectSnapshot);
           const mctx = { ...memberContext(ctx, member, [project.stylematch_project_id, project.case_code]), idempotency_key: memberKey };
-          const body = await readBody(req);
           if (memberPayment) return send(req, res, 201, await productionAdapters.createPayment(project.stylematch_project_id, { ...body, customer_email: member.email }, mctx));
           // Ruling 2026-10-31 (option c): verified owner suffices for TWCID match; no tier rule.
           if (memberTwcid) return send(req, res, 201, productionAdapters.createMatch(project.stylematch_project_id, body, mctx));
@@ -4321,14 +4934,91 @@ const server = createServer(async (req, res) => {
           });
           return send(req, res, 200, { entitlement: fulfilled, payment_method: method, sandbox_confirmed: true });
         }
-        const payload = await readBody(req);
+        if (memberUnlockWithPoints) {
+          const task = assertMemberOwnsAiTask(decodeURIComponent(memberUnlockWithPoints[1]), member);
+          const currentEntitlement = getDownloadEntitlement(task.ai_task_id);
+          if (currentEntitlement.download_unlocked) {
+            return send(req, res, 200, {
+              status: "ok",
+              entitlement: currentEntitlement,
+              already_unlocked: true,
+              unlocked_by_points: Boolean(currentEntitlement.unlocked_by_points),
+              points_charged: 0,
+              points_balance_after: pointsLedger.getBalance(member.user_id),
+            });
+          }
+          if (task.status !== "completed") fail("AI 圖片尚未生成完成，無法解鎖下載。", "AI_TASK_NOT_COMPLETED", 409);
+          const spend = pointsLedger.spendForFeature({
+            userId: member.user_id,
+            featureKey: "ai_panorama_360",
+            referenceId: `unlock:${task.ai_task_id}`,
+            note: `會員點數解鎖高解析檔案 (${task.ai_task_id})`,
+          });
+          const fulfilled = fulfillCheckoutSession({
+            id: `points_${task.ai_task_id}`,
+            client_reference_id: task.ai_task_id,
+            payment_status: "paid",
+            amount_total: spend.charged,
+            currency: "points",
+            metadata: { ai_task_id: task.ai_task_id, unlocked_by_points: true, tx_id: spend.tx?.tx_id || null },
+          });
+          return send(req, res, 200, {
+            status: "ok",
+            entitlement: fulfilled,
+            unlocked_by_points: true,
+            points_charged: spend.charged,
+            points_balance_after: spend.balance_after,
+          });
+        }
+        const { project: projectSnapshot, ...payload } = await readBody(req);
         const projectRef = payload.stylematch_project_id || payload.case_code || null;
-        const project = projectRef ? assertMemberOwnsProject(projectRef, member) : null;
+        // A snapshot can only claim by stylematch_project_id; case_code refs stay strict (they collide across browsers).
+        const project = payload.stylematch_project_id
+          ? ensureMemberProject(payload.stylematch_project_id, member, projectSnapshot)
+          : (projectRef ? assertMemberOwnsProject(projectRef, member) : null);
         if (payload.operation?.derived_direction_task_id) assertMemberOwnsAiTask(payload.operation.derived_direction_task_id, member);
-        const mctx = { ...memberContext(ctx, member, project ? [project.stylematch_project_id, project.case_code] : []), idempotency_key: memberKey };
-        // Ruling 2026-10-31 (option c): verified owner suffices; no tier rule. Download stays behind payment (402).
+        const freeStyleTest = isStyleTestAiPayload(payload);
+        const mctx = {
+          ...memberContext(ctx, member, project ? [project.stylematch_project_id, project.case_code] : []),
+          idempotency_key: memberKey,
+          charge_member_points: !freeStyleTest,
+        };
+        // Ruling 2026-10-31 (option c): verified owner suffices; no tier rule. Download stays behind payment (402) or points.
         const result = await createImageTask({ ...payload, user_id: undefined }, mctx);
         return send(req, res, result.created ? 202 : 200, result);
+      }
+    }
+    if (req.method === "GET" && req.authUser && (!String(req.headers["x-tenant-id"] || "").trim() || !String(req.headers["x-server-role"] || "").trim())) {
+      const mTaskMatch = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)$/);
+      const mEntMatch = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/download-entitlement$/);
+      const mDlMatch = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/download$/);
+      const mImgMatch = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/image$/);
+      if (mTaskMatch || mEntMatch || mDlMatch || mImgMatch) {
+        const aiTaskId = decodeURIComponent((mTaskMatch || mEntMatch || mDlMatch || mImgMatch)[1]);
+        const ownedTask = assertMemberOwnsAiTask(aiTaskId, req.authUser);
+        if (mEntMatch) {
+          return send(req, res, 200, { entitlement: getDownloadEntitlement(ownedTask.ai_task_id) });
+        }
+        const refreshed = await refreshImageTask(ownedTask.ai_task_id);
+        if (mTaskMatch) {
+          return send(req, res, 200, { task: serializeImageTask(refreshed) });
+        }
+        if (mDlMatch) {
+          const entitlement = getDownloadEntitlement(ownedTask.ai_task_id);
+          if (!entitlement.download_unlocked) fail("Payment is required before downloading this file.", "DOWNLOAD_PAYMENT_REQUIRED", 402);
+        }
+        if (refreshed.status !== "completed") fail("Image is not ready.", "AI_IMAGE_NOT_READY", 409);
+        const output = await readImageTaskOutput(refreshed);
+        const bytes = output.bytes;
+        res.writeHead(200, {
+          "Content-Type": output.contentType,
+          "Content-Length": bytes.length,
+          ...(mDlMatch ? { "Content-Disposition": `attachment; filename="${ownedTask.ai_task_id}.png"`, "Cache-Control": "private, no-store" } : { "Cache-Control": "no-store" }),
+          "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"],
+          "X-AI-Task-Id": refreshed.ai_task_id,
+          "X-Trace-Id": refreshed.trace_id,
+        });
+        return res.end(bytes);
       }
     }
     const anonStyleTestRead = getAnonymousStyleTestTaskForRead(req, url);
@@ -4345,14 +5035,141 @@ const server = createServer(async (req, res) => {
     }
     const isPublicTrialRoute = url.pathname.startsWith("/api/v1/stylematch/videomcp/")
       || url.pathname === "/api/v1/stylematch/style-test-deliveries"
+      || (req.method === "GET" && /^\/api\/v1\/stylematch\/style-test-deliveries\/stbg_[A-Za-z0-9_-]+$/.test(url.pathname))
       || url.pathname === "/api/v1/stylematch/budget-estimate"
       || url.pathname === "/api/v1/stylematch/notifications/email"
       || url.pathname === "/api/v1/stylematch/twcid/members"
+      || url.pathname === "/api/v1/points/pricing"
       || url.pathname.startsWith("/api/v1/stylematch/workspace/")
       || (Boolean(req.authUser) && /^\/api\/v1\/stylematch\/(?:projects\/[^/]+\/(?:payment-orders|twcid\/matches|budget-estimate|budget-scenarios|structured-spaces(?::parse)?|layouts(?::generate)?|approved-assets|local-artifacts\/[^/]+|connectors\/[^/]+\/(?:session|packages)|proposal-snapshots|budget-map)|stylemix\/analyze|payment-orders\/[^/]+\/confirm|twcid\/matches\/[^/]+\/confirm|structured-spaces\/[^/]+\/(?:approve|corrections)|layouts\/[^/]+\/approve|approved-assets\/[^/]+\/approve|local-artifacts\/[^/]+\/approve|proposal-snapshots\/[^/]+\/approve|connectors\/[^/]+\/(?:scenes|render)|viewsets\/validate)/.test(url.pathname));
-    const isAuthOrUserRoute = url.pathname.startsWith("/api/v1/auth/") || url.pathname.startsWith("/api/v1/user/");
+    const isAuthOrUserRoute = url.pathname.startsWith("/api/v1/auth/") || url.pathname.startsWith("/api/v1/user/") || url.pathname.startsWith("/api/v1/admin/");
     if (!isPublicTrialRoute && !isAuthOrUserRoute) {
       assertRequestContext(req, req.method !== "GET");
+    }
+
+    // -------------------------------------------------------------------------
+    // Member Points Wallet & Admin Console Endpoints
+    // -------------------------------------------------------------------------
+    if (req.method === "GET" && url.pathname === "/api/v1/points/pricing") {
+      return send(req, res, 200, {
+        enforced: pointsLedger.enforced,
+        signup_bonus_points: pointsLedger.signupBonusPoints,
+        first_login_bonus: pointsLedger.getFirstLoginBonusConfig(),
+        pricing: pointsLedger.getPricingCatalog(),
+      });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/user/points") {
+      const user = getAuthUser(req, true);
+      const limit = Number(url.searchParams.get("limit")) || 50;
+      return send(req, res, 200, pointsLedger.getUserPointsSummary(user.user_id, limit));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/points/spend") {
+      const member = requireVerifiedMember(req);
+      const body = await readBody(req);
+      const result = pointsLedger.spendDirect({
+        userId: member.user_id,
+        featureKey: body.feature_key,
+        referenceId: body.reference_id,
+        note: body.note,
+      });
+      if (!result.already_charged) {
+        const costRef = result.transaction?.reference_id || body.reference_id || result.transaction?.tx_id || uid("u_spend");
+        pointsLedger.recordUsageCostStart({
+          txId: result.transaction?.id ?? null,
+          userId: member.user_id,
+          email: member.email,
+          featureKey: result.feature_key,
+          referenceId: costRef,
+          pointsCharged: result.cost,
+          provider: "local_proposal",
+          modelName: result.feature_key,
+        });
+        pointsLedger.finalizeUsageCost({
+          referenceId: costRef,
+          status: "completed",
+          provider: "local_proposal",
+          modelName: result.feature_key,
+        });
+      }
+      return send(req, res, 200, result);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/admin/members") {
+      assertAdminUser(req);
+      const q = url.searchParams.get("q") || "";
+      return send(req, res, 200, pointsLedger.listAdminMembers({ q }));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/admin/members/topup-by-email") {
+      const admin = assertAdminUser(req);
+      const body = await readBody(req);
+      const amount = Number(body.amount);
+      const result = pointsLedger.topupByEmail({
+        email: body.email,
+        amount,
+        note: body.note,
+        operatorUserId: admin.user_id,
+      });
+      return send(req, res, 200, { status: "ok", ...result });
+    }
+
+    const adminMemberTopupMatch = url.pathname.match(/^\/api\/v1\/admin\/members\/([^/]+)\/points\/topup$/);
+    if (req.method === "POST" && adminMemberTopupMatch) {
+      const admin = assertAdminUser(req);
+      const targetUserId = decodeURIComponent(adminMemberTopupMatch[1]);
+      const body = await readBody(req);
+      const amount = Number(body.amount);
+      const result = pointsLedger.topupOrAdjust({
+        targetUserId,
+        amount,
+        note: body.note,
+        operatorUserId: admin.user_id,
+      });
+      return send(req, res, 200, { status: "ok", ...result });
+    }
+
+    const adminMemberRoleMatch = url.pathname.match(/^\/api\/v1\/admin\/members\/([^/]+)\/role$/);
+    if (req.method === "PUT" && adminMemberRoleMatch) {
+      assertAdminUser(req);
+      const targetUserId = decodeURIComponent(adminMemberRoleMatch[1]);
+      const body = await readBody(req);
+      const updated = pointsLedger.updateMemberRole({
+        targetUserId,
+        isAdmin: body.is_admin,
+        memberTier: body.member_tier,
+      });
+      return send(req, res, 200, { status: "ok", user: sanitizeUser(updated) });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/admin/points/transactions") {
+      assertAdminUser(req);
+      const userId = url.searchParams.get("user_id") || "";
+      const txType = url.searchParams.get("tx_type") || "";
+      const limit = Number(url.searchParams.get("limit")) || 100;
+      return send(req, res, 200, pointsLedger.listAdminTransactions({ userId, txType, limit }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/admin/usage-costs") {
+      assertAdminUser(req);
+      const limit = Number(url.searchParams.get("limit")) || 100;
+      const userId = url.searchParams.get("user_id") || "";
+      const featureKey = url.searchParams.get("feature_key") || "";
+      return send(req, res, 200, pointsLedger.listUsageCosts({ limit, userId, featureKey }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/admin/ip-audit") {
+      assertAdminUser(req);
+      const limit = Number(url.searchParams.get("limit")) || 100;
+      const flaggedOnly = url.searchParams.get("flagged_only") || "";
+      const ip = url.searchParams.get("ip") || "";
+      return send(req, res, 200, pointsLedger.listAdminIpAudit({ limit, flaggedOnly, ip }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/auth/me") {
+      const user = getAuthUser(req, true);
+      return send(req, res, 200, { user: sanitizeUser(user) });
     }
 
     // -------------------------------------------------------------------------
@@ -4363,6 +5180,8 @@ const server = createServer(async (req, res) => {
       const email = String(payload.email || "").trim().toLowerCase();
       const password = String(payload.password || "");
       const name = String(payload.name || "").trim().slice(0, 60) || email.split("@")[0];
+      const realIp = resolveRealClientIp(req);
+      const userAgent = String(req.headers["user-agent"] || "");
       enforceRateLimit(`register:ip:${clientIp(req)}`, AUTH_LIMITS.registerPerIp);
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail("請輸入有效的電子信箱格式。", "INVALID_EMAIL", 400);
       assertPasswordPolicy(password);
@@ -4373,6 +5192,13 @@ const server = createServer(async (req, res) => {
       }
 
       let user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      pointsLedger.enforceIp24hAccountLimit({
+        ip: realIp,
+        userId: user?.user_id || null,
+        email,
+        eventType: "register",
+        userAgent,
+      });
       const at = now();
       if (!user) {
         const userId = uid("usr");
@@ -4382,6 +5208,7 @@ const server = createServer(async (req, res) => {
         `).run(userId, email, name, at, at);
         user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(userId);
       }
+      user = pointsLedger.syncEnvAdminFlag(user) || user;
 
       const hashedPassword = hashPassword(password);
       const identityId = uid("ident");
@@ -4389,6 +5216,15 @@ const server = createServer(async (req, res) => {
         INSERT INTO user_identities (identity_id, user_id, provider, provider_uid, credential, identity_data, created_at, updated_at)
         VALUES (?, ?, 'password', ?, ?, '{}', ?, ?)
       `).run(identityId, user.user_id, email, hashedPassword, at, at);
+
+      pointsLedger.recordIpAuditEvent({
+        ip: realIp,
+        userId: user.user_id,
+        email,
+        eventType: "register",
+        status: "ok",
+        userAgent,
+      });
 
       const { code } = issueVerificationToken(user.user_id, email, "email_verify");
       const sendResult = await sendVerificationCodeEmail(email, code, "register");
@@ -4407,6 +5243,8 @@ const server = createServer(async (req, res) => {
       const payload = await readBody(req);
       const email = String(payload.email || "").trim().toLowerCase();
       const password = String(payload.password || "");
+      const realIp = resolveRealClientIp(req);
+      const userAgent = String(req.headers["user-agent"] || "");
       if (!email || !password) fail("請輸入信箱與密碼。", "CREDENTIALS_REQUIRED", 400);
       enforceRateLimit(`login:ip:${clientIp(req)}`, AUTH_LIMITS.loginPerIp);
       const accountKey = `login:acct:${email}`;
@@ -4420,14 +5258,42 @@ const server = createServer(async (req, res) => {
       }
       authLimiter.reset(accountKey);
 
-      const user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(identity.user_id);
+      let user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(identity.user_id);
       if (!user) fail("使用者主檔不存在。", "USER_NOT_FOUND", 404);
+      user = pointsLedger.syncEnvAdminFlag(user) || user;
+
+      pointsLedger.enforceIp24hAccountLimit({
+        ip: realIp,
+        userId: user.user_id,
+        email: user.email,
+        eventType: "login_password",
+        userAgent,
+      });
+      pointsLedger.recordIpAuditEvent({
+        ip: realIp,
+        userId: user.user_id,
+        email: user.email,
+        eventType: "login_password",
+        status: "ok",
+        userAgent,
+      });
+
+      const firstLoginBonus = Number(user.email_verified) === 1
+        ? pointsLedger.maybeGrantFirstLoginBonus({
+            userId: user.user_id,
+            email: user.email,
+            ip: realIp,
+            userAgent,
+            loginMethod: "password",
+          })
+        : null;
 
       const token = signUserToken(user);
       return send(req, res, 200, {
         status: "ok",
         token,
         user: sanitizeUser(user),
+        ...(firstLoginBonus !== null ? { first_login_bonus: firstLoginBonus } : {}),
       });
     }
 
@@ -4436,6 +5302,8 @@ const server = createServer(async (req, res) => {
       const authUser = getAuthUser(req, false);
       const email = String(payload.email || authUser?.email || "").trim().toLowerCase();
       const code = String(payload.code || "").trim();
+      const realIp = resolveRealClientIp(req);
+      const userAgent = String(req.headers["user-agent"] || "");
       if (!email || !code) fail("請提供電子信箱與驗證碼。", "MISSING_VERIFICATION_FIELDS", 400);
       const verifyKey = `code:email_verify:${email}`;
       if (authLimiter.blocked(verifyKey, AUTH_LIMITS.codeFailuresPerEmail.limit)) enforceRateLimit(verifyKey, AUTH_LIMITS.codeFailuresPerEmail);
@@ -4456,13 +5324,37 @@ const server = createServer(async (req, res) => {
       db.prepare("UPDATE user_verification_tokens SET used_at = ? WHERE id = ?").run(at, tokenRow.id);
       db.prepare("UPDATE users SET email_verified = 1, updated_at = ? WHERE email = ?").run(at, email);
 
-      const user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      let user = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+      user = pointsLedger.syncEnvAdminFlag(user) || user;
+      pointsLedger.enforceIp24hAccountLimit({
+        ip: realIp,
+        userId: user.user_id,
+        email: user.email,
+        eventType: "verify_email",
+        userAgent,
+      });
+      pointsLedger.recordIpAuditEvent({
+        ip: realIp,
+        userId: user.user_id,
+        email: user.email,
+        eventType: "verify_email",
+        status: "ok",
+        userAgent,
+      });
+      const firstLoginBonus = pointsLedger.maybeGrantFirstLoginBonus({
+        userId: user.user_id,
+        email: user.email,
+        ip: realIp,
+        userAgent,
+        loginMethod: "verify_email",
+      });
       const token = signUserToken(user);
       return send(req, res, 200, {
         status: "ok",
         message: "電子信箱驗證成功！",
         token,
         user: sanitizeUser(user),
+        first_login_bonus: firstLoginBonus,
       });
     }
 
@@ -4555,23 +5447,75 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/v1/auth/google") {
       const payload = await readBody(req);
       const credential = payload.credential || payload.id_token || payload.token;
-      const claims = await verifyGoogleCredential(credential);
-      let user;
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        ({ user } = resolveGoogleSignIn(db, claims, { uid, now }));
-        db.exec("COMMIT");
-      } catch (error) {
-        db.exec("ROLLBACK");
-        if (error instanceof GoogleIdTokenError) fail(error.message, error.code, error.status);
-        throw error;
-      }
-
-      const token = signUserToken(user);
+      const { user, token, first_login_bonus } = await completeGoogleSignIn(credential, req);
       return send(req, res, 200, {
         status: "ok",
         token,
         user: sanitizeUser(user),
+        first_login_bonus,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/google/callback") {
+      const publicOrigin = resolveSafePublicOrigin(req);
+      const redirectError = (message) => {
+        res.writeHead(303, {
+          Location: `${publicOrigin}/?google_auth_error=${encodeURIComponent(message)}`,
+          "Cache-Control": "no-store",
+        });
+        return res.end();
+      };
+      try {
+        const params = await readFormBody(req, 65536);
+        const bodyCsrf = String(params.get("g_csrf_token") || "").trim();
+        const credential = String(params.get("credential") || "").trim();
+        if (!bodyCsrf) {
+          return redirectError("Google 登入安全驗證失敗（缺少 CSRF Token），請重新登入。");
+        }
+        const cookies = parseCookieHeader(req.headers.cookie);
+        const cookieCsrf = cookies.g_csrf_token;
+        if (cookieCsrf !== undefined) {
+          const expectedBuf = Buffer.from(String(cookieCsrf), "utf8");
+          const actualBuf = Buffer.from(bodyCsrf, "utf8");
+          if (!expectedBuf.length || expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+            return redirectError("Google 登入安全驗證失敗（CSRF 驗證不符），請重新登入。");
+          }
+        } else {
+          const reqOrigin = String(req.headers.origin || "");
+          const reqReferer = String(req.headers.referer || "");
+          const fromGoogle = reqOrigin === "https://accounts.google.com" || reqReferer.startsWith("https://accounts.google.com/");
+          if (!fromGoogle) {
+            return redirectError("Google 登入安全驗證失敗（來源驗證未通過），請重新登入。");
+          }
+        }
+        if (!credential) {
+          return redirectError("未收到 Google 登入憑證，請重新嘗試。");
+        }
+        const { user, token, first_login_bonus } = await completeGoogleSignIn(credential, req);
+        const code = issueGoogleExchangeCode({ token, userId: user.user_id, firstLoginBonus: first_login_bonus });
+        res.writeHead(303, {
+          Location: `${publicOrigin}/?google_auth_code=${encodeURIComponent(code)}`,
+          "Cache-Control": "no-store",
+        });
+        return res.end();
+      } catch (error) {
+        const safeMessage = error?.status && error.status < 500 && error.message
+          ? error.message
+          : "Google 登入失敗，請稍後再試。";
+        return redirectError(safeMessage);
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/google/exchange") {
+      const payload = await readBody(req);
+      const entry = consumeGoogleExchangeCode(payload.code);
+      const user = db.prepare("SELECT * FROM users WHERE user_id = ?").get(entry.user_id);
+      if (!user) fail("找不到會員帳號，請重新登入。", "INVALID_OR_EXPIRED_CODE", 400);
+      return send(req, res, 200, {
+        status: "ok",
+        token: entry.token,
+        user: sanitizeUser(user),
+        first_login_bonus: entry.first_login_bonus || null,
       });
     }
 
@@ -4840,13 +5784,16 @@ const server = createServer(async (req, res) => {
     // User Subscription & Point Balance (SQLite-persisted)
     if (req.method === "GET" && url.pathname === "/api/v1/user/subscription") {
       const user = getAuthUser(req, true);
+      const wallet = pointsLedger.ensureWallet(user.user_id);
       let sub = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
       if (!sub) {
         const at = now();
         const planId = ["free", "single", "pro", "business"].includes(user.tier) ? user.tier : "free";
-        db.prepare("INSERT INTO user_subscriptions (user_id,plan_id,point_balance,status,auto_renew,billing_cycle,updated_at) VALUES (?,?,100,'active',0,'monthly',?)")
-          .run(user.user_id, planId, at);
+        db.prepare("INSERT INTO user_subscriptions (user_id,plan_id,point_balance,status,auto_renew,billing_cycle,updated_at) VALUES (?,?,?,'active',0,'monthly',?)")
+          .run(user.user_id, planId, Number(wallet?.balance ?? 0), at);
         sub = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
+      } else {
+        sub = { ...sub, point_balance: Number(wallet?.balance ?? sub.point_balance ?? 0) };
       }
       return send(req, res, 200, { subscription: { ...sub, auto_renew: Boolean(sub.auto_renew) } });
     }
@@ -4856,7 +5803,8 @@ const server = createServer(async (req, res) => {
       const payload = await readBody(req);
       const planId = ["free", "single", "pro", "business"].includes(payload.plan_id) ? payload.plan_id : "free";
       const existing = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
-      const nextPoints = Number.isFinite(Number(payload.point_balance)) ? Math.max(0, Math.round(Number(payload.point_balance))) : (existing?.point_balance ?? 100);
+      const wallet = pointsLedger.ensureWallet(user.user_id);
+      const nextPoints = Number(wallet?.balance ?? existing?.point_balance ?? 0);
       const autoRenew = payload.auto_renew !== undefined ? (payload.auto_renew ? 1 : 0) : (existing?.auto_renew ?? 0);
       const billingCycle = ["monthly", "yearly", "one_time"].includes(payload.billing_cycle) ? payload.billing_cycle : (existing?.billing_cycle || "monthly");
       const at = now();
@@ -5098,18 +6046,23 @@ const server = createServer(async (req, res) => {
       || url.searchParams.get("capability_token")
       || null;
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/videomcp/renders") {
-      const isAnonymousTrial = !req.headers.authorization && !req.oidcClaims;
-      if (!isAnonymousTrial) {
+      const authMember = req.authUser ? requireVerifiedMember(req) : null;
+      const isAnonymousTrial = !authMember && !req.headers.authorization && !req.oidcClaims;
+      if (!authMember && !isAnonymousTrial) {
         assertWriteAccess(req);
       }
       const payload = await readBody(req);
-      if (!isAnonymousTrial && payload.project_id) {
+      if (authMember && payload.project_id) {
+        assertMemberOwnsProject(payload.project_id, authMember);
+      } else if (!isAnonymousTrial && payload.project_id) {
         assertStyleMatchCaseAuthorization(payload.project_id, ctx);
       }
-      const effectiveCtx = isAnonymousTrial
-        ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
-        : ctx;
-      return send(req, res, 201, await videoMcp.create(payload, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req), anonymous: isAnonymousTrial }));
+      const effectiveCtx = authMember
+        ? { ...memberContext(ctx, authMember), member_tier: ["headquarter", "dealer", "certified_member"].includes(authMember.tier) ? authMember.tier : "certified_member" }
+        : isAnonymousTrial
+          ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
+          : ctx;
+      return send(req, res, 201, await videoMcp.create(payload, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req), anonymous: isAnonymousTrial, bypassTrialBudget: Boolean(authMember) }));
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/videomcp/mask-suggestions") {
       // CPU-only suggestion; refused with VIDEO_STAGING_DISABLED while the staging flag is off.
@@ -5122,25 +6075,132 @@ const server = createServer(async (req, res) => {
       const renderId = decodeURIComponent(videoRenderRunMatch[1]);
       const body = await readBody(req).catch(() => ({}));
       const token = videoCapabilityToken || body?.capability_token || null;
-      const isAnonymousTrial = (!req.headers.authorization && !req.oidcClaims) || Boolean(token);
-      if (!token) {
+      const authMember = req.authUser ? requireVerifiedMember(req) : null;
+      const isAnonymousTrial = !authMember && ((!req.headers.authorization && !req.oidcClaims) || Boolean(token));
+      if (!authMember && !token) {
         assertWriteAccess(req);
       }
-      const effectiveCtx = isAnonymousTrial
-        ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
-        : ctx;
-      return send(req, res, 202, await videoMcp.authorizeAndRun(renderId, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: token }));
+      const effectiveCtx = authMember
+        ? { ...memberContext(ctx, authMember), member_tier: ["headquarter", "dealer", "certified_member"].includes(authMember.tier) ? authMember.tier : "certified_member" }
+        : isAnonymousTrial
+          ? { user_id: "anonymous", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_anon_${Date.now()}` }
+          : ctx;
+
+      const renderRow = db.prepare("SELECT render_id, user_id, status, render_mode, client_account FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
+      let spendResult = null;
+      let renderFeatureKey = renderRow?.render_mode === "staging" ? "ai_staging" : "ai_restyle";
+      if (authMember && pointsLedger.enforced) {
+        if (!renderRow) fail("Video render was not found.", "VIDEO_RENDER_NOT_FOUND", 404);
+        if (renderRow.user_id !== authMember.user_id) fail("Only the authenticated creator may run this render.", "VIDEO_RENDER_FORBIDDEN", 403);
+        if (renderRow.status !== "awaiting_authorization") fail("Video render is not awaiting authorization.", "VIDEO_RENDER_STATE_INVALID", 409, { status: renderRow.status });
+        spendResult = pointsLedger.spendForFeature({
+          userId: authMember.user_id,
+          featureKey: renderFeatureKey,
+          referenceId: renderId,
+          note: renderRow.render_mode === "staging" ? "空屋虛擬佈置 (Virtual Staging)" : "實景照片改風格 (Interior Restyle)",
+        });
+      }
+
+      if (renderRow) {
+        pointsLedger.recordUsageCostStart({
+          txId: spendResult?.tx?.id ?? null,
+          userId: authMember?.user_id || effectiveCtx.user_id || renderRow.user_id || "anonymous",
+          email: authMember?.email || null,
+          featureKey: renderFeatureKey,
+          referenceId: renderId,
+          pointsCharged: spendResult?.charged || 0,
+          provider: "vgpumcp",
+          modelName: VIDEOMCP_BACKEND_NAME,
+          colabAccount: renderRow.client_account || null,
+        });
+      }
+
+      let runResult;
+      try {
+        runResult = await videoMcp.authorizeAndRun(
+          renderId,
+          effectiveCtx,
+          { authenticated: isAuthenticatedRenderUser(req) },
+          { capabilityToken: token, bypassDailyQuota: Boolean(authMember), bypassTrialBudget: Boolean(authMember) }
+        );
+      } catch (runError) {
+        let refundRes = null;
+        if (authMember && spendResult?.charged) {
+          refundRes = pointsLedger.refundFeature({
+            userId: authMember.user_id,
+            referenceId: renderId,
+            reason: runError?.message || "AI 彩現啟動失敗自動退回點數",
+          });
+        }
+        pointsLedger.finalizeUsageCost({
+          referenceId: renderId,
+          status: refundRes?.refunded ? "refunded" : "failed",
+          pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+          provider: "vgpumcp",
+          modelName: VIDEOMCP_BACKEND_NAME,
+          colabAccount: renderRow?.client_account || null,
+        });
+        throw runError;
+      }
+      return send(req, res, 202, {
+        ...runResult,
+        ...(spendResult ? { points_charged: spendResult.charged, points_balance_after: spendResult.balance_after, feature_key: renderFeatureKey } : {}),
+      });
     }
     const videoRenderImageMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)\/(before|after)$/);
     if (req.method === "GET" && videoRenderImageMatch) {
       // Before/after comparison and download serve only the local verified copy, never ~/Pictures/videomcp directly.
-      const image = videoMcp.readImage(decodeURIComponent(videoRenderImageMatch[1]), ctx, videoRenderImageMatch[2], { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
+      const effectiveCtx = req.authUser ? { ...ctx, user_id: req.authUser.user_id, tenant_id: DEFAULT_TENANT } : ctx;
+      const image = videoMcp.readImage(decodeURIComponent(videoRenderImageMatch[1]), effectiveCtx, videoRenderImageMatch[2], { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
       res.writeHead(200, { "Content-Type": image.contentType, "Content-Length": image.bytes.length, "Cache-Control": "private, no-store", "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"] });
       return res.end(image.bytes);
     }
     const videoRenderMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)$/);
     if (req.method === "GET" && videoRenderMatch) {
-      return send(req, res, 200, await videoMcp.status(decodeURIComponent(videoRenderMatch[1]), ctx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken }));
+      const renderId = decodeURIComponent(videoRenderMatch[1]);
+      const effectiveCtx = req.authUser ? { ...ctx, user_id: req.authUser.user_id, tenant_id: DEFAULT_TENANT } : ctx;
+      const statusPayload = await videoMcp.status(renderId, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
+      const isFailureOutcome = ["failed", "failed_verification", "low_change"].includes(statusPayload?.status);
+      if (statusPayload?.status === "completed" || isFailureOutcome) {
+        const renderJobRow = db.prepare("SELECT user_id, client_account, account_id, created_at, settled_at, actual_cost_units, backend_result FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
+        let refundRes = null;
+        if (isFailureOutcome && renderJobRow?.user_id && renderJobRow.user_id !== "anonymous") {
+          refundRes = pointsLedger.refundFeature({
+            userId: renderJobRow.user_id,
+            referenceId: renderId,
+            reason: statusPayload.message || `AI 彩現未完成 (${statusPayload.status}) 自動退回點數`,
+          });
+          if (refundRes?.refunded) {
+            statusPayload.points_refunded = refundRes.amount;
+            statusPayload.points_balance_after = refundRes.balance_after;
+          }
+        }
+        const parsedBackend = parseJson(renderJobRow?.backend_result, {});
+        const receiptData = statusPayload.backend?.data?.result?.data || parsedBackend?.data?.result?.data || {};
+        const rawGpuSec = receiptData.gpu_seconds ?? receiptData.telemetry?.gpu_seconds;
+        const createdMs = Date.parse(renderJobRow?.created_at || "");
+        const settledMs = Date.parse(renderJobRow?.settled_at || "") || Date.now();
+        const fallbackGpuSec = Number.isFinite(createdMs) ? Number(Math.max(0, (settledMs - createdMs) / 1000).toFixed(2)) : 0;
+        const gpuSeconds = Number.isFinite(Number(rawGpuSec)) && Number(rawGpuSec) > 0 ? Number(rawGpuSec) : fallbackGpuSec;
+        const computeUnits = Number(
+          statusPayload.actual_cost_units
+          ?? renderJobRow?.actual_cost_units
+          ?? receiptData?.spend?.data?.spent_units
+          ?? 0
+        ) || 0;
+        pointsLedger.finalizeUsageCost({
+          referenceId: renderId,
+          status: statusPayload.status === "completed" ? "completed" : (refundRes?.refunded ? "refunded" : "failed"),
+          pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+          provider: "vgpumcp",
+          modelName: VIDEOMCP_BACKEND_NAME,
+          colabAccount: renderJobRow?.client_account || statusPayload.account || renderJobRow?.account_id || null,
+          gpuSeconds,
+          computeUnits,
+          imageCount: statusPayload.status === "completed" ? 1 : 0,
+        });
+      }
+      return send(req, res, 200, statusPayload);
     }
     const videoRenderManualSettleMatch = url.pathname.match(/^\/api\/v1\/stylematch\/videomcp\/renders\/([^/]+)\/manual-settle$/);
     if (req.method === "POST" && videoRenderManualSettleMatch) {
@@ -5189,14 +6249,59 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, await analyzeStyleMixImage(await readBody(req), { python: COMFYUI_PYTHON, script: join(root, "stylemix-vision.py") }));
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/style-test-deliveries") {
-      const isAnonymous = !req.headers.authorization && !req.oidcClaims;
-      if (!isAnonymous && req.headers.authorization !== `Bearer ${LOCAL_TOKEN}`) {
+      enforceRateLimit(`style-test-delivery:ip:${clientIp(req)}`, { limit: 20, windowMs: 10 * 60_000 });
+      const authHeader = String(req.headers.authorization || "").trim();
+      const isAnonymous = !authHeader && !req.oidcClaims;
+      if (!isAnonymous && !req.authUser) {
         assertWriteAccess(req);
       }
       const effectiveCtx = isAnonymous
         ? { user_id: "anonymous_lead", tenant_id: "public_trial", member_tier: "anonymous_trial", trace_id: `tr_lead_${Date.now()}` }
-        : ctx;
-      return send(req, res, 201, await deliverStyleTestResult(await readBody(req), effectiveCtx));
+        : req.authUser
+          ? memberContext(ctx, req.authUser)
+          : ctx;
+      const deliveryPayload = await readBody(req);
+      if (deliveryPayload?.mode === "background") {
+        // Background mode: no ai_task_ids; the server generates the 4 images serially and mails when done.
+        if (deliveryPayload.ai_task_ids !== undefined) fail("Background deliveries must not carry ai_task_ids.", "REFERENCE_IMAGES_NOT_ALLOWED");
+        const email = validateStyleTestLeadAndConsent(deliveryPayload);
+        const leadId = upsertStyleTestLead(deliveryPayload, email);
+        const queued = styleTestQueue.enqueue({
+          leadId,
+          styleTestId: deliveryPayload.lead.style_test_id,
+          email,
+          clientIp: resolveRealClientIp(req),
+          requesterKind: req.authUser ? "member" : isAnonymous ? "anonymous" : "service",
+          requesterUserId: req.authUser?.user_id || null,
+          payload: {
+            lead: { style_test_id: deliveryPayload.lead.style_test_id, name: String(deliveryPayload.lead.name).trim().slice(0, 60) },
+            consent: { marketing_consent: deliveryPayload.consent.marketing_consent === true },
+            result: deliveryPayload.result || {},
+            result_display: deliveryPayload.result_display || {},
+          },
+        });
+        return send(req, res, 202, {
+          success: true,
+          mode: "background",
+          delivery_id: queued.delivery_id,
+          lead_id: leadId,
+          delivery_status: queued.status,
+          duplicate: queued.duplicate,
+          queue_position: queued.queue_position,
+          eta_minutes: queued.eta_minutes,
+          images_total: STYLE_TEST_IMAGE_TOTAL,
+          marketing_consent: deliveryPayload.consent.marketing_consent === true,
+          message: `${STYLE_TEST_IMAGE_TOTAL} 張專屬參考圖正在產生，完成後會寄到 ${email}（約 15–30 分鐘，依排隊狀況而定），您可以關閉此頁。`,
+        });
+      }
+      return send(req, res, 201, await deliverStyleTestResult(deliveryPayload, effectiveCtx));
+    }
+    const styleTestDeliveryStatusMatch = url.pathname.match(/^\/api\/v1\/stylematch\/style-test-deliveries\/(stbg_[A-Za-z0-9_-]+)$/);
+    if (req.method === "GET" && styleTestDeliveryStatusMatch) {
+      // Read-only status; the unguessable delivery_id is the capability. Returns no PII.
+      const view = styleTestQueue.get(decodeURIComponent(styleTestDeliveryStatusMatch[1]));
+      if (!view) fail("Style test delivery not found.", "STYLE_TEST_DELIVERY_NOT_FOUND", 404);
+      return send(req, res, 200, view);
     }
     if (req.method === "GET" && url.pathname === "/api/v1/stylematch/style-test-leads") {
       return send(req, res, 200, {
@@ -5639,4 +6744,13 @@ const supportSweep = setInterval(() => { try { supportService.sweepOffline(); } 
 supportSweep.unref();
 // Retention purge at start and every 6 h (unref'd): expired style-test leads and verification tokens older than 30 days.
 scheduleRetentionPurge(db, (leadId) => updateStyleTestLeadPrivacy(leadId, "delete", { member_tier: "headquarter" }));
-server.listen(PORT, HOST, () => console.log(`iSAFE R9 / Patent V7 aligned, R5.2-authoritative local API listening on http://${HOST}:${PORT}/api/v1/health`));
+server.listen(PORT, HOST, () => {
+  // Restart policy: re-queue deliveries stuck in 'generating' (in-flight image not blindly re-submitted), then drain.
+  try {
+    const recovered = styleTestQueue.start();
+    if (recovered) console.log(`[StyleTestQueue] re-queued ${recovered} interrupted background deliveries`);
+  } catch (error) {
+    console.error("[StyleTestQueue] start failed:", error.message);
+  }
+  console.log(`iSAFE R9 / Patent V7 aligned, R5.2-authoritative local API listening on http://${HOST}:${PORT}/api/v1/health`);
+});

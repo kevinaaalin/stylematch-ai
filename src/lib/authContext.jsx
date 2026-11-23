@@ -6,6 +6,15 @@ const AuthContext = createContext(null);
 const TOKEN_KEY = "stylematch_token";
 const USER_KEY = "stylematch_user";
 
+const DEFAULT_POINTS_PRICING = {
+  ai_txt2img: { key: "ai_txt2img", cost: 5, label: "純文字文生圖 / StyleMix / 參考圖產生", unit: "點 / 次" },
+  ai_img2img: { key: "ai_img2img", cost: 10, label: "參考圖生圖 / 平面圖視覺化", unit: "點 / 次" },
+  ai_restyle: { key: "ai_restyle", cost: 10, label: "實景照片改風格 (Interior Restyle)", unit: "點 / 次" },
+  ai_staging: { key: "ai_staging", cost: 10, label: "空屋虛擬佈置 (Virtual Staging)", unit: "點 / 次" },
+  ai_panorama_360: { key: "ai_panorama_360", cost: 20, label: "360° 全景生圖與高解析解鎖", unit: "點 / 次" },
+  proposal_draft: { key: "proposal_draft", cost: 30, label: "設計提案草稿", unit: "點 / 次" },
+};
+
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
   const [user, setUser] = useState(() => {
@@ -17,9 +26,30 @@ export function AuthProvider({ children }) {
     }
   });
   const [loading, setLoading] = useState(true);
+  const [pointsPricing, setPointsPricing] = useState(DEFAULT_POINTS_PRICING);
+  const [pointsEnforced, setPointsEnforced] = useState(true);
+  const [firstLoginBonusInfo, setFirstLoginBonusInfo] = useState(null);
+  const [firstLoginBonusNotice, setFirstLoginBonusNotice] = useState(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState("login");
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState("");
+  const [authRedirectError, setAuthRedirectError] = useState("");
+
+  const dismissFirstLoginBonusNotice = () => {
+    setFirstLoginBonusNotice(null);
+  };
+
+  const applyFirstLoginBonus = (bonus) => {
+    if (!bonus || typeof bonus !== "object") return;
+    const awarded = Number(bonus.awarded ?? 0);
+    if (awarded > 0 || bonus.status === "blocked_ip_cap") {
+      setFirstLoginBonusNotice({
+        awarded,
+        status: bonus.status || (awarded > 0 ? "granted" : "blocked_ip_cap"),
+        message: typeof bonus.message === "string" ? bonus.message : "",
+      });
+    }
+  };
 
   const saveSession = (newToken, newUser) => {
     if (newToken) {
@@ -37,6 +67,7 @@ export function AuthProvider({ children }) {
     localStorage.removeItem(USER_KEY);
     setToken("");
     setUser(null);
+    setFirstLoginBonusNotice(null);
   };
 
   const authFetch = async (endpoint, options = {}) => {
@@ -81,7 +112,116 @@ export function AuthProvider({ children }) {
     return null;
   };
 
+  const refreshPoints = async (currentToken = token) => {
+    if (!currentToken) return null;
+    try {
+      const data = await authFetch("/api/v1/user/points", {
+        headers: { Authorization: `Bearer ${currentToken}` },
+      });
+      if (data.pricing) setPointsPricing(data.pricing);
+      if (data.enforced !== undefined) setPointsEnforced(Boolean(data.enforced));
+      if (data.first_login_bonus) setFirstLoginBonusInfo(data.first_login_bonus);
+      if (data.wallet) {
+        setUser((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, points_balance: Number(data.wallet.balance ?? 0) };
+          localStorage.setItem(USER_KEY, JSON.stringify(next));
+          return next;
+        });
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
+    fetch(`${API_ORIGIN}/api/v1/points/pricing`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.pricing) setPointsPricing(data.pricing);
+        if (data?.enforced !== undefined) setPointsEnforced(Boolean(data.enforced));
+        if (data?.first_login_bonus) setFirstLoginBonusInfo(data.first_login_bonus);
+      })
+      .catch(() => {});
+
+    let googleAuthCode = "";
+    let googleAuthError = "";
+    let returnTo = "";
+    try {
+      const currentUrl = new URL(window.location.href);
+      googleAuthCode = currentUrl.searchParams.get("google_auth_code") || "";
+      googleAuthError = currentUrl.searchParams.get("google_auth_error") || "";
+      if (googleAuthCode || googleAuthError) {
+        currentUrl.searchParams.delete("google_auth_code");
+        currentUrl.searchParams.delete("google_auth_error");
+        const cleaned = `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`;
+        window.history.replaceState({}, "", cleaned);
+      }
+      returnTo = window.sessionStorage.getItem("stylematch_google_return_to") || "";
+      if (googleAuthCode || googleAuthError) {
+        window.sessionStorage.removeItem("stylematch_google_return_to");
+      }
+    } catch {
+      // ignore URL / sessionStorage errors
+    }
+
+    if (googleAuthError) {
+      setAuthRedirectError(googleAuthError);
+      setAuthModalTab("login");
+      setIsAuthModalOpen(true);
+      if (token) {
+        refreshProfile(token);
+      } else {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (googleAuthCode) {
+      (async () => {
+        try {
+          const res = await fetch(`${API_ORIGIN}/api/v1/auth/google/exchange`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: googleAuthCode }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.message || data.error || "Google 登入交換失敗，請重新登入。");
+          }
+          if (data.token && data.user) {
+            saveSession(data.token, data.user);
+            applyFirstLoginBonus(data.first_login_bonus);
+            setAuthRedirectError("");
+            setIsAuthModalOpen(false);
+            if (returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//")) {
+              try {
+                const target = new URL(returnTo, window.location.origin);
+                const currentRel = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+                const targetRel = `${target.pathname}${target.search}${target.hash}`;
+                if (target.origin === window.location.origin && targetRel !== currentRel) {
+                  window.history.replaceState({}, "", targetRel);
+                  window.dispatchEvent(new PopStateEvent("popstate"));
+                  window.dispatchEvent(new HashChangeEvent("hashchange"));
+                }
+              } catch {
+                // ignore malformed return path
+              }
+            }
+            await refreshPoints(data.token);
+          }
+        } catch (err) {
+          setAuthRedirectError(err.message || "Google 登入失敗，請稍後再試。");
+          setAuthModalTab("login");
+          setIsAuthModalOpen(true);
+        } finally {
+          setLoading(false);
+        }
+      })();
+      return;
+    }
+
     if (token) {
       refreshProfile(token);
     } else {
@@ -124,6 +264,7 @@ export function AuthProvider({ children }) {
       saveSession(res.token, res.user);
       closeAuthModal();
     }
+    applyFirstLoginBonus(res.first_login_bonus);
     return res;
   };
 
@@ -149,6 +290,7 @@ export function AuthProvider({ children }) {
     if (res.user) {
       saveSession(res.token, res.user);
     }
+    applyFirstLoginBonus(res.first_login_bonus);
     return res;
   };
 
@@ -169,6 +311,7 @@ export function AuthProvider({ children }) {
       saveSession(res.token, res.user);
       closeAuthModal();
     }
+    applyFirstLoginBonus(res.first_login_bonus);
     return res;
   };
 
@@ -248,9 +391,19 @@ export function AuthProvider({ children }) {
         token,
         loading,
         isAuthenticated: Boolean(token && user),
+        isAdmin: Boolean(user?.is_admin),
+        pointsBalance: Number(user?.points_balance ?? 0),
+        pointsPricing,
+        pointsEnforced,
+        firstLoginBonusInfo,
+        firstLoginBonusNotice,
+        dismissFirstLoginBonusNotice,
+        refreshPoints,
         isAuthModalOpen,
         authModalTab,
         pendingVerificationEmail,
+        authRedirectError,
+        clearAuthRedirectError: () => setAuthRedirectError(""),
         openAuthModal,
         closeAuthModal,
         setAuthModalTab,

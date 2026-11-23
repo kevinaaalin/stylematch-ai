@@ -1013,6 +1013,8 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         job_id: jobId,
         account: accountName,
         outcome_class: "indeterminate",
+        // Surfaced for callers' retry policy only; this provider itself never retries an indeterminate outcome.
+        teardown_code: runRes?.data?.teardown?.code ?? null,
         pre_s1: false,
       });
     }
@@ -1092,6 +1094,9 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         account: accountName,
         result_status: resultStatus,
         outcome_class: "indeterminate",
+        // vgpumcp worstOf() carries the S6 teardown result next to the pipeline result. Surfaced for callers'
+        // retry policy only; this provider itself never retries an indeterminate outcome.
+        teardown_code: (typeof rawResult === "object" ? rawResult?.data?.teardown?.code : null) ?? statusRes?.data?.teardown?.code ?? null,
         pre_s1: false,
       });
     }
@@ -1184,7 +1189,12 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         }
         const client = getTransportClient();
         const attemptErrors = [];
-        for (const accountName of accountPriority) {
+        // Optional: a caller re-submitting after an undecided session create may start at the NEXT account in priority order.
+        const startAfter = params?.startAfterAccount ? accountPriority.indexOf(params.startAfterAccount) : -1;
+        const orderedAccounts = startAfter >= 0
+          ? [...accountPriority.slice(startAfter + 1), ...accountPriority.slice(0, startAfter + 1)]
+          : accountPriority;
+        for (const accountName of orderedAccounts) {
           if (BLOCKED_ACCOUNTS.has(accountName.toLowerCase())) continue;
           let credentials;
           try {

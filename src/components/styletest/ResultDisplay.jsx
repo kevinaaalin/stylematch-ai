@@ -73,7 +73,7 @@ export default function ResultDisplay({ result, delivery, onNext }) {
         <div className={`flex items-start gap-3 rounded-lg border p-4 ${delivery.delivery_status === "sent" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
           {delivery.delivery_status === "sent" ? <CheckCircle className="mt-0.5 h-5 w-5 shrink-0" /> : <Mail className="mt-0.5 h-5 w-5 shrink-0" />}
           <div>
-            <p className="font-semibold">{delivery.delivery_status === "sent" ? "結果與 4 張參考圖已寄出" : "結果已建立於本機待寄匣"}</p>
+            <p className="font-semibold">{delivery.delivery_status === "sent" ? "結果與 4 張參考圖已寄出" : delivery.delivery_status === "queued_background" ? "4 張專屬參考圖正在背景產生，完成後寄出" : "結果已建立於本機待寄匣"}</p>
             <p className="mt-1 text-sm">{delivery.message}</p>
           </div>
         </div>

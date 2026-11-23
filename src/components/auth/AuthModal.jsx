@@ -23,6 +23,8 @@ export default function AuthModal() {
     requestPasswordReset,
     resetPassword,
     pendingVerificationEmail,
+    authRedirectError,
+    clearAuthRedirectError,
     user,
   } = useAuth();
 
@@ -53,10 +55,16 @@ export default function AuthModal() {
   useEffect(() => {
     setError("");
     setSuccessMsg("");
+    if (!isAuthModalOpen) {
+      clearAuthRedirectError?.();
+    }
   }, [authModalTab, isAuthModalOpen]);
+
+  const displayError = error || authRedirectError;
 
   const handleGoogleCredential = async (credential) => {
     setError("");
+    clearAuthRedirectError?.();
     setLoading(true);
     try {
       await loginWithGoogle(credential);
@@ -78,6 +86,7 @@ export default function AuthModal() {
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
+    clearAuthRedirectError?.();
     setLoading(true);
     try {
       await login(loginEmail, loginPassword);
@@ -196,10 +205,10 @@ export default function AuthModal() {
           </DialogDescription>
         </DialogHeader>
 
-        {error && (
+        {displayError && (
           <Alert variant="destructive" className="py-2 text-xs">
             <AlertCircle className="h-4 w-4" />
-            <AlertDescription>{error}</AlertDescription>
+            <AlertDescription>{displayError}</AlertDescription>
           </Alert>
         )}
 
@@ -268,13 +277,16 @@ export default function AuthModal() {
               <Button type="submit" disabled={loading} className="w-full bg-stone-900 hover:bg-stone-800 text-white">
                 {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />登入中...</> : "會員登入"}
               </Button>
+            </form>
 
+            <div className="space-y-4">
               <div className="relative my-4">
                 <div className="absolute inset-0 flex items-center"><div className="w-full border-t border-stone-200" /></div>
                 <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-stone-400">或使用其他方式</span></div>
               </div>
 
               <GoogleSignInButton
+                uxMode="redirect"
                 onCredential={handleGoogleCredential}
                 onError={(err) => setError(err.message)}
                 comingSoonLabel="Google 登入即將開放"
@@ -283,7 +295,7 @@ export default function AuthModal() {
               <p className="text-center text-[11px] text-stone-500">
                 登入即表示同意<a href="#/Terms" onClick={closeAuthModal} className="mx-0.5 text-amber-700 hover:underline">服務條款</a>與<a href="#/Privacy" onClick={closeAuthModal} className="mx-0.5 text-amber-700 hover:underline">隱私權政策</a>
               </p>
-            </form>
+            </div>
           </TabsContent>
 
           {/* 註冊分頁 */}

@@ -318,6 +318,6 @@ export default function KnowledgeChat() {
         <button type="submit" title="送出問題" aria-label="送出問題" disabled={busy || !query.trim()} className="rounded-md bg-teal-800 p-3 text-white disabled:opacity-40"><Send size={18} /></button>
       </form>
     </section>}
-    <button ref={launcher} title={open ? "關閉網站客服" : "開啟網站客服"} aria-label={open ? "關閉網站客服" : "開啟網站客服"} aria-expanded={open} onClick={() => open ? close() : setOpen(true)} className="ml-auto flex h-14 w-14 items-center justify-center rounded-full bg-teal-800 text-white shadow-lg hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700"><MessageCircle size={26} /></button>
+    <button ref={launcher} title={open ? "關閉網站客服" : "開啟網站客服"} aria-label={open ? "關閉網站客服" : "開啟網站客服"} aria-expanded={open} onClick={() => open ? close() : setOpen(true)} className="ml-auto flex h-12 w-12 items-center justify-center rounded-full bg-teal-800 text-white shadow-lg hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700 sm:h-14 sm:w-14"><MessageCircle className="h-6 w-6 sm:h-[26px] sm:w-[26px]" /></button>
   </div>;
 }
