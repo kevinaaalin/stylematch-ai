@@ -14,6 +14,7 @@ export const aiTaskHeaders = ({ idempotencyKey, purpose, caseCode = "*" }) => {
   return {
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...memberAuthHeaders(),
     "X-Tenant-Id": "tenant_local_tigi",
     "X-Organization-Id": "org_local_headquarter",
     "X-User-Id": "stylematch-local-user",
@@ -53,10 +54,12 @@ export async function createAndWaitForImageTask({
   operation = {},
   provider = import.meta.env.VITE_AI_IMAGE_PROVIDER || undefined,
   quality = "standard",
-  timeoutMs = 180000,
+  timeoutMs = 360000,
   compactPreview = false,
   idempotencyKey: suppliedKey,
   seed,
+  sourcePage,
+  taskScope,
 }) {
   const idempotencyKey = suppliedKey || `${outputType}-${project?.project_id || "local"}-${crypto.randomUUID()}`;
   const headers = aiTaskHeaders({ idempotencyKey, purpose, caseCode: project?.case_code || "*" });
@@ -66,6 +69,8 @@ export async function createAndWaitForImageTask({
     body: JSON.stringify({
       prompt,
       ...(seed !== undefined ? { seed } : {}),
+      ...(sourcePage ? { source_page: sourcePage } : {}),
+      ...(taskScope ? { task_scope: taskScope } : {}),
       negative_prompt: negativePrompt,
       stylematch_project_id: project?.stylematch_project_id || project?.project_id || null,
       case_code: project?.case_code || null,
@@ -81,26 +86,35 @@ export async function createAndWaitForImageTask({
     }),
   }));
 
+  const taskTokenHeaders = created.capability_token ? { "X-Ai-Task-Token": created.capability_token } : {};
   let task = created.task;
   const deadline = Date.now() + timeoutMs;
   while (task && ["queued", "running"].includes(task.status) && Date.now() < deadline) {
     await sleep(1200);
     task = (await readResponse(await fetch(`${API_BASE}/ai/image-tasks/${task.ai_task_id}`, {
-      headers: aiTaskHeaders({
-        idempotencyKey: `status-${task.ai_task_id}`,
-        purpose: `${purpose}_status`,
-        caseCode: project?.case_code || "*",
-      }),
+      headers: {
+        ...aiTaskHeaders({
+          idempotencyKey: `status-${task.ai_task_id}`,
+          purpose: `${purpose}_status`,
+          caseCode: project?.case_code || "*",
+        }),
+        ...taskTokenHeaders,
+      },
     }))).task;
   }
   if (!task || task.status !== "completed" || !task.image_url) {
     throw new Error(task?.error || (Date.now() >= deadline ? "AI task timed out." : "AI task did not complete."));
   }
   return {
-    url: await taskImageDataUrl(task.image_url, project?.case_code || '*', compactPreview),
+    url: await taskImageDataUrl(task.image_url, project?.case_code || '*', compactPreview, taskTokenHeaders),
     source_url: task.image_url,
     task,
-    generation_source: task.provider_id === "google_gemini" ? "google_gemini_image" : "local_api_comfyui",
+    generation_source:
+      task.provider_id === "google_gemini"
+        ? "google_gemini_image"
+        : task.provider_id === "vgpumcp"
+          ? "vgpumcp_txt2img_sdxl"
+          : "local_api_comfyui",
     authoritative: true,
   };
 }

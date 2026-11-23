@@ -38,7 +38,8 @@ import { STYLE_CATALOG, getStyleById, normalizeStyleId } from "@/data/styleCatal
 import { analyzeImageStyleFallback } from "@/lib/imageStyleFallback";
 import { projectSpacePhotos, sourcePhotoResults } from "@/lib/spacePhotoContract";
 
-import { API_ORIGIN, localDevelopmentToken } from '@/lib/deploymentConfig';
+import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from '@/lib/deploymentConfig';
+import { taskImageDataUrl } from '@/lib/aiTaskImage';
 const API_BASE = `${API_ORIGIN}/api/v1`;
 const AI_TASK_SESSION_KEY = "stylematch_ai_current_task_v1";
 const IMAGE_GENERATION_COST = 10;
@@ -78,19 +79,28 @@ const readableTraditionalChineseError = (value, fallback) => {
   return message && hasChinese && !hasEncodingArtifacts ? message : fallback;
 };
 
-const requestHeaders = (idempotencyKey, purpose, caseAuthorization = "*") => ({
-  "Content-Type": "application/json",
-  Authorization: `Bearer ${localDevelopmentToken()}`,
-  "X-Tenant-Id": "tenant_local_tigi",
-  "X-Organization-Id": "org_local_headquarter",
-  "X-Purpose": purpose,
-  "X-Consent-Ref": "consent_local_trial",
-  "X-Trace-Id": `tr_stylematch_${Date.now()}`,
-  "X-Server-Role": "headquarter",
-  "X-Case-Role": "owner",
-  "X-Case-Authorization": caseAuthorization,
-  "Idempotency-Key": idempotencyKey,
-});
+const requestHeaders = (idempotencyKey, purpose, caseAuthorization = "*") => {
+  let devToken = "";
+  try {
+    devToken = localDevelopmentToken();
+  } catch {
+    devToken = "";
+  }
+  return {
+    "Content-Type": "application/json",
+    ...(devToken ? { Authorization: `Bearer ${devToken}` } : {}),
+    ...memberAuthHeaders(),
+    "X-Tenant-Id": "tenant_local_tigi",
+    "X-Organization-Id": "org_local_headquarter",
+    "X-Purpose": purpose,
+    "X-Consent-Ref": "consent_local_trial",
+    "X-Trace-Id": `tr_stylematch_${Date.now()}`,
+    "X-Server-Role": "headquarter",
+    "X-Case-Role": "owner",
+    "X-Case-Authorization": caseAuthorization,
+    "Idempotency-Key": idempotencyKey,
+  };
+};
 
 function UploadField({ label, hint, preview, onChange, disabled = false }) {
   return (
@@ -103,11 +113,16 @@ function UploadField({ label, hint, preview, onChange, disabled = false }) {
   );
 }
 
-function StatusPill({ online }) {
+function StatusPill({ online, health }) {
+  const providerLabel = health?.adapter === "vgpumcp" && health?.vgpumcp?.configured
+    ? "vGPUMCP L4 GPU"
+    : health?.cloud_image?.configured
+      ? "Google Gemini AI"
+      : "ComfyUI / AI 算圖引擎";
   return (
     <div className={`flex items-center gap-2 text-sm ${online ? "text-emerald-700" : "text-rose-700"}`}>
       {online ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
-      ComfyUI：{online ? "已連線" : "未連線，請先啟動 8188"}
+      {providerLabel}：{online ? "已就緒" : "未連線，請檢查後端算圖服務或 ComfyUI 8188"}
     </div>
   );
 }
@@ -189,6 +204,7 @@ export default function AIGenerate() {
   const [trialNegativePrompt, setTrialNegativePrompt] = useState("");
   const [trialBusy, setTrialBusy] = useState(false);
   const [trialError, setTrialError] = useState("");
+  const [trialSavedNotice, setTrialSavedNotice] = useState("");
   const [currentTrialRender, setCurrentTrialRender] = useState(null);
   const [trialCapabilities, setTrialCapabilities] = useState(null);
   const [stagingMode, setStagingMode] = useState(false);
@@ -198,8 +214,9 @@ export default function AIGenerate() {
   const [rightView, setRightView] = useState("canvas");
   const maskEditorRef = useRef(null);
   const pollTimerRef = useRef(null);
+  const isTextOnlyMode = mode === "image" && inputType === "無圖片，純文字生成";
   const stagingAvailable = Boolean(trialCapabilities?.staging_enabled);
-  const stagingActive = stagingAvailable && stagingMode;
+  const stagingActive = !isTextOnlyMode && stagingAvailable && stagingMode;
   const maskCoverageOk = maskCoverage != null && maskCoverage >= 0.01 && maskCoverage <= 0.9;
   const [trialHistory, setTrialHistory] = useState(() => {
     try {
@@ -292,7 +309,13 @@ export default function AIGenerate() {
     fetch(`${API_BASE}/ai/direction-completion/schema`).then((response) => response.ok ? response.json() : null).then((data) => setConceptProviderVerified(data?.concept_generation_enabled === true)).catch(() => setConceptProviderVerified(false));
     fetch(`${API_BASE}/ai/health`)
       .then((response) => response.json())
-      .then((data) => setHealth({ ...data, comfyui: data.local_image?.status || data.comfyui || "offline" }))
+      .then((data) => {
+        const engineOnline = data.local_image?.status === "online"
+          || data.comfyui === "online"
+          || (data.adapter === "vgpumcp" && Boolean(data.vgpumcp?.configured))
+          || Boolean(data.cloud_image?.configured);
+        setHealth({ ...data, comfyui: engineOnline ? "online" : "offline" });
+      })
       .catch(() => setHealth({ comfyui: "offline" }));
   }, []);
 
@@ -492,9 +515,186 @@ export default function AIGenerate() {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
+    const resolvedPrompt = buildResolvedPrompt();
+    if (isTextOnlyMode) {
+      setTrialBusy(true);
+      setTrialError("");
+      setRightView("canvas");
+      setCurrentTrialRender({
+        render_id: null,
+        ai_task_id: null,
+        mode: "txt2img",
+        status: "queued",
+        prompt: resolvedPrompt,
+      });
+      try {
+        const selectedStyleProfile = getStyleById(style);
+        const createRes = await fetch(`${API_BASE}/ai/image-tasks`, {
+          method: "POST",
+          headers: requestHeaders(
+            `stylematch-txt2img-${crypto.randomUUID()}`,
+            "stylematch_design_recommendation_draft",
+            selectedProject?.case_code || "*"
+          ),
+          body: JSON.stringify({
+            prompt: resolvedPrompt,
+            negative_prompt: trialNegativePrompt?.trim() || selectedStyleProfile.negative_prompt,
+            style_id: selectedStyleProfile.id,
+            style_catalog_version: "stylematch.style-catalog.v1",
+            stylematch_project_id: selectedProject?.stylematch_project_id || projectId || null,
+            case_code: selectedProject?.case_code || null,
+            width: 1024,
+            height: 1024,
+            output_type: "perspective_draft",
+            proposal_scope: "stylematch_pre_match_concept",
+            source_media_urls: [],
+            source_media_count: 0,
+            operation: {
+              input_type: "無圖片，純文字生成",
+              space,
+              style,
+            },
+          }),
+        });
+        const createJson = await createRes.json().catch(() => ({}));
+        if (!createRes.ok) {
+          notifyMemberGate(createJson.code);
+          if (createJson.code === "UNAUTHORIZED" || createJson.code === "EMAIL_NOT_VERIFIED" || createRes.status === 401) {
+            throw new Error("使用純文字文生圖需先登入會員並完成 Email 驗證。");
+          }
+          throw new Error(readableTraditionalChineseError(createJson.message, createJson.message || `建立文生圖任務失敗 (${createRes.status})`));
+        }
+        const createdTask = createJson.task;
+        if (!createdTask?.ai_task_id) {
+          throw new Error("伺服器未回傳任務編號。");
+        }
+        setTask(createdTask);
+        const historyItem = {
+          render_id: createdTask.ai_task_id,
+          ai_task_id: createdTask.ai_task_id,
+          mode: "txt2img",
+          prompt: resolvedPrompt,
+          created_at: new Date().toISOString(),
+          status: createdTask.status || "queued",
+        };
+        const updatedHistory = [historyItem, ...trialHistory.filter((i) => i.render_id !== createdTask.ai_task_id)].slice(0, 20);
+        setTrialHistory(updatedHistory);
+        try {
+          window.localStorage.setItem("stylematch_trial_renders", JSON.stringify(updatedHistory));
+        } catch {
+          // ignore
+        }
+        setCurrentTrialRender({
+          render_id: createdTask.ai_task_id,
+          ai_task_id: createdTask.ai_task_id,
+          mode: "txt2img",
+          status: createdTask.status || "queued",
+          prompt: resolvedPrompt,
+        });
+
+        const finalizeTxt2Img = async (finalTask) => {
+          if (pollTimerRef.current) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          if (finalTask.status === "completed") {
+            const authImageUrl = await taskImageDataUrl(
+              `${API_BASE}/ai/image-tasks/${finalTask.ai_task_id}/image`,
+              selectedProject?.case_code || "*"
+            );
+            setTask(finalTask);
+            setCurrentTrialRender({
+              render_id: finalTask.ai_task_id,
+              ai_task_id: finalTask.ai_task_id,
+              mode: "txt2img",
+              status: "completed",
+              prompt: resolvedPrompt,
+              beforeUrl: null,
+              afterUrl: authImageUrl,
+              task: finalTask,
+            });
+          } else {
+            const failMsg = readableTraditionalChineseError(finalTask.error, finalTask.error || "純文字生成失敗，請調整描述後重試。");
+            setTask(finalTask);
+            setCurrentTrialRender((prev) => ({ ...prev, status: "failed", message: failMsg }));
+            setTrialError(failMsg);
+          }
+          setTrialBusy(false);
+          const syncedHistory = updatedHistory.map((h) =>
+            h.render_id === finalTask.ai_task_id ? { ...h, status: finalTask.status } : h
+          );
+          setTrialHistory(syncedHistory);
+          try {
+            window.localStorage.setItem("stylematch_trial_renders", JSON.stringify(syncedHistory));
+          } catch {
+            // ignore
+          }
+        };
+
+        if (["completed", "failed"].includes(createdTask.status)) {
+          await finalizeTxt2Img(createdTask);
+          return;
+        }
+
+        const pollDeadline = Date.now() + 660_000;
+        let consecutiveErrors = 0;
+        pollTimerRef.current = setInterval(async () => {
+          if (Date.now() >= pollDeadline) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+            setTrialBusy(false);
+            setTrialError("文生圖等待逾時，請稍後至紀錄查看或重試。");
+            return;
+          }
+          try {
+            const statRes = await fetch(`${API_BASE}/ai/image-tasks/${createdTask.ai_task_id}`, {
+              headers: requestHeaders(
+                `stylematch-txt2img-status-${createdTask.ai_task_id}`,
+                "stylematch_ai_task_status",
+                selectedProject?.case_code || "*"
+              ),
+            });
+            if (!statRes.ok) {
+              consecutiveErrors += 1;
+              if (consecutiveErrors >= 10) {
+                throw new Error(`無法取得文生圖進度 (${statRes.status})`);
+              }
+              return;
+            }
+            consecutiveErrors = 0;
+            const statData = await statRes.json();
+            const latest = statData.task;
+            if (!latest) return;
+            setTask(latest);
+            if (["completed", "failed"].includes(latest.status)) {
+              await finalizeTxt2Img(latest);
+            } else {
+              setCurrentTrialRender((prev) => ({
+                ...prev,
+                status: latest.status,
+              }));
+            }
+          } catch (pollErr) {
+            clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+            setTrialBusy(false);
+            setTrialError(pollErr.message || "取得文生圖狀態失敗");
+          }
+        }, 2500);
+      } catch (txtErr) {
+        if (pollTimerRef.current) {
+          clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        setTrialBusy(false);
+        setTrialError(txtErr.message || "啟動純文字生成失敗");
+      }
+      return;
+    }
+
     const activeImage = sourceImage || trialImage;
     if (!activeImage) {
-      setTrialError("請先上傳空間照片或點選「載入範例客廳照片」。");
+      setTrialError("請先上傳空間照片、點選「載入範例客廳照片」，或於輸入類型切換為「無圖片，純文字生成」。");
       return;
     }
     const stagingMask = stagingActive ? maskEditorRef.current?.toDataUrl() : null;
@@ -504,10 +704,9 @@ export default function AIGenerate() {
     }
     const budget = trialCapabilities?.trial_budget;
     if (budget && !budget.can_cover_job) {
-      setTrialError("全站公開試用總額度（200 units）已用盡，無法啟動新彩現。");
+      setTrialError(`全站公開試用總額度（${budget.total_cap ?? 200} units）已用盡，無法啟動新彩現。`);
       return;
     }
-    const resolvedPrompt = buildResolvedPrompt();
     setTrialBusy(true);
     setTrialError("");
     setRightView("canvas");
@@ -629,6 +828,8 @@ export default function AIGenerate() {
 
   const saveRenderToProject = async () => {
     if (!selectedProject || !currentTrialRender?.afterUrl) return;
+    setTrialError("");
+    setTrialSavedNotice("");
     try {
       await localStore.commitGeneratedRevision(
         selectedProject.project_id,
@@ -646,13 +847,40 @@ export default function AIGenerate() {
           idempotencyKey: `trial-task-${currentTrialRender.render_id}`,
         }
       );
-      alert("已成功將 AI 彩現成果儲存至專案提案圖！");
+      setTrialSavedNotice("已成功將 AI 彩現成果儲存至專案提案圖！");
     } catch (err) {
       console.error("儲存至專案失敗", err);
+      setTrialError(err.message || "儲存至專案失敗，請稍後再試");
     }
   };
 
-  const viewPriorTrialRender = (item) => {
+  const viewPriorTrialRender = async (item) => {
+    if (item.mode === "txt2img") {
+      const taskId = item.ai_task_id || item.render_id;
+      setTrialError("");
+      setRightView("canvas");
+      setCurrentTrialRender({
+        ...item,
+        beforeUrl: null,
+        afterUrl: null,
+      });
+      if (item.status === "completed" && taskId) {
+        try {
+          const authImageUrl = await taskImageDataUrl(
+            `${API_BASE}/ai/image-tasks/${taskId}/image`,
+            selectedProject?.case_code || "*"
+          );
+          setCurrentTrialRender({
+            ...item,
+            beforeUrl: null,
+            afterUrl: authImageUrl,
+          });
+        } catch (err) {
+          setTrialError(err.message || "載入文生圖結果失敗");
+        }
+      }
+      return;
+    }
     setCurrentTrialRender({
       ...item,
       beforeUrl: `${API_BASE}/stylematch/videomcp/renders/${item.render_id}/before?token=${item.capability_token}`,
@@ -708,7 +936,6 @@ export default function AIGenerate() {
           selectedProject?.case_code || "*"
         ),
         body: JSON.stringify({
-          ...(selectedPhoto && !panorama ? { provider: "comfyui" } : {}),
           prompt: completeDirections ? (panoramaSourceEntries.some((entry) => entry.media_url)
             ? `${prompt} Some directions are unknown. Infer missing views only inside the masked region of the same room. One fixed camera center, shared wall layout, consistent materials and lighting. Unknown regions are an AI design hypothesis, not a measured reconstruction.`
             : `Create one seamless full-sphere 360-degree equirectangular 2:1 concept panorama of a single ${space}. No site photos exist; all geometry is hypothetical. ${styleDirection} ${openPlanNote} ${controlledDesign} Requested room dimensions: ${geometry}. ${requirements}. One shared camera center and level horizon, continuous floor and ceiling, coherent furniture and lighting, seamless wrap boundary, not an ordinary perspective photograph.`) : prompt,
@@ -845,20 +1072,39 @@ export default function AIGenerate() {
     }
   };
 
-  const openPayment = async () => {
+  const openPayment = async (useSandbox = false) => {
     if (task?.status !== "completed") return;
     setError("");
     setPaymentBusy(true);
     try {
-      const response = await fetch(`${API_BASE}/ai/image-tasks/${task.ai_task_id}/checkout-session`, {
+      const endpoint = useSandbox
+        ? `${API_BASE}/ai/image-tasks/${task.ai_task_id}/sandbox-checkout`
+        : `${API_BASE}/ai/image-tasks/${task.ai_task_id}/checkout-session`;
+      const response = await fetch(endpoint, {
         method: "POST",
-        headers: requestHeaders(`stylematch-checkout-${task.ai_task_id}`, "stylematch_download_checkout", selectedProject?.case_code || "*"),
-        body: JSON.stringify({}),
+        headers: requestHeaders(`stylematch-checkout-${task.ai_task_id}${useSandbox ? "-sandbox" : ""}`, "stylematch_download_checkout", selectedProject?.case_code || "*"),
+        body: JSON.stringify(useSandbox ? { payment_method: "sandbox_dev" } : {}),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(readableTraditionalChineseError(data.message, "無法建立安全付款頁面，請稍後再試。"));
+      if (!response.ok) {
+        if (!useSandbox && data.code === "PAYMENT_PROVIDER_NOT_CONFIGURED") {
+          const fallbackRes = await fetch(`${API_BASE}/ai/image-tasks/${task.ai_task_id}/sandbox-checkout`, {
+            method: "POST",
+            headers: requestHeaders(`stylematch-checkout-${task.ai_task_id}-sandbox`, "stylematch_download_checkout", selectedProject?.case_code || "*"),
+            body: JSON.stringify({ payment_method: "sandbox_dev" }),
+          });
+          const fallbackData = await fallbackRes.json();
+          if (fallbackRes.ok && fallbackData.entitlement?.download_unlocked) {
+            setEntitlement(fallbackData.entitlement);
+            setPaymentInfoOpen(false);
+            return;
+          }
+        }
+        throw new Error(readableTraditionalChineseError(data.message, "無法建立安全付款頁面，請稍後再試。"));
+      }
       if (data.entitlement?.download_unlocked) {
         setEntitlement(data.entitlement);
+        setPaymentInfoOpen(false);
         return;
       }
       if (!data.checkout_url) throw new Error("付款服務未回傳結帳頁面網址。");
@@ -965,10 +1211,28 @@ export default function AIGenerate() {
                         </div>;
                       })}
                     </div>}
-                    <UploadField label="自行上傳空間圖片（或 3D 設計圖）" hint="JPG、PNG、WebP；建議 16:9 或 4:3，避免過度裁切" preview={sourceImage || trialImage} onChange={sourceImageHandler} />
-                    <div className="mt-2 flex items-center justify-between">
-                      <Button type="button" variant="outline" size="sm" className="text-xs" onClick={loadSampleLivingRoom}>載入範例客廳照片</Button>
-                      {(sourceImage || trialImage) && (
+                    <UploadField label="自行上傳空間圖片（或 3D 設計圖）" hint="JPG、PNG、WebP；建議 16:9 或 4:3，避免過度裁切" preview={isTextOnlyMode ? "" : (sourceImage || trialImage)} onChange={sourceImageHandler} disabled={isTextOnlyMode || trialBusy} />
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button type="button" variant="outline" size="sm" className="text-xs" onClick={() => { if (isTextOnlyMode) setInputType("空間實景照片"); loadSampleLivingRoom(); }}>載入範例客廳照片</Button>
+                        <Button
+                          type="button"
+                          variant={isTextOnlyMode ? "default" : "outline"}
+                          size="sm"
+                          className={isTextOnlyMode ? "text-xs bg-amber-600 text-white hover:bg-amber-700" : "text-xs"}
+                          onClick={() => {
+                            if (isTextOnlyMode) {
+                              setInputType("空間實景照片");
+                            } else {
+                              setInputType("無圖片，純文字生成");
+                              setStagingMode(false);
+                            }
+                          }}
+                        >
+                          {isTextOnlyMode ? "已切換：無圖片純文字生成" : "無圖片，純文字生成"}
+                        </Button>
+                      </div>
+                      {!isTextOnlyMode && (sourceImage || trialImage) && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -985,7 +1249,12 @@ export default function AIGenerate() {
                         </Button>
                       )}
                     </div>
-                    {stagingAvailable && (
+                    {isTextOnlyMode && (
+                      <p className="mt-2 rounded border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-amber-900">
+                        純文字文生圖模式（vgpumcp SDXL 1024×1024）已啟用，無須上傳照片。
+                      </p>
+                    )}
+                    {!isTextOnlyMode && stagingAvailable && (
                       <div className="mt-3 rounded border border-amber-300 bg-white p-3">
                         <div className="flex items-center justify-between">
                           <div>
@@ -1016,7 +1285,7 @@ export default function AIGenerate() {
                 )}
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                  <div><label className="mb-2 block text-sm font-medium">輸入類型</label><select className="h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-sm" value={inputType} onChange={(event) => setInputType(event.target.value)}>{inputTypeOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
+                  <div><label className="mb-2 block text-sm font-medium">輸入類型</label><select className="h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-sm" value={inputType} onChange={(event) => { const next = event.target.value; setInputType(next); if (next === "無圖片，純文字生成") setStagingMode(false); }}>{inputTypeOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
                   <div><label className="mb-2 block text-sm font-medium">創意模式</label><select className="h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-sm" value={creativeMode} onChange={(event) => setCreativeMode(event.target.value)}>{creativeModeOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
                   <div><label className="mb-2 block text-sm font-medium">風格分類</label><select className="h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-sm" value={style} onChange={(event) => setStyle(event.target.value)}>{stylePresets.map((item) => <option key={item}>{item}</option>)}</select></div>
                   <div><label className="mb-2 block text-sm font-medium">照明選項</label><select className="h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-sm" value={lighting} onChange={(event) => setLighting(event.target.value)}>{lightingOptions.map((item) => <option key={item}>{item}</option>)}</select></div>
@@ -1112,7 +1381,7 @@ export default function AIGenerate() {
                         <div>
                           <label className="mb-0.5 block text-[10px] text-stone-600">輸出規格 (解析度)</label>
                           <div className="rounded border border-stone-200 bg-white px-2 py-1 text-[11px] font-mono text-stone-700">
-                            1024 × 768 (標準 L4 格式)
+                            {isTextOnlyMode ? "1024 × 1024 (vgpumcp SDXL)" : "1024 × 768 (標準 L4 格式)"}
                           </div>
                         </div>
                         <div>
@@ -1156,18 +1425,25 @@ export default function AIGenerate() {
                       className="w-full bg-amber-600 text-white hover:bg-amber-700 font-semibold"
                       disabled={
                         trialBusy ||
-                        (!sourceImage && !trialImage) ||
-                        (stagingActive && !maskCoverageOk) ||
-                        (trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
+                        (!isTextOnlyMode && !sourceImage && !trialImage) ||
+                        (!isTextOnlyMode && stagingActive && !maskCoverageOk) ||
+                        (!isTextOnlyMode && trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
                       }
                       onClick={startImageGeneration}
                     >
                       {trialBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
-                      {trialBusy ? "L4 GPU 空間重構中..." : "啟動空間創意彩現 (L4 GPU)"}
+                      {trialBusy
+                        ? (isTextOnlyMode ? "SDXL 純文字文生圖運算中..." : "L4 GPU 空間重構中...")
+                        : (isTextOnlyMode ? "啟動純文字文生圖 (SDXL 1024×1024)" : "啟動空間創意彩現 (L4 GPU)")}
                     </Button>
-                    {trialCapabilities?.quota && (
+                    {!isTextOnlyMode && trialCapabilities?.quota && (
                       <p className="text-center text-xs text-stone-500">
-                        台北時間今日剩餘 {trialCapabilities.quota.remaining ?? 10} 次 · 公開試用總額度剩餘 {trialCapabilities.trial_budget?.remaining_units ?? 200} units
+                        台北時間今日剩餘 {trialCapabilities.quota.remaining ?? trialCapabilities.daily_limit ?? 10} 次 · 公開試用總額度剩餘 {trialCapabilities.trial_budget?.remaining_units ?? trialCapabilities.trial_budget?.total_cap ?? 200} units
+                      </p>
+                    )}
+                    {isTextOnlyMode && (
+                      <p className="text-center text-xs text-stone-500">
+                        純文字文生圖模式（需登入並驗證 Email，固定輸出 1024×1024）
                       </p>
                     )}
                     {trialError && <p className="rounded-md bg-rose-50 p-2.5 text-xs text-rose-700">{trialError}</p>}
@@ -1176,9 +1452,9 @@ export default function AIGenerate() {
                   <>
                     <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || !isBusinessPlan(planId) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
                       {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
-                      {busy ? "ComfyUI 生成中" : `產生 2:1 環景草案（${PANORAMA_GENERATION_COST} 點）`}
+                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${PANORAMA_GENERATION_COST} 點）`}
                     </Button>
-                    <StatusPill online={health?.comfyui === "online"} />
+                    <StatusPill online={health?.comfyui === "online"} health={health} />
                     {error && <p className="rounded-md bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
                   </>
                 )}
@@ -1256,7 +1532,11 @@ export default function AIGenerate() {
                       <div className="flex flex-col items-center justify-center rounded-lg bg-stone-100 p-8 text-center min-h-[360px]">
                         <Loader2 className="mb-3 h-10 w-10 animate-spin text-amber-600" />
                         <div className="flex items-center gap-2 mb-1">
-                          <span className="text-base font-bold text-stone-800">L4 GPU 空間創意彩現運算中</span>
+                          <span className="text-base font-bold text-stone-800">
+                            {currentTrialRender?.mode === "txt2img" || isTextOnlyMode
+                              ? "SDXL 純文字文生圖運算中"
+                              : "L4 GPU 空間創意彩現運算中"}
+                          </span>
                           <span className="rounded bg-amber-100 text-amber-900 px-2 py-0.5 text-xs font-mono font-bold">
                             {currentTrialRender?.status || "running"}
                           </span>
@@ -1264,7 +1544,7 @@ export default function AIGenerate() {
                         <p className="mt-2 text-xs text-stone-500 max-w-md">
                           {currentTrialRender?.status === "queued"
                             ? "工作已送出排隊，即將調度 L4 GPU 運算資源..."
-                            : "包含畫布規格校正、防護過濾與管線生成，正在進行即時狀態輪詢 (Status Polling)..."}
+                            : "包含安全過濾與管線生成，正在進行即時狀態輪詢 (Status Polling)..."}
                         </p>
                       </div>
                     ) : (currentTrialRender?.status === "failed" || trialError) && !currentTrialRender?.afterUrl ? (
@@ -1277,24 +1557,28 @@ export default function AIGenerate() {
                       </div>
                     ) : currentTrialRender?.status === "completed" && currentTrialRender.afterUrl ? (
                       <div className="space-y-4">
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <div className="space-y-1">
-                            <p className="text-xs font-semibold text-stone-600">原圖 (Before)</p>
-                            <img
-                              src={currentTrialRender.beforeUrl}
-                              alt="原圖"
-                              className="w-full h-64 rounded-lg border object-cover"
-                            />
-                          </div>
+                        <div className={`grid gap-3 ${currentTrialRender.beforeUrl ? "sm:grid-cols-2" : ""}`}>
+                          {currentTrialRender.beforeUrl && (
+                            <div className="space-y-1">
+                              <p className="text-xs font-semibold text-stone-600">原圖 (Before)</p>
+                              <img
+                                src={currentTrialRender.beforeUrl}
+                                alt="原圖"
+                                className="w-full h-64 rounded-lg border object-cover"
+                              />
+                            </div>
+                          )}
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
-                              <p className="text-xs font-semibold text-emerald-700">AI 空間彩現 (After)</p>
+                              <p className="text-xs font-semibold text-emerald-700">
+                                {currentTrialRender.beforeUrl ? "AI 空間彩現 (After)" : "AI 純文字文生圖成果 (1024×1024)"}
+                              </p>
                               <span className="rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.2 text-[10px] font-mono font-bold">completed</span>
                             </div>
                             <img
                               src={currentTrialRender.afterUrl}
-                              alt="重構結果"
-                              className="w-full h-64 rounded-lg border border-emerald-500 object-cover shadow-sm"
+                              alt="生成結果"
+                              className={`w-full rounded-lg border border-emerald-500 shadow-sm ${currentTrialRender.beforeUrl ? "h-64 object-cover" : "max-h-[420px] object-contain bg-stone-50"}`}
                             />
                           </div>
                         </div>
@@ -1315,6 +1599,9 @@ export default function AIGenerate() {
                           </div>
                           <span className="text-xs text-stone-400">已通過 SHA-256 本地完整性檢驗</span>
                         </div>
+                        {trialSavedNotice && (
+                          <p className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">{trialSavedNotice}</p>
+                        )}
                       </div>
                     ) : stagingActive && (sourceImage || trialImage) ? (
                       <div className="space-y-2">
@@ -1348,12 +1635,20 @@ export default function AIGenerate() {
                           已選定空間實景原圖，請點擊「啟動空間創意彩現 (L4 GPU)」開始生成。
                         </p>
                       </div>
+                    ) : isTextOnlyMode ? (
+                      <div className="flex flex-col items-center justify-center rounded-lg bg-stone-100 p-8 text-center text-stone-500 min-h-[300px]">
+                        <Wand2 className="mb-2 h-8 w-8 text-amber-600" />
+                        <p className="text-sm font-bold text-stone-700">純文字風格文生圖 (SDXL 1024×1024)</p>
+                        <p className="mt-1 text-xs text-stone-500 max-w-sm">
+                          已選擇「無圖片，純文字生成」，無須上傳照片；請於左側設定風格與提示詞後點擊「啟動純文字文生圖」。
+                        </p>
+                      </div>
                     ) : (
                       <div className="flex flex-col items-center justify-center rounded-lg bg-stone-100 p-8 text-center text-stone-500 min-h-[300px]">
                         <Wand2 className="mb-2 h-8 w-8 text-stone-400" />
                         <p className="text-sm font-bold text-stone-700">單張空間創意彩現 (L4 GPU)</p>
                         <p className="mt-1 text-xs text-stone-500 max-w-sm">
-                          於左側上傳空間照片或點擊「載入範例客廳照片」，即可體驗 L4 GPU 空間創意彩現。成果為 AI 擺設與風格示意，格局與窗外景觀可能微調。
+                          於左側上傳空間照片、點擊「載入範例客廳照片」，或將輸入類型切換為「無圖片，純文字生成」以文字直接生成概念圖。
                         </p>
                       </div>
                     )
@@ -1388,9 +1683,14 @@ export default function AIGenerate() {
                     <div className="mt-3 border-l-4 border-amber-500 bg-amber-50 p-4 text-sm text-stone-700">
                       <p className="font-semibold text-stone-900">正式檔案下載規則</p>
                       <p className="mt-1 leading-6">畫面預覽免費；正式圖片檔須完成單次付款。付款由 Stripe Checkout 處理，後端確認成功後才會解鎖此任務的下載權限。</p>
-                      <Button type="button" size="sm" className="mt-3 bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={openPayment}>
-                        {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}前往安全付款
-                      </Button>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button type="button" size="sm" className="bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={() => openPayment(false)}>
+                          {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}前往安全付款
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" disabled={paymentBusy} onClick={() => openPayment(true)}>
+                          {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}沙盒／匯款測試解鎖
+                        </Button>
+                      </div>
                     </div>
                   )}
                   {task?.status === "completed" && !entitlement?.download_unlocked && (
@@ -1411,8 +1711,8 @@ export default function AIGenerate() {
                   <div className="mt-4 grid gap-2 text-sm text-stone-600 sm:grid-cols-2">
                     <p>任務：{task?.ai_task_id || "尚未建立"}</p>
                     <p>狀態：{task?.status || "待命"}</p>
-                    <p>模型：{task?.checkpoint || health?.checkpoint || "待偵測"}</p>
-                    <p>輸出：{mode === "panorama" ? "1536×768 2:1 預覽" : "1024×768 創意彩現"}</p>
+                    <p>模型：{task?.model_id || task?.checkpoint || health?.vgpumcp?.backend || health?.checkpoint || "待偵測"}</p>
+                    <p>輸出：{mode === "panorama" ? "1536×768 2:1 預覽" : isTextOnlyMode ? "1024×1024 純文字文生圖" : "1024×768 創意彩現"}</p>
                     <p>Seed：{task?.seed ?? "建立任務後產生"}</p>
                     <p>Workflow：{task?.workflow_version || health?.workflow_version || "待偵測"}</p>
                   </div>

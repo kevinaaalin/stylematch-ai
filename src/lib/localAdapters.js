@@ -1,5 +1,5 @@
 import { localStore } from "./localStore.js";
-import { aiTaskHeaders } from "./aiImageTasks.js";
+import { aiTaskHeaders, createAndWaitForImageTask } from "./aiImageTasks.js";
 import { API_ORIGIN } from './deploymentConfig.js';
 
 const referenceImages = [
@@ -30,17 +30,42 @@ export async function UploadFile({ file }) {
   return { file_url: await fileToDataUrl(file) };
 }
 
-export async function GenerateImage({ prompt }) {
-  return { url: referenceImages[prompt.length % referenceImages.length] };
+export async function GenerateImage({ prompt, style, outputType = "perspective_draft", purpose = "local_adapter_generate", project = null, sourceMediaUrls = [] }) {
+  return createAndWaitForImageTask({
+    project,
+    prompt,
+    outputType,
+    purpose,
+    sourceMediaUrls,
+    operation: style ? { style } : {},
+  });
 }
 
 export async function SendEmail(message) {
   if (!message.lead || !Array.isArray(message.ai_task_ids)) {
+    const response = await fetch(`${API_ORIGIN}/api/v1/stylematch/notifications/email`, {
+      method: "POST",
+      headers: aiTaskHeaders({
+        idempotencyKey: `notify-email-${crypto.randomUUID()}`,
+        purpose: "transactional_email_notification",
+      }),
+      body: JSON.stringify({
+        to: message.to,
+        subject: message.subject,
+        body: message.body,
+        from_name: message.from_name || "StyleMatch AI",
+        project_id: message.project_id || null,
+        case_code: message.case_code || null,
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.message || `郵件通知服務回應錯誤 (${response.status})`);
     localStore.addNotification({
       ...message,
-      delivery_status: "本機待寄",
+      delivery_status: payload.delivery_status === "sent" ? "已寄出" : "系統待寄佇列",
+      notification_id: payload.notification_id,
     });
-    return { success: true, local: true, delivery_status: "outbox_only" };
+    return payload;
   }
   const response = await fetch(`${API_ORIGIN}/api/v1/stylematch/style-test-deliveries`, {
     method: "POST",

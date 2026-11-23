@@ -33,6 +33,7 @@ import {
 import { CASE_STAGES, localStore } from "@/lib/localStore";
 import { createIsafeHandoff } from "@/lib/isafeApi";
 import { buildIsafeWorkspaceUrl } from "@/lib/isafeContract";
+import { confirmTwcidMatch, createTwcidMatch, listTwcidMatches, listTwcidMembers } from "@/lib/structuredSpaceApi";
 
 const serviceNames = {
   ai_proposal: "AI 提案",
@@ -94,6 +95,21 @@ export default function Cases() {
   const [stageFilter, setStageFilter] = useState("all");
   const [isCreatingIsafe, setIsCreatingIsafe] = useState(false);
   const [isafeError, setIsafeError] = useState("");
+  const [twcidMembers, setTwcidMembers] = useState([]);
+  const [selectedTwcidMemberId, setSelectedTwcidMemberId] = useState("");
+  const [twcidMatches, setTwcidMatches] = useState([]);
+  const [twcidBusy, setTwcidBusy] = useState(false);
+
+  useEffect(() => {
+    listTwcidMembers()
+      .then((res) => {
+        if (Array.isArray(res?.members) && res.members.length) {
+          setTwcidMembers(res.members);
+          setSelectedTwcidMemberId((prev) => prev || res.members[0].member_id);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const refresh = () => setDatabase(localStore.getAll());
@@ -195,18 +211,47 @@ export default function Cases() {
     }
   };
 
-  const handleTwcidMatch = () => {
+  const handleTwcidMatch = async () => {
     if (!selectedProject) return;
-    localStore.createTwcidMatch(selectedProject.id);
+    setTwcidBusy(true);
+    setIsafeError("");
+    try {
+      const targetId = selectedProject.project_id || selectedProject.id;
+      const apiRes = await createTwcidMatch(targetId, {
+        summary: {
+          case_code: selectedProject.case_code,
+          preferred_style: selectedProject.preferred_style || selectedProject.primary_style,
+          house_type: selectedProject.house_type,
+          budget_range: selectedProject.budget_range,
+        },
+        member_id: selectedTwcidMemberId || undefined,
+      }).catch(() => null);
+      localStore.createTwcidMatch(selectedProject.id, apiRes?.match_request_id || null);
+      const listRes = await listTwcidMatches(targetId).catch(() => null);
+      if (Array.isArray(listRes?.matches)) setTwcidMatches(listRes.matches);
+    } catch (err) {
+      setIsafeError(err.message || "建立 TWCID 媒合失敗");
+    } finally {
+      setTwcidBusy(false);
+    }
   };
 
-  const handleMatchConfirmation = () => {
+  const handleMatchConfirmation = async () => {
     if (!selectedProject?.twcid_match_id) {
       setIsafeError("請先產生 TWCID 媒合結果，再確認媒合成功。");
       return;
     }
-    localStore.confirmTwcidMatch(selectedProject.id);
+    setTwcidBusy(true);
     setIsafeError("");
+    try {
+      const chosenMember = selectedTwcidMemberId || twcidMembers[0]?.member_id || "twcid_member_01";
+      if (!String(selectedProject.twcid_match_id).startsWith("TWCID-")) {
+        await confirmTwcidMatch(selectedProject.twcid_match_id, chosenMember).catch(() => null);
+      }
+      localStore.confirmTwcidMatch(selectedProject.id);
+    } finally {
+      setTwcidBusy(false);
+    }
   };
 
   const handleIsafeCreate = async () => {
@@ -410,15 +455,34 @@ export default function Cases() {
                         <Field label="TWCID 媒合編號" value={selectedProject.twcid_match_id || "尚未媒合"} />
                         <Field label="媒合狀態" value={isMatchConfirmed ? "雙方已確認" : "待確認"} />
                       </div>
+                      {twcidMembers.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-xs text-stone-500">指派 TWCID 認證設計師 / 廠商 ({twcidMembers.length} 位可媒合)</p>
+                          <select
+                            className="w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm"
+                            value={selectedTwcidMemberId}
+                            onChange={(e) => setSelectedTwcidMemberId(e.target.value)}
+                          >
+                            {twcidMembers.map((m) => (
+                              <option key={m.member_id} value={m.member_id}>
+                                {m.display_name || m.name} · {m.specialty || m.region || m.member_id}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {twcidMatches.length > 0 && (
+                        <p className="text-xs text-emerald-700">雲端媒合紀錄：已同步 {twcidMatches.length} 筆</p>
+                      )}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <Button onClick={handleTwcidMatch} variant="outline" disabled={Boolean(selectedProject.twcid_match_id)}>
+                        <Button onClick={handleTwcidMatch} variant="outline" disabled={twcidBusy || Boolean(selectedProject.twcid_match_id)}>
                           <Network className="mr-2 h-4 w-4" />
-                          {selectedProject.twcid_match_id ? "已建立 TWCID 媒合" : "建立 TWCID 媒合"}
+                          {selectedProject.twcid_match_id ? "已建立 TWCID 媒合" : twcidBusy ? "建立媒合中…" : "建立 TWCID 媒合"}
                         </Button>
                         <Button
                           onClick={handleMatchConfirmation}
                           variant="outline"
-                          disabled={!selectedProject.twcid_match_id || isMatchConfirmed}
+                          disabled={twcidBusy || !selectedProject.twcid_match_id || isMatchConfirmed}
                         >
                           <CircleCheck className="mr-2 h-4 w-4" />
                           {isMatchConfirmed ? "媒合已確認" : "確認媒合成功"}

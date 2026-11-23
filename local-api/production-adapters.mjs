@@ -161,9 +161,66 @@ export function createProductionAdapters(db, config = {}) {
     return { package_id: id, stylematch_project_id: projectId, ...body, checksum, status: "ready", created_at: at };
   }
 
-  function capabilities() {
-    return { schema_version: "StyleMatch.ProductionAdapters/1.0", twcid: { mode: "local_engine", remote_registry_configured: Boolean(config.twcidApiUrl) }, email: { mode: config.smtpConfigured ? "smtp" : "outbox_only" }, payment: { mode: config.stripeSecretKey ? "stripe" : "configuration_required" }, identity: { mode: config.oidcIssuer ? "oidc" : "local_development", issuer: config.oidcIssuer || null }, authorization: { mode: "rbac_abac_policy", roles: Object.keys(ROLES) }, queue: { mode: "sqlite_durable", production_recommended: "managed_queue" }, database: { active: config.databaseType || "sqlite", production_ready: config.databaseType === "postgresql" }, connectors: [...TOOLS].map((tool) => ({ tool, contract_ready: true, native_validation_required: tool !== "ifc" })) };
+  function listMembers() {
+    return db.prepare("SELECT member_id,display_name,service_regions,styles,specialties,min_budget,max_budget,capacity,rating,verified,active,updated_at FROM twcid_members WHERE active=1 AND verified=1 ORDER BY rating DESC, member_id ASC").all()
+      .map((row) => ({
+        member_id: row.member_id,
+        display_name: row.display_name,
+        service_regions: json(row.service_regions, []),
+        styles: json(row.styles, []),
+        specialties: json(row.specialties, []),
+        min_budget: row.min_budget,
+        max_budget: row.max_budget,
+        capacity: row.capacity,
+        rating: row.rating,
+        verified: Boolean(row.verified),
+        updated_at: row.updated_at,
+      }));
   }
 
-  return { capabilities, createMatch, confirmMatch, receiptFor, createPayment, fulfillProjectPayment, authorize, enqueue, leaseJob, finishJob, getJob, createConnectorPackage };
+  function listMatches(projectId, ctx) {
+    return db.prepare("SELECT * FROM twcid_match_requests WHERE stylematch_project_id=? AND tenant_id=? AND organization_id=? ORDER BY created_at DESC").all(projectId, ctx.tenant_id, ctx.organization_id)
+      .map((row) => ({
+        match_request_id: row.match_request_id,
+        stylematch_project_id: row.stylematch_project_id,
+        status: row.status,
+        criteria: json(row.criteria, {}),
+        candidates: json(row.candidates, []),
+        candidates_checksum: row.candidates_checksum,
+        selected_member_id: row.selected_member_id,
+        receipt: receiptFor(row.match_request_id),
+        created_at: row.created_at,
+        confirmed_at: row.confirmed_at,
+      }));
+  }
+
+  function listPayments(projectId) {
+    return db.prepare("SELECT * FROM project_payment_orders WHERE stylematch_project_id=? ORDER BY created_at DESC").all(projectId);
+  }
+
+  function confirmSandboxPayment(orderId, payload = {}, ctx = {}) {
+    const row = db.prepare("SELECT * FROM project_payment_orders WHERE order_id=?").get(orderId);
+    if (!row) bad("Payment order not found.", "PAYMENT_ORDER_NOT_FOUND", 404);
+    if (row.status === "paid") return { order: row, idempotent_replay: true };
+    const method = ["sandbox_dev", "bank_transfer", "quote_order"].includes(payload.payment_method)
+      ? payload.payment_method
+      : "sandbox_dev";
+    const at = now();
+    const sessionRef = String(payload.payment_reference || "").trim() || `local_${method}_${orderId}`;
+    db.prepare("UPDATE project_payment_orders SET status='paid',provider=?,provider_session_id=?,paid_at=? WHERE order_id=?")
+      .run(method, sessionRef, at, orderId);
+    return {
+      order: db.prepare("SELECT * FROM project_payment_orders WHERE order_id=?").get(orderId),
+      idempotent_replay: false,
+      payment_method: method,
+      confirmed_by: ctx.user_id || "member",
+      sandbox_mode: method !== "bank_transfer",
+    };
+  }
+
+  function capabilities() {
+    return { schema_version: "StyleMatch.ProductionAdapters/1.0", twcid: { mode: "local_engine", remote_registry_configured: Boolean(config.twcidApiUrl) }, email: { mode: config.smtpConfigured ? "smtp" : "outbox_only" }, payment: { mode: config.stripeSecretKey ? "stripe" : "sandbox_or_configuration_required", stripe_configured: Boolean(config.stripeSecretKey), sandbox_supported: true }, identity: { mode: config.oidcIssuer ? "oidc" : "local_development", issuer: config.oidcIssuer || null }, authorization: { mode: "rbac_abac_policy", roles: Object.keys(ROLES) }, queue: { mode: "sqlite_durable", production_recommended: "managed_queue" }, database: { active: config.databaseType || "sqlite", production_ready: config.databaseType === "postgresql" }, connectors: [...TOOLS].map((tool) => ({ tool, contract_ready: true, native_validation_required: tool !== "ifc" })) };
+  }
+
+  return { capabilities, listMembers, listMatches, createMatch, confirmMatch, receiptFor, createPayment, listPayments, confirmSandboxPayment, fulfillProjectPayment, authorize, enqueue, leaseJob, finishJob, getJob, createConnectorPackage };
 }

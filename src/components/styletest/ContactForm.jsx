@@ -82,6 +82,10 @@ export default function ContactForm({ testResult, onSubmit, isSubmitting, setIsS
           prompt: `${primaryStyleName} ${space} interior design, Taiwan residence, practical storage, professional interior photography, natural lighting`,
           outputType: "style_test_reference",
           purpose: "stylematch_style_test_reference",
+          sourcePage: "style_test",
+          taskScope: "style_test",
+          width: 1024,
+          height: 1024,
           operation: {
             primary_style: testResult.primary_style,
             reference_index: index,

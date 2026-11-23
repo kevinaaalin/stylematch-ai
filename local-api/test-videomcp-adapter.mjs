@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   CANVAS_POLICY, DAILY_RENDER_LIMIT, assertRenderIdentity, classifyStatus, createDailyQuotaStore, createStdioMcpClient,
   createVideoMcpAdapter, filterLightingTerms, normalizeReferenceImage, normalizedCanvas, resolveVideoMcpCommand,
+  resolveVgpuClientBin, resolveVideoMcpAccountPriority,
   LOW_CHANGE_MESSAGE, STAGING_REFUSAL_MESSAGES, resolveDenoiseList,
 } from "./videomcp-adapter.mjs";
 import {
@@ -688,4 +689,128 @@ test("failed receipt returns the daily slot as well as the budget reservation", 
   assert.equal(s.status, "failed");
   assert.equal(r.adapter.quota.inspect().used, 0);
   assert.equal(r.adapter.trialBudget.inspect().reserved_units, 0);
+});
+
+test("VGPU_CLIENT_BIN override, VGPU_CLIENT_ACCOUNT_PRIORITY ordering, and miatlab.api hard-blocking", () => {
+  assert.equal(resolveVgpuClientBin({}), "/usr/local/bin/vgpumcp-client");
+  assert.equal(resolveVgpuClientBin({ VGPU_CLIENT_BIN: "/opt/stylematch-main/bin/vgpumcp-client" }), "/opt/stylematch-main/bin/vgpumcp-client");
+
+  assert.deepEqual(resolveVideoMcpAccountPriority({}), ["raw.sob.com.tw"]);
+  assert.deepEqual(resolveVideoMcpAccountPriority({ VGPU_CLIENT_ACCOUNT: "braworm" }), ["braworm"]);
+  assert.throws(() => resolveVideoMcpAccountPriority({ VGPU_CLIENT_ACCOUNT: "miatlab.api" }), { code: "VGPU_ACCOUNT_BLOCKED" });
+
+  const ordered = resolveVideoMcpAccountPriority({
+    VGPU_CLIENT_ACCOUNT_PRIORITY: "kinmencabin, miatlab.api, braworm, bigdatadog, fraworm, jewery-101, raw.sob.com.tw, yeatsluo, braworm",
+    VGPU_CLIENT_ACCOUNT: "yeatsluo",
+  });
+  assert.deepEqual(ordered, ["kinmencabin", "braworm", "bigdatadog", "fraworm", "jewery-101", "raw.sob.com.tw", "yeatsluo"]);
+  assert.equal(ordered.includes("miatlab.api"), false);
+
+  assert.throws(
+    () => resolveVideoMcpAccountPriority({ VGPU_CLIENT_ACCOUNT_PRIORITY: "miatlab.api, MIATLAB.API" }),
+    { code: "VGPU_ACCOUNT_BLOCKED" }
+  );
+
+  const cmd = resolveVideoMcpCommand(undefined, {
+    env: {
+      VGPU_CLIENT_BIN: "/opt/stylematch-main/bin/vgpumcp-client",
+      VGPU_CLIENT_ACCOUNT_PRIORITY: "kinmencabin,miatlab.api,braworm",
+      VGPU_CLIENT_ACCOUNTS_ROOT: "/opt/stylematch-main/config/accounts",
+      VGPU_CLIENT_CA: "/opt/stylematch-main/config/server-ca.pem",
+      VGPU_CLIENT_SERVER: "https://192.168.100.141:8100/mcp",
+      VGPU_CLIENT_DAV_SOCKET: "/run/stylematch-main/dav.sock",
+    },
+  });
+  assert.deepEqual(cmd, [
+    "/opt/stylematch-main/bin/vgpumcp-client",
+    "stdio",
+    "--accounts-root", "/opt/stylematch-main/config/accounts",
+    "--ca", "/opt/stylematch-main/config/server-ca.pem",
+    "--server", "https://192.168.100.141:8100/mcp",
+    "--dav-socket", "/run/stylematch-main/dav.sock",
+    "--account", "kinmencabin",
+  ]);
+});
+
+test("videomcp pre-S1 account failover across create() and authorizeAndRun(), with strict zero-retry on indeterminate", async () => {
+  const db = await openDb();
+  const dataDir = mkdtempSync(join(scratchRoot, "acct-failover-"));
+  const image = `data:image/png;base64,${spawnSync("convert", ["-size", "1216x832", "xc:gray", "PNG:-"]).stdout.toString("base64")}`;
+  const events = [];
+
+  const adapter = createVideoMcpAdapter(db, {
+    dataDir,
+    runEnabled: true,
+    davSocketPath: null,
+    accountPriority: ["kinmencabin", "miatlab.api", "braworm", "bigdatadog", "raw.sob.com.tw", "yeatsluo"],
+    callTool: async (name, body, meta) => {
+      const acct = meta?.account;
+      events.push({ acct, name, body });
+      if (name === "video_job_create") {
+        if (acct === "kinmencabin") {
+          const err = new Error("missing local credential profile");
+          err.code = "VIDEOMCP_UNAVAILABLE";
+          err.status = 503;
+          err.details = { outcome_class: "not-run", vmcp_code: "VGPU_CLIENT_ACCOUNT_NOT_FOUND" };
+          throw err;
+        }
+        return { status: "ok", data: { job_id: `job_${acct}` } };
+      }
+      if (name === "video_consent_request") {
+        if (acct === "braworm") return { status: "not-run", code: "VMCP_CREDENTIAL_EXPIRED" };
+        return { status: "ok", data: { request_id: `req_${acct}`, disclosure: { account_id: `hash_${acct}` } } };
+      }
+      if (name === "video_consent_grant") return { status: "ok", data: { token: `tok_${acct}` } };
+      if (name === "video_job_run") {
+        if (acct === "bigdatadog") return { status: "not-run", code: "VMCP_ACCOUNT_COOLDOWN_ACTIVE" };
+        return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+      }
+      if (name === "video_job_status") return { status: "ok", data: { final: false } };
+      throw new Error(`Unexpected tool: ${name}`);
+    },
+  });
+
+  const created = await adapter.create({ reference_image: image, style_id: "modern", room: "客廳" }, member, { authenticated: true });
+  assert.equal(created.videomcp_job_id, "job_braworm");
+
+  const running = await adapter.authorizeAndRun(created.render_id, member, { authenticated: true });
+  assert.equal(running.status, "running");
+  assert.equal(running.disclosure.request_id, "req_raw.sob.com.tw");
+  assert.equal(events.some((e) => e.acct === "miatlab.api"), false, "miatlab.api must never be attempted");
+
+  await adapter.status(created.render_id, member, { authenticated: true });
+  assert.equal(events.filter((e) => e.name === "video_job_status")[0].acct, "raw.sob.com.tw", "status polls the winning failover account");
+  assert.equal(adapter.quota.inspect().used, 1);
+  assert.equal(adapter.trialBudget.inspect().reserved_units, 5);
+
+  // Indeterminate during video_job_run must NEVER fail over and must keep status='unknown' + reservation held.
+  const db2 = await openDb();
+  const indetCalls = [];
+  const adapterIndet = createVideoMcpAdapter(db2, {
+    dataDir: mkdtempSync(join(scratchRoot, "acct-indet-")),
+    runEnabled: true,
+    davSocketPath: null,
+    accountPriority: ["kinmencabin", "braworm"],
+    callTool: async (name, _body, meta) => {
+      indetCalls.push({ acct: meta?.account, name });
+      if (name === "video_job_create") return { status: "ok", data: { job_id: `job_${meta.account}` } };
+      if (name === "video_consent_request") return { status: "ok", data: { request_id: "req_1", disclosure: { account_id: "hash_k" } } };
+      if (name === "video_consent_grant") return { status: "ok", data: { token: "tok_k" } };
+      if (name === "video_job_run") {
+        const err = new Error("videomcp video_job_run timed out");
+        err.code = "VIDEOMCP_TIMEOUT";
+        err.status = 504;
+        err.details = { outcome_class: "indeterminate" };
+        throw err;
+      }
+      throw new Error(`Unexpected tool: ${name}`);
+    },
+  });
+  const c2 = await adapterIndet.create({ reference_image: image, style_id: "modern", room: "客廳" }, member, { authenticated: true });
+  await assert.rejects(adapterIndet.authorizeAndRun(c2.render_id, member, { authenticated: true }), { code: "VIDEOMCP_TIMEOUT" });
+  assert.equal(indetCalls.some((e) => e.acct === "braworm"), false, "indeterminate must NEVER failover to braworm");
+  assert.equal(adapterIndet.quota.inspect().used, 1, "daily quota held on unknown");
+  assert.equal(adapterIndet.trialBudget.inspect().reserved_units, 5, "budget reservation held on unknown");
+  const row2 = db2.prepare("SELECT status FROM stylematch_video_render_jobs WHERE render_id=?").get(c2.render_id);
+  assert.equal(row2.status, "unknown");
 });

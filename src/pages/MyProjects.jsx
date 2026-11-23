@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BriefcaseBusiness, CheckCircle2, Cloud, CloudUpload, Crown, Download, FileText, LockKeyhole, LogIn, RefreshCw, Upload, Users } from "lucide-react";
+import { ArrowRight, BriefcaseBusiness, CheckCircle2, Cloud, CloudUpload, CreditCard, Crown, Download, FileText, LockKeyhole, LogIn, Plus, RefreshCw, Trash2, Upload, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { localStore } from "@/lib/localStore";
 import { encodeLocalDatabase } from "@/lib/localMediaEnvelope";
@@ -19,12 +20,12 @@ const plans = [
   { id: "business", name: "商業方案 Team", price: "NT$ 1,999 / 月", limit: "5 位成員", features: ["扣點功能資格", "團隊權限", "API 與企業整合"] },
 ];
 
-const members = [
-  { name: "Kevin Chen", email: "owner@stylematch.ai", role: "Owner", scope: "方案、付款、成員、專案與整合設定" },
-  { name: "Project Manager", email: "pm@stylematch.ai", role: "Admin", scope: "專案管理、案件狀態與報告下載" },
-  { name: "Interior Designer", email: "designer@stylematch.ai", role: "Designer", scope: "需求整理、提案預覽、圖片與材料內容" },
-  { name: "Client Viewer", email: "client@example.com", role: "Viewer", scope: "僅檢視指定專案及已發布提案" },
-];
+const ROLE_SCOPES = {
+  Owner: "方案、付款、成員、專案與整合設定",
+  Admin: "專案管理、案件狀態與報告下載",
+  Designer: "需求整理、提案預覽、圖片與材料內容",
+  Viewer: "僅檢視指定專案及已發布提案",
+};
 
 function serviceLabel(value) {
   if (value === "ai_proposal") return "AI 裝修規劃設計提案";
@@ -46,13 +47,24 @@ function downloadJson(payload, filename) {
 }
 
 export default function MyProjects() {
-  const { user, isAuthenticated, openAuthModal, syncUserProjects } = useAuth();
+  const { user, isAuthenticated, openAuthModal, syncUserProjects, authFetch } = useAuth();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const [planId, setPlanId] = useState(readActivePlan);
   const [dataTransferStatus, setDataTransferStatus] = useState(null);
   const [importBusy, setImportBusy] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudMessage, setCloudMessage] = useState(null);
+  const [subscription, setSubscription] = useState(null);
+  const [paymentMethods, setPaymentMethods] = useState([]);
+  const [showPaymentPanel, setShowPaymentPanel] = useState(false);
+  const [pmForm, setPmForm] = useState({ method_type: "bank_transfer", label: "公司匯款帳戶／對公統編", bank_code: "822", account_suffix: "", invoice_title: "", tax_id: "", brand: "VISA", last4: "" });
+  const [pmBusy, setPmBusy] = useState(false);
+  const [pmNotice, setPmNotice] = useState("");
+  const [workspaceMembers, setWorkspaceMembers] = useState([]);
+  const [memberForm, setMemberForm] = useState({ name: "", email: "", role: "Designer", scope: ROLE_SCOPES.Designer });
+  const [editingMemberId, setEditingMemberId] = useState("");
+  const [memberBusy, setMemberBusy] = useState(false);
+  const [memberNotice, setMemberNotice] = useState("");
   const fileInputRef = useRef(null);
 
   const handleSyncToCloud = async () => {
@@ -84,7 +96,45 @@ export default function MyProjects() {
     return localStore.subscribe(refresh);
   }, []);
 
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setWorkspaceMembers([]);
+      setPaymentMethods([]);
+      setSubscription(null);
+      return;
+    }
+    Promise.allSettled([
+      authFetch("/api/v1/user/subscription"),
+      authFetch("/api/v1/user/payment-methods"),
+      authFetch("/api/v1/stylematch/workspace/members"),
+    ]).then(([subRes, pmRes, memRes]) => {
+      if (subRes.status === "fulfilled" && subRes.value?.subscription) {
+        setSubscription(subRes.value.subscription);
+        if (subRes.value.subscription.plan_id) {
+          setPlanId(setActivePlan(subRes.value.subscription.plan_id));
+        }
+      }
+      if (pmRes.status === "fulfilled" && Array.isArray(pmRes.value?.payment_methods)) {
+        setPaymentMethods(pmRes.value.payment_methods);
+      }
+      if (memRes.status === "fulfilled" && Array.isArray(memRes.value?.members)) {
+        setWorkspaceMembers(memRes.value.members);
+      }
+    });
+  }, [isAuthenticated]);
+
   const activePlan = useMemo(() => plans.find((plan) => plan.id === planId) || plans[2], [planId]);
+  const displayedMembers = useMemo(() => {
+    if (workspaceMembers.length) return workspaceMembers;
+    return [{
+      member_id: "local-owner",
+      name: user?.name || "Workspace Owner",
+      email: user?.email || "owner@stylematchai.local",
+      role: "Owner",
+      scope: ROLE_SCOPES.Owner,
+      status: "active",
+    }];
+  }, [workspaceMembers, user]);
   const projects = database.projects || [];
   const dataCounts = useMemo(() => ({
     projects: database.projects?.length || 0,
@@ -92,7 +142,105 @@ export default function MyProjects() {
     auditLogs: database.auditLogs?.length || 0,
   }), [database]);
 
-  const changePlan = (nextPlan) => setPlanId(setActivePlan(nextPlan));
+  const changePlan = async (nextPlan) => {
+    setPlanId(setActivePlan(nextPlan));
+    if (isAuthenticated) {
+      try {
+        const res = await authFetch("/api/v1/user/subscription", {
+          method: "PUT",
+          body: JSON.stringify({ plan_id: nextPlan }),
+        });
+        if (res.subscription) setSubscription(res.subscription);
+      } catch {
+        // Keep local plan update if backend sync fails transiently
+      }
+    }
+  };
+
+  const handleAddPaymentMethod = async (e) => {
+    e.preventDefault();
+    if (!isAuthenticated) {
+      openAuthModal("login");
+      return;
+    }
+    setPmBusy(true);
+    setPmNotice("");
+    try {
+      const res = await authFetch("/api/v1/user/payment-methods", {
+        method: "POST",
+        body: JSON.stringify({ ...pmForm, is_default: paymentMethods.length === 0 }),
+      });
+      if (res.payment_method) {
+        setPaymentMethods((prev) => [res.payment_method, ...prev]);
+        setPmNotice("已儲存付款／對公統編方式！");
+        setPmForm((f) => ({ ...f, account_suffix: "", last4: "" }));
+      }
+    } catch (err) {
+      setPmNotice(err.message || "新增付款方式失敗");
+    } finally {
+      setPmBusy(false);
+    }
+  };
+
+  const handleDeletePaymentMethod = async (methodId) => {
+    try {
+      await authFetch(`/api/v1/user/payment-methods/${encodeURIComponent(methodId)}`, { method: "DELETE" });
+      setPaymentMethods((prev) => prev.filter((item) => item.method_id !== methodId));
+    } catch (err) {
+      setPmNotice(err.message || "刪除付款方式失敗");
+    }
+  };
+
+  const handleAddWorkspaceMember = async (e) => {
+    e.preventDefault();
+    if (!isAuthenticated) {
+      openAuthModal("login");
+      return;
+    }
+    setMemberBusy(true);
+    setMemberNotice("");
+    try {
+      const res = await authFetch("/api/v1/stylematch/workspace/members", {
+        method: "POST",
+        body: JSON.stringify(memberForm),
+      });
+      if (res.member) {
+        const listRes = await authFetch("/api/v1/stylematch/workspace/members");
+        if (Array.isArray(listRes.members)) setWorkspaceMembers(listRes.members);
+        setMemberForm({ name: "", email: "", role: "Designer", scope: ROLE_SCOPES.Designer });
+        setMemberNotice("工作區成員與 RBAC 權限已更新！");
+      }
+    } catch (err) {
+      setMemberNotice(err.message || "新增成員失敗");
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleUpdateMemberRole = async (memberId, nextRole) => {
+    try {
+      const res = await authFetch(`/api/v1/stylematch/workspace/members/${encodeURIComponent(memberId)}`, {
+        method: "PUT",
+        body: JSON.stringify({ role: nextRole, scope: ROLE_SCOPES[nextRole] || ROLE_SCOPES.Designer }),
+      });
+      if (res.member) {
+        setWorkspaceMembers((prev) => prev.map((m) => (m.member_id === memberId ? res.member : m)));
+        setEditingMemberId("");
+      }
+    } catch (err) {
+      setMemberNotice(err.message || "更新成員權限失敗");
+    }
+  };
+
+  const handleRemoveMember = async (memberId) => {
+    try {
+      await authFetch(`/api/v1/stylematch/workspace/members/${encodeURIComponent(memberId)}`, { method: "DELETE" });
+      setWorkspaceMembers((prev) => prev.filter((m) => m.member_id !== memberId));
+      setEditingMemberId("");
+    } catch (err) {
+      setMemberNotice(err.message || "移除成員失敗");
+    }
+  };
 
   const exportLocalData = () => {
     const exportPayload = localStore.exportData();
@@ -276,14 +424,76 @@ export default function MyProjects() {
                       </div>
                     ))}
                   </div>
-                  <div className="mt-6 flex gap-3">
+                  <div className="mt-6 flex flex-wrap gap-3">
                     <Link to={createPageUrl("PricingPlans")}>
                       <Button className="bg-stone-900 text-white hover:bg-stone-800">
                         升級目前方案<ArrowRight className="ml-2 h-4 w-4" />
                       </Button>
                     </Link>
-                    <Button variant="outline">管理付款方式</Button>
+                    <Button type="button" variant="outline" onClick={() => setShowPaymentPanel((v) => !v)}>
+                      <CreditCard className="mr-2 h-4 w-4" />{showPaymentPanel ? "收合付款方式管理" : "管理付款方式"}
+                    </Button>
                   </div>
+                  {showPaymentPanel && (
+                    <div className="mt-5 rounded-lg border border-stone-200 bg-stone-50 p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-stone-900">已儲存付款方式與發票抬頭</p>
+                          <p className="text-xs text-stone-500">
+                            點數餘額：{subscription?.point_balance ?? 100} 點 · 訂閱狀態：{subscription?.status || "active"}
+                          </p>
+                        </div>
+                        {!isAuthenticated && (
+                          <Button type="button" size="sm" variant="outline" onClick={() => openAuthModal("login")}>請先登入管理</Button>
+                        )}
+                      </div>
+                      {paymentMethods.length > 0 ? (
+                        <div className="space-y-2">
+                          {paymentMethods.map((pm) => (
+                            <div key={pm.method_id} className="flex items-center justify-between gap-2 rounded border border-stone-200 bg-white px-3 py-2 text-xs">
+                              <div>
+                                <span className="font-semibold text-stone-900">{pm.label}</span>
+                                <span className="ml-2 text-stone-500">
+                                  {pm.method_type === "card_summary" ? `${pm.brand || "Card"} •••• ${pm.last4 || ""}` : pm.bank_code ? `銀行 ${pm.bank_code} 末五碼 ${pm.account_suffix || "-"}` : pm.tax_id ? `統編 ${pm.tax_id}` : pm.method_type}
+                                </span>
+                                {pm.is_default && <Badge className="ml-2 bg-amber-100 text-amber-800 text-[10px]">預設</Badge>}
+                              </div>
+                              <Button type="button" size="icon" variant="ghost" className="h-7 w-7 text-rose-600" onClick={() => handleDeletePaymentMethod(pm.method_id)}>
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-stone-500">尚未新增付款方式／對公統編帳戶。</p>
+                      )}
+                      {isAuthenticated && (
+                        <form onSubmit={handleAddPaymentMethod} className="grid gap-2 sm:grid-cols-4 pt-2 border-t border-stone-200">
+                          <select
+                            className="h-9 rounded-md border border-stone-300 bg-white px-2 text-xs"
+                            value={pmForm.method_type}
+                            onChange={(e) => setPmForm((f) => ({ ...f, method_type: e.target.value }))}
+                          >
+                            <option value="bank_transfer">銀行匯款對帳</option>
+                            <option value="company_invoice">公司三聯發票</option>
+                            <option value="card_summary">信用卡摘要</option>
+                          </select>
+                          <Input value={pmForm.label} onChange={(e) => setPmForm((f) => ({ ...f, label: e.target.value }))} placeholder="名稱（例：公司匯款帳戶）" className="h-9 text-xs bg-white" />
+                          {pmForm.method_type === "card_summary" ? (
+                            <Input value={pmForm.last4} onChange={(e) => setPmForm((f) => ({ ...f, last4: e.target.value }))} placeholder="卡號末四碼" className="h-9 text-xs bg-white" />
+                          ) : pmForm.method_type === "company_invoice" ? (
+                            <Input value={pmForm.tax_id} onChange={(e) => setPmForm((f) => ({ ...f, tax_id: e.target.value }))} placeholder="統一編號 8 碼" className="h-9 text-xs bg-white" />
+                          ) : (
+                            <Input value={pmForm.account_suffix} onChange={(e) => setPmForm((f) => ({ ...f, account_suffix: e.target.value }))} placeholder="帳號末五碼" className="h-9 text-xs bg-white" />
+                          )}
+                          <Button type="submit" size="sm" disabled={pmBusy} className="h-9 bg-stone-900 text-white hover:bg-stone-800">
+                            <Plus className="mr-1 h-3.5 w-3.5" />新增付款方式
+                          </Button>
+                        </form>
+                      )}
+                      {pmNotice && <p className="text-xs text-emerald-700">{pmNotice}</p>}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
               <div className="border border-stone-200 bg-white p-5">
@@ -355,17 +565,70 @@ export default function MyProjects() {
 
           <TabsContent value="members">
             <section className="border border-stone-200 bg-white">
-              <div className="border-b border-stone-200 p-5">
-                <h2 className="text-xl font-bold">會員與角色權限</h2>
-                <p className="mt-1 text-sm text-stone-600">權限只適用於 StyleMatch 工作區、指定專案與已發布提案。</p>
+              <div className="border-b border-stone-200 p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold">會員與角色權限</h2>
+                  <p className="mt-1 text-sm text-stone-600">權限只適用於 StyleMatch 工作區、指定專案與已發布提案（SQLite 持久化）。</p>
+                </div>
+                <Badge variant="outline">共 {displayedMembers.length} 位成員</Badge>
               </div>
+              {isAuthenticated && (
+                <form onSubmit={handleAddWorkspaceMember} className="border-b border-stone-200 bg-stone-50/70 p-4 grid gap-2 sm:grid-cols-4">
+                  <Input value={memberForm.name} onChange={(e) => setMemberForm((f) => ({ ...f, name: e.target.value }))} placeholder="成員姓名" className="h-9 text-xs bg-white" required />
+                  <Input type="email" value={memberForm.email} onChange={(e) => setMemberForm((f) => ({ ...f, email: e.target.value }))} placeholder="成員 Email" className="h-9 text-xs bg-white" required />
+                  <select
+                    className="h-9 rounded-md border border-stone-300 bg-white px-2 text-xs"
+                    value={memberForm.role}
+                    onChange={(e) => setMemberForm((f) => ({ ...f, role: e.target.value, scope: ROLE_SCOPES[e.target.value] || f.scope }))}
+                  >
+                    <option value="Admin">Admin（專案管理）</option>
+                    <option value="Designer">Designer（設計提案）</option>
+                    <option value="Viewer">Viewer（僅檢視提案）</option>
+                  </select>
+                  <Button type="submit" size="sm" disabled={memberBusy} className="h-9 bg-stone-900 text-white hover:bg-stone-800">
+                    <Plus className="mr-1 h-3.5 w-3.5" />新增／邀請成員
+                  </Button>
+                </form>
+              )}
+              {memberNotice && <p className="px-5 pt-3 text-xs text-emerald-700">{memberNotice}</p>}
               <div className="divide-y divide-stone-200">
-                {members.slice(0, activePlan.id === "business" ? members.length : 1).map((member) => (
-                  <div key={member.email} className="grid gap-3 p-5 md:grid-cols-[220px_120px_1fr_auto] md:items-center">
-                    <div><p className="font-semibold">{member.name}</p><p className="text-sm text-stone-500">{member.email}</p></div>
-                    <Badge variant="outline" className="w-fit">{member.role}</Badge>
-                    <p className="text-sm text-stone-600">{member.scope}</p>
-                    <Button size="icon" variant="ghost" title="權限設定"><LockKeyhole className="h-4 w-4" /></Button>
+                {displayedMembers.map((member) => (
+                  <div key={member.member_id || member.email} className="p-5 space-y-2">
+                    <div className="grid gap-3 md:grid-cols-[220px_120px_1fr_auto] md:items-center">
+                      <div><p className="font-semibold">{member.name}</p><p className="text-sm text-stone-500">{member.email}</p></div>
+                      <Badge variant="outline" className="w-fit">{member.role}</Badge>
+                      <p className="text-sm text-stone-600">{member.scope}</p>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant={editingMemberId === member.member_id ? "secondary" : "ghost"}
+                        title="權限設定"
+                        disabled={!isAuthenticated || !member.member_id || member.member_id === "local-owner"}
+                        onClick={() => setEditingMemberId((cur) => (cur === member.member_id ? "" : member.member_id))}
+                      >
+                        <LockKeyhole className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    {editingMemberId === member.member_id && member.role !== "Owner" && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-100 text-xs">
+                        <span className="text-stone-500">調整角色：</span>
+                        {["Admin", "Designer", "Viewer"].map((roleOpt) => (
+                          <Button
+                            key={roleOpt}
+                            type="button"
+                            size="sm"
+                            variant={member.role === roleOpt ? "default" : "outline"}
+                            className="h-7 text-xs"
+                            onClick={() => handleUpdateMemberRole(member.member_id, roleOpt)}
+                          >
+                            {roleOpt}
+                          </Button>
+                        ))}
+                        <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-rose-600 ml-auto" onClick={() => handleRemoveMember(member.member_id)}>
+                          <Trash2 className="mr-1 h-3 w-3" />移除成員
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

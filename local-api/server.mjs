@@ -21,12 +21,16 @@ import { generateGeminiImage, GEMINI_IMAGE_MODELS } from "./gemini-image-provide
 import { validateDirectionCompletion } from "./direction-completion.mjs";
 import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
 import { analyzeStyleMixImage } from "./stylemix-vision.mjs";
-import { createVideoMcpAdapter } from "./videomcp-adapter.mjs";
+import { createVideoMcpAdapter, VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME } from "./videomcp-adapter.mjs";
 import { createGoogleIdTokenVerifier, resolveGoogleSignIn, bindGoogleIdentity, GoogleIdTokenError } from "./google-id-token.mjs";
 import { createRateLimiter, AUTH_LIMITS, MIN_PASSWORD_LENGTH, generateVerificationCode, clientIp } from "./auth-security.mjs";
 import { scheduleRetentionPurge } from "./retention-purge.mjs";
 import { createSupportService, supportConfigFromEnv } from "./support-chat.mjs";
 import { mailConfigFromEnv, renderCodeEmail, renderStyleTestResultEmail, buildMimeMessage as buildTemplateMime } from "./email-templates.mjs";
+import { createVgpuTxt2ImgProvider, formatUserErrorMessage, VGPUMCP_TXT2IMG_BACKEND, FIXED_TXT2IMG_CANVAS } from "./vgpumcp-txt2img-provider.mjs";
+import { ensurePanorama2to1Png, compositeKnownPixelsOnEquirectangular, extractNodeImageTraits } from "./png-utils.mjs";
+import { estimateRenovationBudget } from "./budget-estimator.mjs";
+import { imageDimensions } from "./ai-quality.mjs";
 
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
 // Experimental only: enable after the configured provider passes real ERP quality acceptance.
@@ -55,14 +59,21 @@ const LOCAL_TOKEN = process.env.ISAFE_LOCAL_TOKEN || randomBytes(32).toString("b
 if (!process.env.ISAFE_LOCAL_TOKEN) console.warn("[Auth] ISAFE_LOCAL_TOKEN is not set; using an ephemeral write token. Shared-token write calls are disabled until it is configured.");
 const DEFAULT_TENANT = "tenant_local_tigi";
 const DEFAULT_ORGANIZATION = "org_local_headquarter";
+function resolveHostBinary(envValue, unixDefault, winDefault) {
+  const configured = String(envValue || "").trim();
+  if (configured && (process.platform === "win32" || !configured.includes("\\"))) return configured;
+  if (process.platform !== "win32") return unixDefault;
+  return configured || winDefault;
+}
+
 const COMFYUI_URL = process.env.COMFYUI_URL || "http://127.0.0.1:8188";
 const COMFYUI_CHECKPOINT = process.env.COMFYUI_CHECKPOINT || "sd_xl_base_1.0.safetensors";
-const COMFYUI_PYTHON = process.env.COMFYUI_PYTHON || "C:\\Users\\Kevin\\Desktop\\ComfyUI_windows_portable\\python_embeded\\python.exe";
+const COMFYUI_PYTHON = resolveHostBinary(process.env.COMFYUI_PYTHON, "python3", "C:\\Users\\Kevin\\Desktop\\ComfyUI_windows_portable\\python_embeded\\python.exe");
 const GOOGLE_GENAI_API_KEY = process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY || "";
 const GOOGLE_IMAGE_DEFAULT_MODEL = process.env.GOOGLE_IMAGE_DEFAULT_MODEL || GEMINI_IMAGE_MODELS.standard;
 const GOOGLE_IMAGE_HIGH_QUALITY_MODEL = process.env.GOOGLE_IMAGE_HIGH_QUALITY_MODEL || GEMINI_IMAGE_MODELS.high;
 const AI_IMAGE_PROVIDER = process.env.AI_IMAGE_PROVIDER || (GOOGLE_GENAI_API_KEY ? "google_gemini" : "comfyui");
-const FLOORPLAN_PDFTOPPM = process.env.FLOORPLAN_PDFTOPPM || "C:\\Users\\Kevin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\poppler\\Library\\bin\\pdftoppm.exe";
+const FLOORPLAN_PDFTOPPM = resolveHostBinary(process.env.FLOORPLAN_PDFTOPPM, "pdftoppm", "C:\\Users\\Kevin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\poppler\\Library\\bin\\pdftoppm.exe");
 const PANORAMA_WORKFLOW_VERSION = "stylematch-panorama-4dir-v1";
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || "";
@@ -73,6 +84,7 @@ const TWCID_API_URL = process.env.TWCID_API_URL || "";
 const DATABASE_TYPE = process.env.DATABASE_URL?.startsWith("postgres") ? "postgresql" : "sqlite";
 const STYLEMATCH_APP_URL = process.env.STYLEMATCH_APP_URL || "http://127.0.0.1:4175";
 const ALLOW_TEST_AUTH = process.env.STYLEMATCH_ALLOW_TEST_GOOGLE === "true";
+const ALLOW_ANON_STYLETEST_AI = process.env.STYLEMATCH_ALLOW_ANON_STYLETEST_AI === "true";
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
 const verifyGoogleIdToken = createGoogleIdTokenVerifier({ clientId: GOOGLE_CLIENT_ID });
 const SMTP_HOST = process.env.SMTP_HOST || "";
@@ -112,6 +124,7 @@ const defaultDataDir = join(root, "data");
 const dbPath = process.env.ISAFE_DB_PATH || join(defaultDataDir, "isafe.db");
 const dataDir = process.env.ISAFE_DATA_DIR || (process.env.ISAFE_DB_PATH ? dirname(dbPath) : defaultDataDir);
 mkdirSync(dataDir, { recursive: true });
+const vgpuTxt2ImgProvider = createVgpuTxt2ImgProvider({ dataDir });
 const db = new DatabaseSync(dbPath);
 db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 db.exec(`
@@ -779,6 +792,85 @@ db.exec(`
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_verification_user_code ON user_verification_tokens(email, code, token_type);
+
+  CREATE TABLE IF NOT EXISTS user_subscriptions (
+    user_id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL DEFAULT 'free',
+    point_balance INTEGER NOT NULL DEFAULT 100,
+    status TEXT NOT NULL DEFAULT 'active',
+    auto_renew INTEGER NOT NULL DEFAULT 0,
+    billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS user_payment_methods (
+    method_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    method_type TEXT NOT NULL,
+    label TEXT NOT NULL,
+    brand TEXT,
+    last4 TEXT,
+    exp_month INTEGER,
+    exp_year INTEGER,
+    bank_code TEXT,
+    account_suffix TEXT,
+    invoice_title TEXT,
+    tax_id TEXT,
+    billing_email TEXT,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_payment_methods_user_id ON user_payment_methods(user_id);
+
+  CREATE TABLE IF NOT EXISTS stylematch_workspace_members (
+    member_id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(owner_user_id, email)
+  );
+
+  CREATE TABLE IF NOT EXISTS stylematch_email_notifications (
+    notification_id TEXT PRIMARY KEY,
+    recipient_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    from_name TEXT,
+    project_id TEXT,
+    case_code TEXT,
+    status TEXT NOT NULL,
+    provider_message_id TEXT,
+    outbox_path TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS stylematch_budget_estimates (
+    estimate_id TEXT PRIMARY KEY,
+    stylematch_project_id TEXT,
+    user_id TEXT,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS stylematch_budget_scenarios (
+    scenario_id TEXT PRIMARY KEY,
+    stylematch_project_id TEXT NOT NULL,
+    user_id TEXT,
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    parent_scenario_id TEXT,
+    items TEXT NOT NULL,
+    total_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 const productionAdapters = createProductionAdapters(db, {
@@ -837,6 +929,7 @@ function ensureColumn(table, name, definition) {
 ensureColumn("stylematch_projects", "user_id", "TEXT");
 ensureColumn("stylematch_style_tests", "user_id", "TEXT");
 ensureColumn("ai_image_tasks", "user_id", "TEXT");
+ensureColumn("ai_image_tasks", "capability_token", "TEXT");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_stylematch_projects_user_id ON stylematch_projects(user_id);
@@ -978,6 +1071,12 @@ function assertAiTaskAuthorization(aiTaskId, ctx) {
   assertStyleMatchCaseAuthorization(task.case_code, ctx);
 }
 
+function assertWriteOrVerifiedMember(req) {
+  if (req.authUser && Number(req.authUser.email_verified)) return true;
+  assertWriteAccess(req);
+  return false;
+}
+
 function assertWriteAccess(req) {
   if (req.oidcClaims) return;
   if (req.headers.authorization !== `Bearer ${LOCAL_TOKEN}`) {
@@ -1022,7 +1121,7 @@ function assertMemberOwnsProject(projectIdOrCode, user) {
 }
 
 function assertMemberOwnsAiTask(aiTaskId, user) {
-  const task = db.prepare("SELECT ai_task_id, user_id, stylematch_project_id, case_code FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
+  const task = db.prepare("SELECT ai_task_id, user_id, stylematch_project_id, case_code, status FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
   if (!task) fail("AI image task not found.", "AI_TASK_NOT_FOUND", 404);
   if (task.user_id !== user.user_id) fail("此 AI 任務不屬於目前登入的會員。", "AI_TASK_NOT_OWNED", 403);
   return task;
@@ -1513,7 +1612,39 @@ function createExternalRenderRoundTrip(connectionId, payload, ctx) {
   const session = getExternalToolSession(connectionId, ctx);
   const scene = db.prepare("SELECT * FROM stylematch_external_tool_scenes WHERE scene_id=? AND connection_id=? AND tenant_id=? AND organization_id=?").get(payload.scene_id, connectionId, ctx.tenant_id, ctx.organization_id);
   if (!scene) fail("Captured scene not found.", "EXTERNAL_SCENE_NOT_FOUND", 404);
-  return { render_task_id: uid("external_render"), connection_id: connectionId, scene_id: scene.scene_id, stylematch_project_id: session.stylematch_project_id, status: "ready_for_stylematch_render", adapter_mode: session.adapter_mode, source_trace: { external_scene_ref: scene.external_scene_ref, viewport_ref: scene.viewport_ref, camera: parseJson(scene.camera), checksum: scene.checksum }, state_transition_applied: false, created_at: now() };
+  const camera = parseJson(scene.camera);
+  const renderTaskId = uid("external_render");
+  let queuedAiTask = null;
+  if (payload.trigger_ai_render) {
+    const styleLabel = String(payload.style || "現代簡約").trim();
+    const prompt = String(payload.prompt || `SketchUp scene ${scene.external_scene_ref}, ${styleLabel} interior visualization, camera fov ${camera?.fov || 60}`).trim();
+    const aiTaskId = uid("aitask");
+    const at = now();
+    const seed = Math.floor(Math.random() * 2147483647);
+    db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,requested_output_type,operation_metadata,provider_id,model_id,user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose || "external_tool_render", ctx.consent_ref || "consent_connector", ctx.trace_id, `connector:${renderTaskId}`, session.stylematch_project_id, null, prompt, "low quality, blurry, distorted", "connector-roundtrip-v1", AI_IMAGE_PROVIDER === "vgpumcp" ? VGPUMCP_TXT2IMG_BACKEND : COMFYUI_CHECKPOINT, seed, 1024, 1024, "queued", at, at, "connector_roundtrip", JSON.stringify({ connection_id: connectionId, scene_id: scene.scene_id, camera }), AI_IMAGE_PROVIDER, AI_IMAGE_PROVIDER === "vgpumcp" ? VGPUMCP_TXT2IMG_BACKEND : COMFYUI_CHECKPOINT, ctx.user_id || null);
+    if (AI_IMAGE_PROVIDER === "vgpumcp" && vgpuTxt2ImgProvider.isConfigured()) {
+      void (async () => {
+        try {
+          const generated = await vgpuTxt2ImgProvider.generate({
+            taskId: aiTaskId,
+            prompt,
+            negativePrompt: "low quality, blurry, distorted, watermark",
+            seed,
+            outputDir: join(dataDir, "vgpumcp-txt2img"),
+            onSlotAcquired: () => db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId),
+          });
+          const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: "perspective_draft" });
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,updated_at=? WHERE ai_task_id=?")
+            .run(generated.jobId, generated.outputPath, generated.mimeType, generated.sha256, JSON.stringify(qualityReport), now(), aiTaskId);
+        } catch (err) {
+          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run(formatUserErrorMessage(err), now(), aiTaskId);
+        }
+      })();
+    }
+    queuedAiTask = { ai_task_id: aiTaskId, status: "queued" };
+  }
+  return { render_task_id: renderTaskId, connection_id: connectionId, scene_id: scene.scene_id, stylematch_project_id: session.stylematch_project_id, status: "ready_for_stylematch_render", adapter_mode: session.adapter_mode, ai_task: queuedAiTask, source_trace: { external_scene_ref: scene.external_scene_ref, viewport_ref: scene.viewport_ref, camera, checksum: scene.checksum }, state_transition_applied: false, created_at: now() };
 }
 
 function serializeApprovedAsset(row) {
@@ -2354,9 +2485,48 @@ async function uploadComfySource(sourceUrl, aiTaskId) {
   return uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name;
 }
 
+function isStyleTestAiPayload(payload = {}) {
+  if (!payload || typeof payload !== "object") return false;
+  const sourcePage = payload.source_page ? String(payload.source_page).trim() : null;
+  const taskScope = payload.task_scope ? String(payload.task_scope).trim() : null;
+  if (sourcePage !== "style_test" && taskScope !== "style_test") return false;
+  if (sourcePage && sourcePage !== "style_test") return false;
+  if (taskScope && taskScope !== "style_test") return false;
+  if (payload.output_type === "equirectangular_2_1") return false;
+  if (Array.isArray(payload.source_media_urls) && payload.source_media_urls.some(Boolean)) return false;
+  if (payload.stylematch_project_id || payload.case_code) return false;
+  if (payload.operation?.derived_direction_task_id) return false;
+  return true;
+}
+
+function isAnonymousStyleTestTaskRow(row) {
+  if (!row || row.user_id !== "anonymous_style_test") return false;
+  const op = parseJson(row.operation_metadata, {});
+  return op.task_scope === "style_test" || op.source_page === "style_test";
+}
+
+function getAnonymousStyleTestTaskForRead(req, url) {
+  if (!ALLOW_ANON_STYLETEST_AI || req.method !== "GET" || req.authUser || req.oidcClaims) return null;
+  const match = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)(?:\/(image))?$/);
+  if (!match) return null;
+  const id = decodeURIComponent(match[1]);
+  const row = db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(id);
+  if (!isAnonymousStyleTestTaskRow(row)) return null;
+  const suppliedToken = String(req.headers["x-ai-task-token"] || req.headers["x-capability-token"] || url.searchParams.get("token") || "").trim();
+  if (suppliedToken && row.capability_token) {
+    const expected = Buffer.from(row.capability_token);
+    const provided = Buffer.from(suppliedToken);
+    if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
+      fail("AI image task token is invalid.", "AI_TASK_FORBIDDEN", 403);
+    }
+  }
+  return { row, isImage: Boolean(match[2]) };
+}
+
 function serializeImageTask(row) {
+  const { capability_token: _cap, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     quality_report: row.quality_report ? JSON.parse(row.quality_report) : null,
     operation: row.operation_metadata ? JSON.parse(row.operation_metadata) : null,
     provider_metadata: row.provider_metadata ? JSON.parse(row.provider_metadata) : null,
@@ -2365,6 +2535,117 @@ function serializeImageTask(row) {
     advisory_only: true,
     output_label: "AI 設計建議草案，非施工圖或正式決策",
   };
+}
+
+async function resolveSourceMediaEntry(sourceUrl) {
+  const raw = String(sourceUrl || "").trim();
+  if (!raw) return null;
+  const dataMatch = raw.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (dataMatch) {
+    const mimeType = dataMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataMatch[1].toLowerCase();
+    const bytes = Buffer.from(dataMatch[2], "base64");
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new Error("Source image data URL size out of range.");
+    return { bytes, mimeType, dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`, sourceRef: "inline_data_url" };
+  }
+  const taskImgMatch = raw.match(/\/api\/v1\/ai\/image-tasks\/([^/?#]+)\/image/);
+  if (taskImgMatch) {
+    const srcTask = db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(decodeURIComponent(taskImgMatch[1]));
+    if (srcTask && srcTask.status === "completed") {
+      const output = await readImageTaskOutput(srcTask);
+      const mimeType = output.contentType || "image/png";
+      return { bytes: output.bytes, mimeType, dataUrl: `data:${mimeType};base64,${output.bytes.toString("base64")}`, sourceRef: `ai_task:${srcTask.ai_task_id}` };
+    }
+  }
+  const videoImgMatch = raw.match(/\/api\/v1\/stylematch\/videomcp\/renders\/([^/?#]+)\/(before|after)/);
+  if (videoImgMatch) {
+    const renderRow = db.prepare("SELECT * FROM stylematch_video_render_jobs WHERE render_id=?").get(decodeURIComponent(videoImgMatch[1]));
+    if (renderRow) {
+      const filePath = videoImgMatch[2] === "before" ? renderRow.normalized_image_path : renderRow.output_path;
+      if (filePath && existsSync(filePath)) {
+        const bytes = readFileSync(filePath);
+        return { bytes, mimeType: "image/png", dataUrl: `data:image/png;base64,${bytes.toString("base64")}`, sourceRef: `videomcp:${renderRow.render_id}` };
+      }
+    }
+  }
+  const cleanRel = raw.split("?")[0].replace(/^https?:\/\/[^/]+/, "").replace(/^\/+/, "");
+  if (cleanRel.startsWith("home-showcase/") || cleanRel.startsWith("style-reference-db/")) {
+    for (const baseDir of [join(root, "..", "public"), join(root, "..", "dist")]) {
+      const candidate = join(baseDir, decodeURIComponent(cleanRel));
+      if (candidate.startsWith(baseDir) && existsSync(candidate)) {
+        const bytes = readFileSync(candidate);
+        const mimeType = candidate.endsWith(".png") ? "image/png" : candidate.endsWith(".webp") ? "image/webp" : "image/jpeg";
+        return { bytes, mimeType, dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`, sourceRef: `static:${cleanRel}` };
+      }
+    }
+  }
+  if (/^https?:\/\//.test(raw)) {
+    const response = await fetch(raw, { signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error(`Source media fetch failed (${response.status}).`);
+    const contentType = response.headers.get("content-type") || "image/png";
+    if (!contentType.startsWith("image/")) throw new Error(`Unsupported source media type: ${contentType}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const mimeType = contentType.split(";")[0].trim();
+    return { bytes, mimeType, dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`, sourceRef: raw };
+  }
+  return null;
+}
+
+async function prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, targetHeight) {
+  const capture = payload.source_content?.panorama_capture;
+  if (!capture) return null;
+  const ordered = Array.isArray(capture.ordered_sources) ? capture.ordered_sources : [];
+  const expected = ["front", "right", "back", "left"];
+  const concept = capture.input_mode === "concept_direction_completion";
+  const completion = concept || capture.input_mode === "partial_direction_completion";
+  if (completion) {
+    try { validateDirectionCompletion(capture); } catch (error) { fail(error.message, "DIRECTION_COMPLETION_INVALID", 400); }
+  } else if (capture.input_mode === "four_direction_photos") {
+    if (ordered.length !== 4 || expected.some((d, idx) => ordered[idx]?.id !== d || !ordered[idx]?.media_url)) {
+      fail("Panorama generation requires four ordered sources: front, right, back, left.", "PANORAMA_FOUR_DIRECTION_SOURCES_REQUIRED", 400, { expected_order: expected });
+    }
+    if (new Set(ordered.map((entry) => entry.media_url)).size !== ordered.length) {
+      fail("Each direction must use a different source photo.", "PANORAMA_DUPLICATE_SOURCE", 400);
+    }
+  } else {
+    return null;
+  }
+
+  const taskDir = join(dataDir, "panorama-tasks", aiTaskId);
+  mkdirSync(taskDir, { recursive: true });
+  const inputPaths = {};
+  for (const direction of expected) {
+    const entry = ordered.find((item) => item.id === direction);
+    if (!entry) continue;
+    const resolved = await resolveSourceMediaEntry(entry.media_url);
+    if (resolved) {
+      const ext = resolved.mimeType.includes("png") ? "png" : resolved.mimeType.includes("webp") ? "webp" : "jpg";
+      const filePath = join(taskDir, `${direction}.${ext}`);
+      writeFileSync(filePath, resolved.bytes);
+      inputPaths[direction] = filePath;
+    }
+  }
+  if (!Object.keys(inputPaths).length && !concept) return null;
+  const erpDraftPath = join(taskDir, "erp-draft.png");
+  const maskPath = join(taskDir, "erp-mask.png");
+  const manifestPath = join(taskDir, "manifest.json");
+  const script = join(root, "scripts", "four_direction_to_erp.py");
+  const args = [
+    script,
+    ...Object.entries(inputPaths).flatMap(([direction, p]) => [`--${direction}`, p]),
+    ...(completion ? ["--allow-partial"] : []),
+    ...(concept ? ["--concept-only"] : []),
+    "--output", erpDraftPath,
+    "--mask-output", maskPath,
+    "--manifest-output", manifestPath,
+    "--width", String(targetWidth),
+    "--height", String(targetHeight),
+    "--hfov", String(Number(capture.horizontal_fov_degrees) || 100),
+  ];
+  const pyRes = spawnSync(COMFYUI_PYTHON, args, { cwd: root, encoding: "utf8", timeout: 120000, windowsHide: true });
+  if (pyRes.error || pyRes.status !== 0 || !existsSync(manifestPath)) {
+    return { taskDir, erpDraftPath: null, manifest: { workflow_version: completion ? (concept ? "stylematch-concept-room-v1" : "stylematch-partial-room-completion-v1") : PANORAMA_WORKFLOW_VERSION, concept_only: concept } };
+  }
+  return { taskDir, erpDraftPath: existsSync(erpDraftPath) ? erpDraftPath : null, manifest: JSON.parse(readFileSync(manifestPath, "utf8")) };
 }
 
 async function createImageTask(payload, ctx) {
@@ -2391,12 +2672,324 @@ async function createImageTask(payload, ctx) {
   const aiTaskId = uid("aitask");
   const at = now();
   const seed = Number.isSafeInteger(payload.seed) ? payload.seed : Math.floor(Math.random() * 2147483647);
-  const width = Math.min(1536, Math.max(512, Number(payload.width) || 1024));
+  const width = Math.min(2048, Math.max(512, Number(payload.width) || 1024));
   const height = Math.min(1536, Math.max(512, Number(payload.height) || 1024));
   const negativePrompt = payload.negative_prompt || "low quality, blurry, distorted, watermark, text, unsafe construction detail";
   const panorama = payload.output_type === "equirectangular_2_1";
-  const sourceMedia = Array.isArray(payload.source_media_urls) ? payload.source_media_urls.find(Boolean) : null;
-  const requestedProvider = panorama ? "comfyui" : (payload.provider || AI_IMAGE_PROVIDER);
+  const sourceUrls = Array.isArray(payload.source_media_urls) ? payload.source_media_urls.filter(Boolean) : [];
+  const sourceMedia = sourceUrls[0] || null;
+  const explicitProvider = payload.provider ? String(payload.provider).trim() : null;
+  if (explicitProvider === "txt2img-sdxl-colab" && panorama) {
+    fail("vgpumcp txt2img-sdxl-colab 不支援 360° 環景生成。", "VGPUMCP_PANORAMA_UNSUPPORTED", 422);
+  }
+  if (explicitProvider === "txt2img-sdxl-colab" && sourceMedia) {
+    fail("vgpumcp txt2img-sdxl-colab 僅支援純文字生成，不可傳入參考圖片。", "VGPUMCP_SOURCE_IMAGES_UNSUPPORTED", 422);
+  }
+  const requestedProvider = explicitProvider || AI_IMAGE_PROVIDER;
+  if (requestedProvider === "vgpumcp") {
+    const videoRunReady = Boolean(videoMcp.capabilities().run_enabled);
+    const txt2imgReady = vgpuTxt2ImgProvider.isConfigured();
+    if (!txt2imgReady && (!sourceMedia || !videoRunReady)) {
+      fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
+    }
+    const vgpuOutputDir = join(dataDir, "vgpumcp-txt2img");
+    mkdirSync(vgpuOutputDir, { recursive: true });
+    const effectiveUserIdVgpu = ctx.user_id || payload.user_id || null;
+
+    if (panorama) {
+      const targetWidth = Number(payload.width) >= 1536 && Number(payload.width) === Number(payload.height) * 2 ? Number(payload.width) : 2048;
+      const targetHeight = Math.round(targetWidth / 2);
+      const panoPrep = await prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, targetHeight);
+      const panoPrompt = `360-degree full-sphere equirectangular interior panorama (exact 2:1 projection, 360x180 FOV), seamless left-right horizontal wrap boundary, single shared camera center, continuous ceiling and floor, photorealistic architectural interior visualization, ${payload.prompt.trim()}`;
+      const panoNegative = `${negativePrompt}, split screen, visible vertical seam, duplicated furniture, human figure, text, watermark`;
+      const wfVersion = panoPrep?.manifest?.workflow_version || "vgpumcp-panorama-erp-v1";
+      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), panoNegative, wfVersion, VGPUMCP_TXT2IMG_BACKEND, seed, targetWidth, targetHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, sourceUrls.length, "equirectangular_2_1", JSON.stringify(panoPrep?.manifest ? { ...operation, panorama_capture: panoPrep.manifest } : operation));
+      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+        .run("vgpumcp", VGPUMCP_TXT2IMG_BACKEND, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, gpu_shape: "L4", projection: "equirectangular_2_1", output_canvas: { width: targetWidth, height: targetHeight } }), effectiveUserIdVgpu, aiTaskId);
+      void (async () => {
+        try {
+          const generated = await vgpuTxt2ImgProvider.generate({
+            taskId: aiTaskId,
+            prompt: panoPrompt,
+            negativePrompt: panoNegative,
+            seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
+            steps: payload.steps,
+            cfg: payload.cfg,
+            execTimeoutSeconds: payload.exec_timeout_seconds,
+            outputDir: vgpuOutputDir,
+            onSlotAcquired: () => {
+              db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
+            },
+          });
+          let erpBytes = ensurePanorama2to1Png(generated.bytes, { targetWidth, targetHeight, pythonBin: COMFYUI_PYTHON });
+          if (panoPrep?.erpDraftPath && existsSync(panoPrep.erpDraftPath)) {
+            erpBytes = compositeKnownPixelsOnEquirectangular(readFileSync(panoPrep.erpDraftPath), erpBytes, { pythonBin: COMFYUI_PYTHON });
+          }
+          const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
+          writeFileSync(finalPath, erpBytes);
+          const finalSha = createHash("sha256").update(erpBytes).digest("hex");
+          const qualityReport = inspectGeneratedImage({
+            bytes: erpBytes,
+            contentType: "image/png",
+            expectedWidth: targetWidth,
+            expectedHeight: targetHeight,
+            outputType: "equirectangular_2_1",
+          });
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(
+              generated.jobId,
+              finalPath,
+              "image/png",
+              finalSha,
+              JSON.stringify(qualityReport),
+              JSON.stringify({
+                backend: VGPUMCP_TXT2IMG_BACKEND,
+                job_id: generated.jobId,
+                account: generated.account,
+                account_id: generated.accountId,
+                projection: "equirectangular_2_1",
+                postprocessed: true,
+                bytes: erpBytes.length,
+                sha256: finalSha,
+              }),
+              now(),
+              aiTaskId
+            );
+        } catch (error) {
+          const safeMessage = formatUserErrorMessage(error);
+          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(safeMessage, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", job_id: error?.details?.job_id || null, account: error?.details?.account || null }), now(), aiTaskId);
+        }
+      })();
+      return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+    }
+
+    if (sourceMedia) {
+      let resolvedSources = [];
+      try {
+        for (const sUrl of sourceUrls.slice(0, 4)) {
+          const item = await resolveSourceMediaEntry(sUrl);
+          if (item) resolvedSources.push(item);
+        }
+      } catch (err) {
+        fail(`參考圖片無法讀取：${err.message}`, "SOURCE_IMAGE_READ_FAILED", 422);
+      }
+      if (!resolvedSources.length) {
+        fail("提供的參考圖片格式不受支援或無法讀取。", "SOURCE_IMAGE_INVALID", 422);
+      }
+      const primarySource = resolvedSources[0];
+      const srcDims = imageDimensions(primarySource.bytes, primarySource.mimeType);
+      if (!srcDims && primarySource.bytes.length < 32) {
+        fail("提供的參考圖片格式或尺寸無效，無法解析。", "SOURCE_IMAGE_INVALID", 422);
+      }
+      const useRestyle = videoRunReady && payload.operation?.vgpumcp_mode !== "txt2img_synthesis";
+      const initModel = useRestyle ? VIDEOMCP_BACKEND_NAME : VGPUMCP_TXT2IMG_BACKEND;
+      const initWorkflow = useRestyle ? "vgpumcp-interior-restyle-colab-v1" : "vgpumcp-img2img-synthesis-v1";
+      const initW = srcDims?.width || (useRestyle ? width : FIXED_TXT2IMG_CANVAS.width);
+      const initH = srcDims?.height || (useRestyle ? height : FIXED_TXT2IMG_CANVAS.height);
+      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, initWorkflow, initModel, seed, initW, initH, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, resolvedSources.length, payload.output_type || "perspective_draft", JSON.stringify(operation));
+      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+        .run("vgpumcp", initModel, JSON.stringify({ backend: initModel, mode: useRestyle ? "interior_restyle" : "reference_conditioned_txt2img", source_count: resolvedSources.length, source_dimensions: srcDims }), effectiveUserIdVgpu, aiTaskId);
+
+      const videoCtx = {
+        user_id: effectiveUserIdVgpu || "member",
+        tenant_id: ctx.tenant_id || DEFAULT_TENANT,
+        member_tier: ["headquarter", "dealer", "certified_member"].includes(ctx.member_tier) ? ctx.member_tier : "certified_member",
+        trace_id: ctx.trace_id,
+      };
+      const videoAuth = { authenticated: true, bypassTrialBudget: true };
+
+      void (async () => {
+        const synthViaTxt2Img = async (reasonNote) => {
+          let traitSummary = "";
+          try {
+            const traits = extractNodeImageTraits(primarySource.bytes, { pythonBin: COMFYUI_PYTHON });
+            traitSummary = `Reference visual cues: ${traits.dimensions.color.value}, ${traits.dimensions.material.value}, ${traits.dimensions.lighting.value}, ${traits.dimensions.composition.value}. `;
+          } catch { /* Non-fatal if pixel cue extraction fails */ }
+          const conditionedPrompt = `${traitSummary}${payload.prompt.trim()}`;
+          const generated = await vgpuTxt2ImgProvider.generate({
+            taskId: aiTaskId,
+            prompt: conditionedPrompt,
+            negativePrompt,
+            seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
+            steps: payload.steps,
+            cfg: payload.cfg,
+            execTimeoutSeconds: payload.exec_timeout_seconds,
+            outputDir: vgpuOutputDir,
+            onSlotAcquired: () => db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId),
+          });
+          const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: payload.output_type || "perspective_draft" });
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(
+              generated.jobId,
+              "vgpumcp-img2img-synthesis-v1",
+              VGPUMCP_TXT2IMG_BACKEND,
+              FIXED_TXT2IMG_CANVAS.width,
+              FIXED_TXT2IMG_CANVAS.height,
+              generated.outputPath,
+              generated.mimeType,
+              generated.sha256,
+              JSON.stringify(qualityReport),
+              JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, mode: "reference_conditioned_txt2img", fallback_note: reasonNote || null, job_id: generated.jobId, account: generated.account, account_id: generated.accountId, bytes: generated.bytesLength, sha256: generated.sha256 }),
+              now(),
+              aiTaskId
+            );
+        };
+
+        try {
+          if (useRestyle) {
+            let createdRender = null;
+            try {
+              const photoPolicy = operation.creative_mode ? photoDesignPolicy(operation.creative_mode, operation.space) : null;
+              const stylePrompt = photoPolicy ? `${photoPolicy.prompt} ${payload.prompt.trim()}` : payload.prompt.trim();
+              const neg = photoPolicy ? `${negativePrompt}, ${photoPolicy.negative}` : negativePrompt;
+              createdRender = await videoMcp.create({
+                reference_image: primarySource.dataUrl,
+                style_id: payload.style_id || "modern",
+                room: payload.room || operation.space || "客廳",
+                free_text: stylePrompt,
+                negative_prompt: neg,
+                seed: Number.isSafeInteger(payload.seed) ? payload.seed : undefined,
+                project_id: payload.stylematch_project_id || null,
+              }, videoCtx, videoAuth);
+              await videoMcp.authorizeAndRun(createdRender.render_id, videoCtx, videoAuth, { bypassDailyQuota: true, bypassTrialBudget: true });
+              db.prepare("UPDATE ai_image_tasks SET status='running',prompt_id=?,updated_at=? WHERE ai_task_id=? AND status='queued'").run(createdRender.videomcp_job_id || createdRender.render_id, now(), aiTaskId);
+
+              let renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
+              const pollDeadline = Date.now() + ((Number(payload.exec_timeout_seconds) || 600) * 1000);
+              while (!renderStat.final && ["running", "queued"].includes(renderStat.status) && Date.now() < pollDeadline) {
+                await new Promise((r) => setTimeout(r, 1500));
+                renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
+              }
+              if (renderStat.status === "completed") {
+                const imgOut = videoMcp.readImage(createdRender.render_id, videoCtx, "after", videoAuth);
+                const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
+                writeFileSync(finalPath, imgOut.bytes);
+                const actualSha = createHash("sha256").update(imgOut.bytes).digest("hex");
+                const outDims = imageDimensions(imgOut.bytes, imgOut.contentType);
+                const outW = outDims?.width || createdRender.normalization?.canvas?.width || initW;
+                const outH = outDims?.height || createdRender.normalization?.canvas?.height || initH;
+                const qualityReport = inspectGeneratedImage({ bytes: imgOut.bytes, contentType: imgOut.contentType, expectedWidth: outW, expectedHeight: outH, outputType: payload.output_type || "perspective_draft" });
+                db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+                  .run(
+                    createdRender.videomcp_job_id || createdRender.render_id,
+                    "vgpumcp-interior-restyle-colab-v1",
+                    VIDEOMCP_BACKEND_NAME,
+                    outW,
+                    outH,
+                    finalPath,
+                    imgOut.contentType,
+                    actualSha,
+                    JSON.stringify(qualityReport),
+                    JSON.stringify({ backend: VIDEOMCP_BACKEND_NAME, render_id: createdRender.render_id, job_id: createdRender.videomcp_job_id, account: renderStat.account, bytes: imgOut.bytes.length, sha256: actualSha }),
+                    now(),
+                    aiTaskId
+                  );
+                return;
+              }
+              if (renderStat.status === "low_change" && txt2imgReady) {
+                await synthViaTxt2Img("interior-restyle-colab returned low_change; synthesized reference-conditioned draft");
+                return;
+              }
+              throw Object.assign(new Error(renderStat.message || `vgpumcp img2img status=${renderStat.status}`), { code: renderStat.receipt_code || "VGPUMCP_IMG2IMG_FAILED", details: { job_id: createdRender.videomcp_job_id, outcome_class: renderStat.status } });
+            } catch (restyleErr) {
+              const preS1Codes = new Set([
+                "VIDEO_RUN_DISABLED",
+                "VIDEOMCP_UNAVAILABLE",
+                "VGPU_ACCOUNT_BLOCKED",
+                "VIDEOMCP_REFUSED",
+                "VMCP_ACCOUNT_COOLDOWN_ACTIVE",
+                "VMCP_ACCOUNT_COOLDOWN",
+                "VMCP_QUOTA_EXCEEDED",
+                "VMCP_INSUFFICIENT_CREDITS",
+                "VMCP_ACCOUNT_INVALID",
+                "VIDEOMCP_PRE_S1_EXHAUSTED",
+              ]);
+              if (txt2imgReady && preS1Codes.has(restyleErr?.code) && (!createdRender || restyleErr?.details?.outcome_class !== "indeterminate")) {
+                await synthViaTxt2Img(`fallback_from_${restyleErr.code}`);
+                return;
+              }
+              throw restyleErr;
+            }
+          } else {
+            await synthViaTxt2Img("txt2img_synthesis");
+          }
+        } catch (error) {
+          const safeMessage = formatUserErrorMessage(error);
+          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(safeMessage, JSON.stringify({ backend: initModel, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", job_id: error?.details?.job_id || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
+        }
+      })();
+      return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+    }
+
+    const fixedWidth = FIXED_TXT2IMG_CANVAS.width;
+    const fixedHeight = FIXED_TXT2IMG_CANVAS.height;
+    db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, "vgpumcp-txt2img-sdxl-colab-v1", VGPUMCP_TXT2IMG_BACKEND, seed, fixedWidth, fixedHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, 0, payload.output_type || "perspective_draft", JSON.stringify(operation));
+    db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+      .run("vgpumcp", VGPUMCP_TXT2IMG_BACKEND, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, gpu_shape: "L4", canvas: FIXED_TXT2IMG_CANVAS }), effectiveUserIdVgpu, aiTaskId);
+    void (async () => {
+      try {
+        const generated = await vgpuTxt2ImgProvider.generate({
+          taskId: aiTaskId,
+          prompt: payload.prompt.trim(),
+          negativePrompt,
+          seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
+          steps: payload.steps,
+          cfg: payload.cfg,
+          execTimeoutSeconds: payload.exec_timeout_seconds,
+          outputDir: vgpuOutputDir,
+          onSlotAcquired: () => {
+            db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
+          },
+        });
+        const qualityReport = inspectGeneratedImage({
+          bytes: generated.bytes,
+          contentType: generated.mimeType,
+          expectedWidth: fixedWidth,
+          expectedHeight: fixedHeight,
+          outputType: payload.output_type || "perspective_draft",
+        });
+        db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+          .run(
+            generated.jobId,
+            generated.outputPath,
+            generated.mimeType,
+            generated.sha256,
+            JSON.stringify(qualityReport),
+            JSON.stringify({
+              backend: VGPUMCP_TXT2IMG_BACKEND,
+              job_id: generated.jobId,
+              account: generated.account,
+              account_id: generated.accountId,
+              bytes: generated.bytesLength,
+              sha256: generated.sha256,
+            }),
+            now(),
+            aiTaskId
+          );
+      } catch (error) {
+        const safeMessage = formatUserErrorMessage(error);
+        db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+          .run(
+            safeMessage,
+            JSON.stringify({
+              backend: VGPUMCP_TXT2IMG_BACKEND,
+              error_code: error?.code || "VGPUMCP_FAILED",
+              job_id: error?.details?.job_id || null,
+              account: error?.details?.account || null,
+              outcome_class: error?.details?.outcome_class || null,
+            }),
+            now(),
+            aiTaskId
+          );
+      }
+    })();
+    return { task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)), created: true };
+  }
   if (requestedProvider === "google_gemini") {
     let generated;
     try {
@@ -2470,6 +3063,7 @@ async function refreshImageTask(aiTaskId) {
   const row = db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
   if (!row) fail("AI image task not found.", "AI_TASK_NOT_FOUND", 404);
   if (["completed", "failed"].includes(row.status)) return row;
+  if (row.provider_id === "vgpumcp" || row.provider_id === "google_gemini") return row;
   try {
     const response = await fetch(`${COMFYUI_URL}/history/${encodeURIComponent(row.prompt_id)}`);
     if (!response.ok) return row;
@@ -2514,8 +3108,13 @@ function validateStyleTestDelivery(payload) {
 }
 
 async function readImageTaskOutput(task) {
-  if (task.provider_id === "google_gemini" && task.output_path) {
-    return { bytes: readFileSync(task.output_path), contentType: task.output_mime_type || "image/png" };
+  if ((task.provider_id === "google_gemini" || task.provider_id === "vgpumcp") && task.output_path) {
+    if (!existsSync(task.output_path)) fail("Generated image file is missing.", "AI_IMAGE_MISSING", 404, { provider: task.provider_id });
+    const bytes = readFileSync(task.output_path);
+    if (task.output_sha256 && createHash("sha256").update(bytes).digest("hex") !== task.output_sha256) {
+      fail("Generated image integrity check failed.", "AI_IMAGE_TAMPERED", 500, { provider: task.provider_id });
+    }
+    return { bytes, contentType: task.output_mime_type || "image/png" };
   }
   const query = new URLSearchParams({ filename: task.output_filename, subfolder: task.output_subfolder || "", type: task.output_type || "output" });
   const response = await fetch(`${COMFYUI_URL}/view?${query}`);
@@ -3526,7 +4125,7 @@ function listR9GovernanceObjects(id, ctx) {
 
 function corsHeaders(req) {
   const origin = req.headers.origin;
-  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" };
+  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key, X-Support-Token, X-Ai-Task-Token, X-Render-Capability, X-Capability-Token", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" };
 }
 function send(req, res, status, value) { res.writeHead(status, corsHeaders(req)); res.end(JSON.stringify(value, null, 2)); }
 async function readBody(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); if (!chunks.length) return {}; try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { fail("Request body must be valid JSON.", "INVALID_JSON"); } }
@@ -3554,7 +4153,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith("/api/v1/support/")) {
       const ip = clientIp(req);
-      enforceRateLimit(`support:ip:${ip}`, { limit: 60, windowMs: 10 * 60_000 });
+      enforceRateLimit(`support:ip:${ip}`, { limit: 240, windowMs: 10 * 60_000 });
       const token = String(req.headers["x-support-token"] || "");
       if (req.method === "GET" && url.pathname === "/api/v1/support/status") return send(req, res, 200, supportService.status());
       if (req.method === "POST" && url.pathname === "/api/v1/support/start") {
@@ -3572,7 +4171,8 @@ const server = createServer(async (req, res) => {
       if (req.method === "POST" && url.pathname === "/api/v1/support/end") return send(req, res, 200, supportService.end(token));
     }
     if (req.method === "GET" && ["/api/v1/health", "/api/health"].includes(url.pathname)) return send(req, res, 200, { status: "ok", service: "isafe-local-api", governance_version: GOVERNANCE_VERSION, implementation_baseline: IMPLEMENTATION_BASELINE, governance_release_id: governanceRelease.release_id, governance_status: governanceRelease.status, active_baseline: governanceRelease.active_baseline, rag_active_version: governanceRelease.rag_active_version, archived_predecessors: governanceRelease.archived_predecessors, state_authority: governanceRelease.state_authority, patent_version: governanceRelease.patent_version, final_official_allowed: governanceRelease.final_official_allowed, schema_version: SCHEMA_VERSION, spatial_schema_version: SPATIAL_SCHEMA_VERSION, parity_contract_version: legacyParity.contract.contract_version, database: DATABASE_TYPE, auth_mode: OIDC_ISSUER ? "oidc_configured" : "local-development-token", production_adapters: productionAdapters.capabilities(), time: now() });
-    if (req.method === "GET" && url.pathname === "/api/v1/ai/direction-completion/schema") return send(req, res, 200, { schema_version: "StyleMatch.DirectionCompletion/1.1", source_sha256: RUNTIME_SOURCE_SHA256, storage_fingerprint: createHash("sha256").update(dbPath).digest("hex"), input_modes: ["partial_direction_completion", "concept_direction_completion"], concept_generation_enabled: CONCEPT_PANORAMA_VERIFIED, min_photos: CONCEPT_PANORAMA_VERIFIED ? 0 : 1, max_photos: 4, directions: ["front", "right", "back", "left"], review_required: true, semantic_consistency_verified: false });
+    const vgpuConceptReady = AI_IMAGE_PROVIDER === "vgpumcp" && vgpuTxt2ImgProvider.isConfigured();
+    if (req.method === "GET" && url.pathname === "/api/v1/ai/direction-completion/schema") return send(req, res, 200, { schema_version: "StyleMatch.DirectionCompletion/1.1", source_sha256: RUNTIME_SOURCE_SHA256, storage_fingerprint: createHash("sha256").update(dbPath).digest("hex"), input_modes: ["partial_direction_completion", "concept_direction_completion"], concept_generation_enabled: CONCEPT_PANORAMA_VERIFIED || vgpuConceptReady, min_photos: (CONCEPT_PANORAMA_VERIFIED || vgpuConceptReady) ? 0 : 1, max_photos: 4, directions: ["front", "right", "back", "left"], review_required: true, semantic_consistency_verified: false });
     if (req.method === "GET" && url.pathname === "/api/v1/platform/capabilities") return send(req, res, 200, productionAdapters.capabilities());
     if (req.method === "GET" && url.pathname === "/api/v1/governance/release") return send(req, res, 200, governanceRelease);
     if (req.method === "GET" && url.pathname === "/api/v1/isafe/state-machine") return send(req, res, 200, stateMachine);
@@ -3580,7 +4180,10 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/v1/ai/health") {
       let comfyui = "offline";
       try { const response = await fetch(`${COMFYUI_URL}/system_stats`); if (response.ok) comfyui = "online"; } catch { /* Report offline below. */ }
-      return send(req, res, 200, { status: "ok", adapter: AI_IMAGE_PROVIDER, default_provider: AI_IMAGE_PROVIDER, cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] }, local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true }, workflow_version: "stylematch-sdxl-v1", panorama_workflow_version: PANORAMA_WORKFLOW_VERSION, panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1", panorama_provider: "comfyui" });
+      const vgpuHealth = vgpuTxt2ImgProvider.health();
+      const panoramaProvider = AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp" : AI_IMAGE_PROVIDER === "google_gemini" ? "google_gemini" : "comfyui";
+      const img2imgProvider = AI_IMAGE_PROVIDER === "vgpumcp" ? (videoMcp.capabilities().run_enabled ? "vgpumcp_restyle" : "vgpumcp_txt2img") : AI_IMAGE_PROVIDER;
+      return send(req, res, 200, { status: "ok", adapter: AI_IMAGE_PROVIDER, default_provider: AI_IMAGE_PROVIDER, img2img_provider: img2imgProvider, vgpumcp: vgpuHealth, cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] }, local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true }, workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-sdxl-v1" : "stylematch-sdxl-v1", panorama_workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-panorama-erp-v1" : PANORAMA_WORKFLOW_VERSION, panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1", panorama_provider: panoramaProvider });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ai/style-vision/health") {
       let models = [];
@@ -3590,14 +4193,15 @@ const server = createServer(async (req, res) => {
           const objectInfo = await response.json();
           models = objectInfo?.CLIPVisionLoader?.input?.required?.clip_name?.[0] || [];
         }
-      } catch { /* Empty model list selects the explicit offline fallback. */ }
+      } catch { /* ComfyUI CLIPVision offline; local PIL/Node trait analyzer handles StyleMix requests. */ }
+      const localAnalyzerAvailable = existsSync(join(root, "stylemix-vision.py")) && existsSync(join(root, "stylemix-vision.mjs"));
       return send(req, res, 200, {
-        status: models.length ? "ready" : "fallback_only",
-        adapter: models.length ? "comfyui_clip_vision" : "offline_color_geometry_heuristic_v1",
+        status: models.length || localAnalyzerAvailable ? "ready" : "fallback_only",
+        adapter: models.length ? "comfyui_clip_vision" : localAnalyzerAvailable ? "local_pil_trait_analyzer_v1" : "offline_color_geometry_heuristic_v1",
         models,
-        confidence_cap: models.length ? null : 35,
+        confidence_cap: models.length ? null : 59,
         requires_confirmation: true,
-        message: models.length ? "CLIP Vision model is available." : "No CLIP Vision model is installed; only low-confidence local candidates are available.",
+        message: models.length ? "CLIP Vision model is available." : localAnalyzerAvailable ? "Local PIL/Node trait analyzer is active for StyleMix image analysis." : "Only low-confidence heuristic candidates are available.",
       });
     }
     req.oidcClaims = await authenticateOidcRequest(req, { issuer: OIDC_ISSUER, audience: OIDC_AUDIENCE });
@@ -3610,13 +4214,72 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "POST") {
       const memberPayment = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/payment-orders$/);
+      const memberOrderConfirm = url.pathname.match(/^\/api\/v1\/stylematch\/payment-orders\/([^/]+)\/confirm$/);
       const memberTwcid = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/twcid\/matches$/);
+      const memberTwcidConfirm = url.pathname.match(/^\/api\/v1\/stylematch\/twcid\/matches\/([^/]+)\/confirm$/);
       const memberHandoff = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/governance-handoffs\/v2$/);
       const memberCheckout = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/checkout-session$/);
+      const memberSandboxCheckout = url.pathname.match(/^\/api\/v1\/ai\/image-tasks\/([^/]+)\/sandbox-checkout$/);
       const memberImageTask = url.pathname === "/api/v1/ai/image-tasks";
-      if (memberPayment || memberTwcid || memberHandoff || memberCheckout || memberImageTask) {
+      if (memberPayment || memberOrderConfirm || memberTwcid || (memberTwcidConfirm && req.authUser) || memberHandoff || memberCheckout || memberSandboxCheckout || memberImageTask) {
+        if (memberImageTask && ALLOW_ANON_STYLETEST_AI && !req.authUser && !req.oidcClaims) {
+          const hasForeignBearer = Boolean(req.headers.authorization && req.headers.authorization !== `Bearer ${LOCAL_TOKEN}`);
+          if (!hasForeignBearer) {
+            const payload = await readBody(req);
+            if (isStyleTestAiPayload(payload)) {
+              const anonCtx = {
+                ...ctx,
+                tenant_id: "public_trial",
+                organization_id: "public_trial",
+                user_id: "anonymous_style_test",
+                user_email: null,
+                member_tier: "anonymous_trial",
+                case_authorization: null,
+                purpose: ctx.purpose || "stylematch_style_test_reference",
+                consent_ref: ctx.consent_ref || "consent_style_test_anon",
+                trace_id: ctx.trace_id || `tr_anon_st_${Date.now()}`,
+                idempotency_key: `anon_style_test:${req.headers["idempotency-key"] || uid("idem")}`,
+              };
+              const capToken = `aitok_${randomBytes(24).toString("hex")}`;
+              const operation = {
+                ...(payload.operation && typeof payload.operation === "object" ? payload.operation : {}),
+                source_page: "style_test",
+                task_scope: "style_test",
+              };
+              const result = await createImageTask({
+                ...payload,
+                user_id: undefined,
+                stylematch_project_id: null,
+                case_code: null,
+                operation,
+              }, anonCtx);
+              db.prepare("UPDATE ai_image_tasks SET capability_token=? WHERE ai_task_id=? AND capability_token IS NULL")
+                .run(capToken, result.task.ai_task_id);
+              const storedToken = db.prepare("SELECT capability_token FROM ai_image_tasks WHERE ai_task_id=?").get(result.task.ai_task_id)?.capability_token || capToken;
+              return send(req, res, result.created ? 202 : 200, { ...result, capability_token: storedToken });
+            }
+          }
+        }
         const member = requireVerifiedMember(req);
         const memberKey = `${member.user_id}:${req.headers["idempotency-key"] || uid("idem")}`;
+        if (memberOrderConfirm) {
+          const orderId = decodeURIComponent(memberOrderConfirm[1]);
+          const orderRow = db.prepare("SELECT * FROM project_payment_orders WHERE order_id=?").get(orderId);
+          if (!orderRow) fail("Payment order not found.", "PAYMENT_ORDER_NOT_FOUND", 404);
+          const project = assertMemberOwnsProject(orderRow.stylematch_project_id, member);
+          const mctx = { ...memberContext(ctx, member, [project.stylematch_project_id, project.case_code]), idempotency_key: memberKey };
+          const body = await readBody(req).catch(() => ({}));
+          return send(req, res, 200, productionAdapters.confirmSandboxPayment(orderId, body, mctx));
+        }
+        if (memberTwcidConfirm) {
+          const matchId = decodeURIComponent(memberTwcidConfirm[1]);
+          const matchRow = db.prepare("SELECT * FROM twcid_match_requests WHERE match_request_id=?").get(matchId);
+          if (!matchRow) fail("TWCID match request not found.", "TWCID_MATCH_NOT_FOUND", 404);
+          const project = assertMemberOwnsProject(matchRow.stylematch_project_id, member);
+          const mctx = { ...memberContext(ctx, member, [project.stylematch_project_id, project.case_code]), idempotency_key: memberKey };
+          const body = await readBody(req);
+          return send(req, res, 200, productionAdapters.confirmMatch(matchId, body, { ...mctx, tenant_id: matchRow.tenant_id, organization_id: matchRow.organization_id }));
+        }
         if (memberPayment || memberTwcid || memberHandoff) {
           const project = assertMemberOwnsProject(decodeURIComponent((memberPayment || memberTwcid || memberHandoff)[1]), member);
           const mctx = { ...memberContext(ctx, member, [project.stylematch_project_id, project.case_code]), idempotency_key: memberKey };
@@ -3629,7 +4292,34 @@ const server = createServer(async (req, res) => {
         }
         if (memberCheckout) {
           const task = assertMemberOwnsAiTask(decodeURIComponent(memberCheckout[1]), member);
+          const body = await readBody(req).catch(() => ({}));
+          if (body?.mode === "sandbox" && !STRIPE_SECRET_KEY) {
+            const fulfilled = fulfillCheckoutSession({
+              id: `sandbox_${task.ai_task_id}`,
+              client_reference_id: task.ai_task_id,
+              payment_status: "paid",
+              amount_total: 29900,
+              currency: "twd",
+              metadata: { ai_task_id: task.ai_task_id, mode: "sandbox_dev" },
+            });
+            return send(req, res, 200, { entitlement: fulfilled, checkout_url: null, sandbox_confirmed: true });
+          }
           return send(req, res, 200, await createDownloadCheckout(task.ai_task_id));
+        }
+        if (memberSandboxCheckout) {
+          const task = assertMemberOwnsAiTask(decodeURIComponent(memberSandboxCheckout[1]), member);
+          if (task.status !== "completed") fail("The generated file must be completed before checkout.", "AI_TASK_NOT_COMPLETED", 409);
+          const body = await readBody(req).catch(() => ({}));
+          const method = ["sandbox_dev", "bank_transfer"].includes(body?.payment_method) ? body.payment_method : "sandbox_dev";
+          const fulfilled = fulfillCheckoutSession({
+            id: `${method}_${task.ai_task_id}`,
+            client_reference_id: task.ai_task_id,
+            payment_status: "paid",
+            amount_total: Number(body?.amount_total) || 29900,
+            currency: "twd",
+            metadata: { ai_task_id: task.ai_task_id, payment_method: method },
+          });
+          return send(req, res, 200, { entitlement: fulfilled, payment_method: method, sandbox_confirmed: true });
         }
         const payload = await readBody(req);
         const projectRef = payload.stylematch_project_id || payload.case_code || null;
@@ -3641,8 +4331,25 @@ const server = createServer(async (req, res) => {
         return send(req, res, result.created ? 202 : 200, result);
       }
     }
+    const anonStyleTestRead = getAnonymousStyleTestTaskForRead(req, url);
+    if (anonStyleTestRead) {
+      const refreshed = await refreshImageTask(anonStyleTestRead.row.ai_task_id);
+      if (anonStyleTestRead.isImage) {
+        if (refreshed.status !== "completed") fail("Image is not ready.", "AI_IMAGE_NOT_READY", 409);
+        const output = await readImageTaskOutput(refreshed);
+        const bytes = output.bytes;
+        res.writeHead(200, { "Content-Type": output.contentType, "Content-Length": bytes.length, "Cache-Control": "no-store", "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"], "X-AI-Task-Id": refreshed.ai_task_id, "X-Trace-Id": refreshed.trace_id });
+        return res.end(bytes);
+      }
+      return send(req, res, 200, { task: serializeImageTask(refreshed) });
+    }
     const isPublicTrialRoute = url.pathname.startsWith("/api/v1/stylematch/videomcp/")
-      || url.pathname === "/api/v1/stylematch/style-test-deliveries";
+      || url.pathname === "/api/v1/stylematch/style-test-deliveries"
+      || url.pathname === "/api/v1/stylematch/budget-estimate"
+      || url.pathname === "/api/v1/stylematch/notifications/email"
+      || url.pathname === "/api/v1/stylematch/twcid/members"
+      || url.pathname.startsWith("/api/v1/stylematch/workspace/")
+      || (Boolean(req.authUser) && /^\/api\/v1\/stylematch\/(?:projects\/[^/]+\/(?:payment-orders|twcid\/matches|budget-estimate|budget-scenarios|structured-spaces(?::parse)?|layouts(?::generate)?|approved-assets|local-artifacts\/[^/]+|connectors\/[^/]+\/(?:session|packages)|proposal-snapshots|budget-map)|stylemix\/analyze|payment-orders\/[^/]+\/confirm|twcid\/matches\/[^/]+\/confirm|structured-spaces\/[^/]+\/(?:approve|corrections)|layouts\/[^/]+\/approve|approved-assets\/[^/]+\/approve|local-artifacts\/[^/]+\/approve|proposal-snapshots\/[^/]+\/approve|connectors\/[^/]+\/(?:scenes|render)|viewsets\/validate)/.test(url.pathname));
     const isAuthOrUserRoute = url.pathname.startsWith("/api/v1/auth/") || url.pathname.startsWith("/api/v1/user/");
     if (!isPublicTrialRoute && !isAuthOrUserRoute) {
       assertRequestContext(req, req.method !== "GET");
@@ -4012,6 +4719,367 @@ const server = createServer(async (req, res) => {
       `).all(user.user_id);
       return send(req, res, 200, { tasks: rows.map(serializeImageTask) });
     }
+
+    // Multi-identity binding: Phone SMS OTP & LINE Official binding + Identity unlink
+    if (req.method === "POST" && url.pathname === "/api/v1/user/bind/phone/send") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const phone = String(payload.phone || "").trim().replace(/[\s\-()]/g, "");
+      if (!/^(?:\+?886|0)?9\d{8}$|^\+?[1-9]\d{7,14}$/.test(phone)) {
+        fail("請輸入有效的手機號碼格式（例如 0912345678 或 +886912345678）。", "INVALID_PHONE", 400);
+      }
+      enforceRateLimit(`phone:otp:user:${user.user_id}`, AUTH_LIMITS.mailPerEmail);
+      const normalizedPhone = phone.startsWith("09") && phone.length === 10 ? `+886${phone.slice(1)}` : (phone.startsWith("+") ? phone : `+${phone}`);
+      const existingPhoneOwner = db.prepare("SELECT user_id FROM user_identities WHERE provider='phone' AND provider_uid=?").get(normalizedPhone);
+      if (existingPhoneOwner && existingPhoneOwner.user_id !== user.user_id) {
+        fail("此手機號碼已綁定於其他會員帳號。", "PHONE_ALREADY_BOUND", 409);
+      }
+      const { code, expiresAt } = issueVerificationToken(user.user_id, `phone:${normalizedPhone}`, "phone_verify");
+      let smsDelivered = false;
+      const smsWebhook = process.env.SMS_WEBHOOK_URL || "";
+      if (smsWebhook) {
+        try {
+          const smsRes = await fetch(smsWebhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...(process.env.SMS_WEBHOOK_BEARER ? { Authorization: `Bearer ${process.env.SMS_WEBHOOK_BEARER}` } : {}) },
+            body: JSON.stringify({ to: normalizedPhone, message: `StyleMatch AI 手機驗證碼：${code}（15 分鐘內有效）` }),
+            signal: AbortSignal.timeout(10000),
+          });
+          smsDelivered = smsRes.ok;
+        } catch { smsDelivered = false; }
+      }
+      if (!smsDelivered && SMTP_HOST && SMTP_FROM && user.email) {
+        try {
+          await sendSmtpMail({
+            to: user.email,
+            subject: "StyleMatch AI 手機驗證碼備援通知",
+            text: `您正在綁定手機號碼 ${normalizedPhone}，驗證碼為：${code}（15 分鐘內有效）。`,
+            html: `<p>您正在綁定手機號碼 <strong>${normalizedPhone}</strong>，驗證碼為：<strong>${code}</strong>（15 分鐘內有效）。</p>`,
+            attachments: [],
+          });
+        } catch { /* fallback to sandbox preview */ }
+      }
+      return send(req, res, 200, {
+        status: "ok",
+        phone: normalizedPhone,
+        expires_at: expiresAt,
+        sms_delivered: smsDelivered,
+        sandbox_mode: !smsDelivered,
+        dev_code: !smsDelivered ? code : undefined,
+        message: smsDelivered ? `簡訊驗證碼已寄送至 ${normalizedPhone}。` : `尚未串接電信商簡訊閘道；已產生測試驗證碼（15 分鐘內有效）。`,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/bind/phone/verify") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const rawPhone = String(payload.phone || "").trim().replace(/[\s\-()]/g, "");
+      const code = String(payload.code || "").trim();
+      const normalizedPhone = rawPhone.startsWith("09") && rawPhone.length === 10 ? `+886${rawPhone.slice(1)}` : (rawPhone.startsWith("+") ? rawPhone : `+${rawPhone}`);
+      if (!normalizedPhone || !code) fail("請提供手機號碼與驗證碼。", "MISSING_VERIFICATION_FIELDS", 400);
+      const at = now();
+      const tokenRow = db.prepare(`
+        SELECT * FROM user_verification_tokens
+        WHERE user_id=? AND email=? AND code=? AND token_type='phone_verify' AND used_at IS NULL AND expires_at>?
+        ORDER BY id DESC LIMIT 1
+      `).get(user.user_id, `phone:${normalizedPhone}`, code, at);
+      if (!tokenRow) fail("簡訊驗證碼無效或已過期，請重新發送。", "INVALID_OR_EXPIRED_CODE", 400);
+
+      const existing = db.prepare("SELECT * FROM user_identities WHERE provider='phone' AND provider_uid=?").get(normalizedPhone);
+      if (existing && existing.user_id !== user.user_id) fail("此手機號碼已綁定於其他帳號。", "PHONE_ALREADY_BOUND", 409);
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("UPDATE user_verification_tokens SET used_at=? WHERE id=?").run(at, tokenRow.id);
+        db.prepare("DELETE FROM user_identities WHERE user_id=? AND provider='phone'").run(user.user_id);
+        db.prepare("INSERT INTO user_identities (identity_id,user_id,provider,provider_uid,credential,identity_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+          .run(uid("ident"), user.user_id, "phone", normalizedPhone, null, JSON.stringify({ verified_at: at }), at, at);
+        db.exec("COMMIT");
+      } catch (err) { db.exec("ROLLBACK"); throw err; }
+      return send(req, res, 200, { status: "ok", provider: "phone", phone: normalizedPhone, message: "手機簡訊 OTP 綁定成功！" });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/bind/line") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      let lineUserId = String(payload.line_user_id || payload.line_id || "").trim();
+      const displayName = String(payload.display_name || payload.name || "").trim().slice(0, 60);
+      if (!lineUserId && payload.id_token && process.env.LINE_CHANNEL_ID) {
+        try {
+          const verifyRes = await fetch("https://api.line.me/oauth2/v2.1/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ id_token: String(payload.id_token), client_id: process.env.LINE_CHANNEL_ID }),
+          });
+          const verified = await verifyRes.json();
+          if (verifyRes.ok && verified.sub) lineUserId = verified.sub;
+        } catch { /* fall through to validation */ }
+      }
+      if (!lineUserId || lineUserId.length < 3 || lineUserId.length > 80) {
+        fail("請輸入有效的 LINE User ID 或官方帳號綁定識別碼（至少 3 字元）。", "INVALID_LINE_ID", 400);
+      }
+      const existing = db.prepare("SELECT * FROM user_identities WHERE provider='line' AND provider_uid=?").get(lineUserId);
+      if (existing && existing.user_id !== user.user_id) fail("此 LINE 帳號已綁定於其他會員。", "LINE_ALREADY_BOUND", 409);
+      const at = now();
+      db.prepare("DELETE FROM user_identities WHERE user_id=? AND provider='line'").run(user.user_id);
+      db.prepare("INSERT INTO user_identities (identity_id,user_id,provider,provider_uid,credential,identity_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .run(uid("ident"), user.user_id, "line", lineUserId, null, JSON.stringify({ display_name: displayName || lineUserId, bound_at: at }), at, at);
+      return send(req, res, 200, { status: "ok", provider: "line", line_user_id: lineUserId, message: "LINE 官方帳號連動綁定成功！" });
+    }
+
+    const identityDeleteMatch = url.pathname.match(/^\/api\/v1\/user\/identities\/(phone|line|google)$/);
+    if (req.method === "DELETE" && identityDeleteMatch) {
+      const user = getAuthUser(req, true);
+      const provider = identityDeleteMatch[1];
+      const total = db.prepare("SELECT COUNT(*) count FROM user_identities WHERE user_id=?").get(user.user_id).count;
+      if (total <= 1) fail("無法解除唯一的登入身分綁定。", "CANNOT_UNBIND_LAST_IDENTITY", 409);
+      const resDel = db.prepare("DELETE FROM user_identities WHERE user_id=? AND provider=?").run(user.user_id, provider);
+      return send(req, res, 200, { status: "ok", provider, removed: Number(resDel.changes) > 0, message: `已解除 ${provider} 身分綁定` });
+    }
+
+    // User Subscription & Point Balance (SQLite-persisted)
+    if (req.method === "GET" && url.pathname === "/api/v1/user/subscription") {
+      const user = getAuthUser(req, true);
+      let sub = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
+      if (!sub) {
+        const at = now();
+        const planId = ["free", "single", "pro", "business"].includes(user.tier) ? user.tier : "free";
+        db.prepare("INSERT INTO user_subscriptions (user_id,plan_id,point_balance,status,auto_renew,billing_cycle,updated_at) VALUES (?,?,100,'active',0,'monthly',?)")
+          .run(user.user_id, planId, at);
+        sub = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
+      }
+      return send(req, res, 200, { subscription: { ...sub, auto_renew: Boolean(sub.auto_renew) } });
+    }
+
+    if (req.method === "PUT" && url.pathname === "/api/v1/user/subscription") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const planId = ["free", "single", "pro", "business"].includes(payload.plan_id) ? payload.plan_id : "free";
+      const existing = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
+      const nextPoints = Number.isFinite(Number(payload.point_balance)) ? Math.max(0, Math.round(Number(payload.point_balance))) : (existing?.point_balance ?? 100);
+      const autoRenew = payload.auto_renew !== undefined ? (payload.auto_renew ? 1 : 0) : (existing?.auto_renew ?? 0);
+      const billingCycle = ["monthly", "yearly", "one_time"].includes(payload.billing_cycle) ? payload.billing_cycle : (existing?.billing_cycle || "monthly");
+      const at = now();
+      db.prepare(`
+        INSERT INTO user_subscriptions (user_id,plan_id,point_balance,status,auto_renew,billing_cycle,updated_at)
+        VALUES (?,?,?,'active',?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET plan_id=excluded.plan_id,point_balance=excluded.point_balance,auto_renew=excluded.auto_renew,billing_cycle=excluded.billing_cycle,updated_at=excluded.updated_at
+      `).run(user.user_id, planId, nextPoints, autoRenew, billingCycle, at);
+      db.prepare("UPDATE users SET tier=?,updated_at=? WHERE user_id=?").run(planId, at, user.user_id);
+      const updated = db.prepare("SELECT * FROM user_subscriptions WHERE user_id=?").get(user.user_id);
+      return send(req, res, 200, { status: "ok", subscription: { ...updated, auto_renew: Boolean(updated.auto_renew) }, user: sanitizeUser(db.prepare("SELECT * FROM users WHERE user_id=?").get(user.user_id)) });
+    }
+
+    // User Payment Methods & Billing Preferences (PCI-safe: brand/last4/bank_transfer/invoice only, never raw PAN/CVV)
+    if (req.method === "GET" && url.pathname === "/api/v1/user/payment-methods") {
+      const user = getAuthUser(req, true);
+      const methods = db.prepare("SELECT * FROM user_payment_methods WHERE user_id=? ORDER BY is_default DESC, created_at DESC").all(user.user_id)
+        .map((m) => ({ ...m, is_default: Boolean(m.is_default) }));
+      return send(req, res, 200, { payment_methods: methods, stripe_configured: Boolean(STRIPE_SECRET_KEY) });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/user/payment-methods") {
+      const user = getAuthUser(req, true);
+      const payload = await readBody(req);
+      const methodType = ["card_summary", "bank_transfer", "company_invoice"].includes(payload.method_type) ? payload.method_type : "bank_transfer";
+      const label = String(payload.label || "").trim().slice(0, 80);
+      if (!label) fail("請輸入付款方式名稱或備註。", "PAYMENT_METHOD_LABEL_REQUIRED", 400);
+      const last4 = payload.last4 ? String(payload.last4).replace(/\D/g, "").slice(-4) : null;
+      const bankCode = payload.bank_code ? String(payload.bank_code).trim().slice(0, 12) : null;
+      const accountSuffix = payload.account_suffix ? String(payload.account_suffix).replace(/\D/g, "").slice(-5) : null;
+      const invoiceTitle = payload.invoice_title ? String(payload.invoice_title).trim().slice(0, 80) : null;
+      const taxId = payload.tax_id ? String(payload.tax_id).replace(/\D/g, "").slice(0, 10) : null;
+      const billingEmail = payload.billing_email ? String(payload.billing_email).trim().slice(0, 120) : user.email;
+      const isDefault = payload.is_default === true ? 1 : 0;
+      const methodId = uid("pm");
+      const at = now();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (isDefault) db.prepare("UPDATE user_payment_methods SET is_default=0 WHERE user_id=?").run(user.user_id);
+        db.prepare(`INSERT INTO user_payment_methods (method_id,user_id,method_type,label,brand,last4,exp_month,exp_year,bank_code,account_suffix,invoice_title,tax_id,billing_email,is_default,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(methodId, user.user_id, methodType, label, payload.brand || null, last4, payload.exp_month ? Number(payload.exp_month) : null, payload.exp_year ? Number(payload.exp_year) : null, bankCode, accountSuffix, invoiceTitle, taxId, billingEmail, isDefault, at, at);
+        db.exec("COMMIT");
+      } catch (err) { db.exec("ROLLBACK"); throw err; }
+      const saved = db.prepare("SELECT * FROM user_payment_methods WHERE method_id=?").get(methodId);
+      return send(req, res, 201, { status: "ok", payment_method: { ...saved, is_default: Boolean(saved.is_default) } });
+    }
+
+    const paymentMethodItemMatch = url.pathname.match(/^\/api\/v1\/user\/payment-methods\/([^/]+)$/);
+    if (req.method === "DELETE" && paymentMethodItemMatch) {
+      const user = getAuthUser(req, true);
+      const methodId = decodeURIComponent(paymentMethodItemMatch[1]);
+      const del = db.prepare("DELETE FROM user_payment_methods WHERE method_id=? AND user_id=?").run(methodId, user.user_id);
+      if (!del.changes) fail("找不到此付款方式。", "PAYMENT_METHOD_NOT_FOUND", 404);
+      return send(req, res, 200, { status: "ok", deleted: true, method_id: methodId });
+    }
+
+    // Workspace Team Members & RBAC Permissions (SQLite-persisted, replacing MyProjects hardcoded mock array)
+    if (url.pathname === "/api/v1/stylematch/workspace/members" || url.pathname.startsWith("/api/v1/stylematch/workspace/members/")) {
+      const authUser = getAuthUser(req, false);
+      if (!authUser) assertWriteAccess(req);
+      const ownerId = authUser ? authUser.user_id : (ctx.user_id || "local-owner");
+      const existingCount = db.prepare("SELECT COUNT(*) count FROM stylematch_workspace_members WHERE owner_user_id=?").get(ownerId).count;
+      if (!existingCount) {
+        const at = now();
+        db.prepare("INSERT OR IGNORE INTO stylematch_workspace_members (member_id,owner_user_id,name,email,role,scope,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)")
+          .run(uid("wmem"), ownerId, authUser?.name || "Workspace Owner", authUser?.email || "owner@stylematchai.local", "Owner", "方案、付款、成員、專案與整合設定", "active", at, at);
+      }
+      const memberItemMatch = url.pathname.match(/^\/api\/v1\/stylematch\/workspace\/members\/([^/]+)$/);
+      if (req.method === "GET" && !memberItemMatch) {
+        const members = db.prepare("SELECT * FROM stylematch_workspace_members WHERE owner_user_id=? ORDER BY CASE role WHEN 'Owner' THEN 0 WHEN 'Admin' THEN 1 WHEN 'Designer' THEN 2 ELSE 3 END, created_at ASC").all(ownerId);
+        return send(req, res, 200, { members });
+      }
+      if (req.method === "POST" && !memberItemMatch) {
+        const payload = await readBody(req);
+        const name = String(payload.name || "").trim().slice(0, 60);
+        const email = String(payload.email || "").trim().toLowerCase();
+        const role = ["Owner", "Admin", "Designer", "Viewer"].includes(payload.role) ? payload.role : "Designer";
+        const defaultScopes = {
+          Owner: "方案、付款、成員、專案與整合設定",
+          Admin: "專案管理、案件狀態與報告下載",
+          Designer: "需求整理、提案預覽、圖片與材料內容",
+          Viewer: "僅檢視指定專案及已發布提案",
+        };
+        const scope = String(payload.scope || defaultScopes[role]).trim().slice(0, 140);
+        if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail("請提供有效的成員姓名與 Email。", "INVALID_WORKSPACE_MEMBER", 400);
+        const memberId = uid("wmem");
+        const at = now();
+        db.prepare(`
+          INSERT INTO stylematch_workspace_members (member_id,owner_user_id,name,email,role,scope,status,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,'active',?,?)
+          ON CONFLICT(owner_user_id,email) DO UPDATE SET name=excluded.name,role=excluded.role,scope=excluded.scope,updated_at=excluded.updated_at
+        `).run(memberId, ownerId, name, email, role, scope, at, at);
+        productionAdapters.authorize({ role: "owner", action: "project:write", resource: `workspace_member:${email}` }, { ...ctx, user_id: ownerId });
+        const saved = db.prepare("SELECT * FROM stylematch_workspace_members WHERE owner_user_id=? AND email=?").get(ownerId, email);
+        return send(req, res, 201, { member: saved });
+      }
+      if (req.method === "PUT" && memberItemMatch) {
+        const memberId = decodeURIComponent(memberItemMatch[1]);
+        const target = db.prepare("SELECT * FROM stylematch_workspace_members WHERE member_id=? AND owner_user_id=?").get(memberId, ownerId);
+        if (!target) fail("找不到工作區成員。", "WORKSPACE_MEMBER_NOT_FOUND", 404);
+        const payload = await readBody(req);
+        const role = ["Owner", "Admin", "Designer", "Viewer"].includes(payload.role) ? payload.role : target.role;
+        const scope = payload.scope !== undefined ? String(payload.scope).trim().slice(0, 140) : target.scope;
+        const status = ["active", "suspended"].includes(payload.status) ? payload.status : target.status;
+        db.prepare("UPDATE stylematch_workspace_members SET role=?,scope=?,status=?,updated_at=? WHERE member_id=?").run(role, scope, status, now(), memberId);
+        productionAdapters.authorize({ role: "owner", action: "project:write", resource: `workspace_member:${target.email}` }, { ...ctx, user_id: ownerId });
+        return send(req, res, 200, { member: db.prepare("SELECT * FROM stylematch_workspace_members WHERE member_id=?").get(memberId) });
+      }
+      if (req.method === "DELETE" && memberItemMatch) {
+        const memberId = decodeURIComponent(memberItemMatch[1]);
+        const target = db.prepare("SELECT * FROM stylematch_workspace_members WHERE member_id=? AND owner_user_id=?").get(memberId, ownerId);
+        if (!target) fail("找不到工作區成員。", "WORKSPACE_MEMBER_NOT_FOUND", 404);
+        if (target.role === "Owner") fail("無法移除工作區擁有者。", "CANNOT_REMOVE_OWNER", 409);
+        db.prepare("DELETE FROM stylematch_workspace_members WHERE member_id=?").run(memberId);
+        return send(req, res, 200, { deleted: true, member_id: memberId });
+      }
+    }
+
+    // Renovation Budget Estimate & Scenario Persistence
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/budget-estimate") {
+      enforceRateLimit(`budget-est:ip:${clientIp(req)}`, { limit: 60, windowMs: 10 * 60_000 });
+      const payload = await readBody(req);
+      const estimate = estimateRenovationBudget(payload);
+      const estimateId = uid("budget_est");
+      db.prepare("INSERT INTO stylematch_budget_estimates (estimate_id,stylematch_project_id,user_id,payload,created_at) VALUES (?,?,?,?,?)")
+        .run(estimateId, payload.stylematch_project_id || null, req.authUser?.user_id || ctx.user_id || null, JSON.stringify(estimate), now());
+      return send(req, res, 200, { estimate_id: estimateId, ...estimate });
+    }
+
+    const budgetEstimateProjectMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/budget-estimate$/);
+    if (req.method === "POST" && budgetEstimateProjectMatch) {
+      const projectId = decodeURIComponent(budgetEstimateProjectMatch[1]);
+      if (req.authUser) assertMemberOwnsProject(projectId, req.authUser);
+      else assertWriteAccess(req);
+      const payload = await readBody(req);
+      const estimate = estimateRenovationBudget(payload);
+      const estimateId = uid("budget_est");
+      db.prepare("INSERT INTO stylematch_budget_estimates (estimate_id,stylematch_project_id,user_id,payload,created_at) VALUES (?,?,?,?,?)")
+        .run(estimateId, projectId, req.authUser?.user_id || ctx.user_id || null, JSON.stringify(estimate), now());
+      return send(req, res, 201, { estimate_id: estimateId, stylematch_project_id: projectId, ...estimate });
+    }
+
+    const budgetScenarioMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/budget-scenarios$/);
+    if (budgetScenarioMatch && ["GET", "POST", "PUT"].includes(req.method)) {
+      const projectId = decodeURIComponent(budgetScenarioMatch[1]);
+      if (req.authUser) assertMemberOwnsProject(projectId, req.authUser);
+      else if (req.method !== "GET") assertWriteAccess(req);
+      if (req.method === "GET") {
+        const rows = db.prepare("SELECT * FROM stylematch_budget_scenarios WHERE stylematch_project_id=? ORDER BY version DESC, created_at DESC").all(projectId)
+          .map((row) => ({ ...row, items: parseJson(row.items, []) }));
+        return send(req, res, 200, { scenarios: rows });
+      }
+      const payload = await readBody(req);
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      const name = String(payload.name || "預算情境").trim().slice(0, 120);
+      const latest = db.prepare("SELECT MAX(version) max_ver FROM stylematch_budget_scenarios WHERE stylematch_project_id=?").get(projectId)?.max_ver || 0;
+      const scenarioId = payload.scenario_id || uid("bscen");
+      const version = latest + 1;
+      const totalCents = Number.isFinite(Number(payload.total_cents)) ? Math.round(Number(payload.total_cents)) : 0;
+      const at = now();
+      db.prepare("INSERT INTO stylematch_budget_scenarios (scenario_id,stylematch_project_id,user_id,name,version,parent_scenario_id,items,total_cents,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(scenarioId, projectId, req.authUser?.user_id || ctx.user_id || null, name, version, payload.parent_scenario_id || null, JSON.stringify(items), totalCents, at);
+      const saved = db.prepare("SELECT * FROM stylematch_budget_scenarios WHERE scenario_id=?").get(scenarioId);
+      return send(req, res, 201, { scenario: { ...saved, items: parseJson(saved.items, []) } });
+    }
+
+    // Real Transactional Email Notification Route (SMTP + SQLite + outbox persistence)
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/notifications/email") {
+      enforceRateLimit(`notify:ip:${clientIp(req)}`, { limit: 20, windowMs: 10 * 60_000 });
+      const payload = await readBody(req);
+      const recipient = String(payload.to || "").trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) fail("A valid recipient email is required.", "INVALID_EMAIL", 400);
+      const subject = String(payload.subject || "StyleMatch AI 通知").trim().slice(0, 160);
+      const bodyText = String(payload.body || "").trim().slice(0, 8000);
+      if (!subject || !bodyText) fail("subject and body are required.", "EMAIL_CONTENT_REQUIRED", 400);
+      const notificationId = uid("notif");
+      const at = now();
+      const emailOutboxDir = join(dataDir, "email-outbox");
+      mkdirSync(emailOutboxDir, { recursive: true });
+      const outboxPath = join(emailOutboxDir, `${notificationId}.json`);
+      const escapedHtml = `<div style="font-family:sans-serif;line-height:1.6;color:#1c1917">${bodyText.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])).replace(/\n/g, "<br/>")}</div>`;
+      writeFileSync(outboxPath, JSON.stringify({ notification_id: notificationId, to: recipient, subject, body: bodyText, from_name: payload.from_name || "StyleMatch AI", project_id: payload.project_id || null, case_code: payload.case_code || null, created_at: at }, null, 2), "utf8");
+      let status = "outbox_only";
+      let providerMessageId = null;
+      let deliveryError = null;
+      if (SMTP_HOST && SMTP_FROM) {
+        try {
+          const info = await sendSmtpMail({ to: recipient, subject, text: bodyText, html: escapedHtml, attachments: [] });
+          status = "sent";
+          providerMessageId = info.messageId || null;
+        } catch (err) {
+          status = "failed";
+          deliveryError = err.message;
+        }
+      }
+      db.prepare("INSERT INTO stylematch_email_notifications (notification_id,recipient_email,subject,body,from_name,project_id,case_code,status,provider_message_id,outbox_path,error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .run(notificationId, recipient, subject, bodyText, payload.from_name || "StyleMatch AI", payload.project_id || null, payload.case_code || null, status, providerMessageId, outboxPath, deliveryError, at, now());
+      if (status === "failed") fail("郵件通知寄送失敗，已保存於寄件記錄中。", "EMAIL_DELIVERY_FAILED", 502, { notification_id: notificationId });
+      return send(req, res, 201, { success: true, notification_id: notificationId, delivery_status: status, provider_message_id: providerMessageId, message: status === "sent" ? `郵件通知已寄至 ${recipient}` : `通知已保存至待寄佇列 (${recipient})` });
+    }
+
+    // TWCID Designer Directory & Project Match Listing
+    if (req.method === "GET" && url.pathname === "/api/v1/stylematch/twcid/members") {
+      return send(req, res, 200, { members: productionAdapters.listMembers() });
+    }
+    const twcidListMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/twcid\/matches$/);
+    if (req.method === "GET" && twcidListMatch) {
+      const projectId = decodeURIComponent(twcidListMatch[1]);
+      if (req.authUser) assertMemberOwnsProject(projectId, req.authUser);
+      return send(req, res, 200, { matches: productionAdapters.listMatches(projectId, ctx) });
+    }
+    const projectOrdersListMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/payment-orders$/);
+    if (req.method === "GET" && projectOrdersListMatch) {
+      const projectId = decodeURIComponent(projectOrdersListMatch[1]);
+      if (req.authUser) assertMemberOwnsProject(projectId, req.authUser);
+      return send(req, res, 200, { orders: productionAdapters.listPayments(projectId) });
+    }
+    const orderConfirmMatch = url.pathname.match(/^\/api\/v1\/stylematch\/payment-orders\/([^/]+)\/confirm$/);
+    if (req.method === "POST" && orderConfirmMatch) {
+      assertWriteAccess(req);
+      const orderId = decodeURIComponent(orderConfirmMatch[1]);
+      return send(req, res, 200, productionAdapters.confirmSandboxPayment(orderId, await readBody(req).catch(() => ({})), ctx));
+    }
     const isCaseRequest = url.pathname === "/api/v1/isafe/cases"
       || url.pathname === "/api/cases"
       || url.pathname === "/api/v1/outbox-events"
@@ -4116,8 +5184,8 @@ const server = createServer(async (req, res) => {
       return send(req, res, 201, productionAdapters.createConnectorPackage(decodeURIComponent(exchangeMatch[1]), exchangeMatch[2], await readBody(req), ctx));
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/stylemix/analyze") {
-      assertWriteAccess(req);
-      assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "stylemix_analyze");
+      assertWriteOrVerifiedMember(req);
+      if (!req.authUser) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "stylemix_analyze");
       return send(req, res, 200, await analyzeStyleMixImage(await readBody(req), { python: COMFYUI_PYTHON, script: join(root, "stylemix-vision.py") }));
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/style-test-deliveries") {
@@ -4269,12 +5337,12 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, { schema_version: LOCAL_ARTIFACT_SCHEMA_VERSIONS[artifactKind], artifacts: listLocalArtifacts(projectId, artifactKind, ctx) });
     }
     if (req.method === "POST" && localArtifactsMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "local_artifact_create");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "local_artifact_create");
       return send(req, res, 201, createLocalArtifact(decodeURIComponent(localArtifactsMatch[1]), localArtifactsMatch[2], await readBody(req), ctx));
     }
     const localArtifactApproveMatch = url.pathname.match(/^\/api\/v1\/stylematch\/local-artifacts\/([^/]+)\/approve$/);
     if (req.method === "POST" && localArtifactApproveMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer"], "local_artifact_approve");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer"], "local_artifact_approve");
       return send(req, res, 200, approveLocalArtifact(decodeURIComponent(localArtifactApproveMatch[1]), await readBody(req), ctx));
     }
     if (req.method === "GET" && approvedAssetsMatch) {
@@ -4282,18 +5350,18 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, { schema_version: APPROVED_ASSET_SCHEMA_VERSION, assets: listApprovedAssets(projectId, ctx) });
     }
     if (req.method === "POST" && approvedAssetsMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "approved_asset_create");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "approved_asset_create");
       const projectId = decodeURIComponent(approvedAssetsMatch[1]);
       return send(req, res, 201, createApprovedAsset(projectId, await readBody(req), ctx));
     }
     const approvedAssetApproveMatch = url.pathname.match(/^\/api\/v1\/stylematch\/approved-assets\/([^/]+)\/approve$/);
     if (req.method === "POST" && approvedAssetApproveMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer"], "approved_asset_approve");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer"], "approved_asset_approve");
       return send(req, res, 200, approveAsset(decodeURIComponent(approvedAssetApproveMatch[1]), await readBody(req), ctx));
     }
     const floorplanParseMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/structured-spaces:parse$/);
     if (req.method === "POST" && floorplanParseMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "floorplan_parse");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "floorplan_parse");
       const projectId = decodeURIComponent(floorplanParseMatch[1]);
       return send(req, res, 201, await parseFloorplan(projectId, await readBody(req), ctx));
     }
@@ -4302,24 +5370,24 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, { schema_version: SPATIAL_SCHEMA_VERSION, snapshots: listStructuredSpaces(projectId, ctx) });
     }
     if (req.method === "POST" && structuredSpacesMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "structured_space_create");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "structured_space_create");
       const projectId = decodeURIComponent(structuredSpacesMatch[1]);
       return send(req, res, 201, createStructuredSpace(projectId, await readBody(req), ctx));
     }
     const structuredSpaceApproveMatch = url.pathname.match(/^\/api\/v1\/stylematch\/structured-spaces\/([^/]+)\/approve$/);
     if (req.method === "POST" && structuredSpaceApproveMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer"], "structured_space_approve");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer"], "structured_space_approve");
       return send(req, res, 200, approveStructuredSpace(decodeURIComponent(structuredSpaceApproveMatch[1]), await readBody(req), ctx));
     }
     const structuredSpaceCorrectionMatch = url.pathname.match(/^\/api\/v1\/stylematch\/structured-spaces\/([^/]+)\/corrections$/);
     if (req.method === "POST" && structuredSpaceCorrectionMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "structured_space_correct");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "structured_space_correct");
       return send(req, res, 201, correctStructuredSpace(decodeURIComponent(structuredSpaceCorrectionMatch[1]), await readBody(req), ctx));
     }
     const autoLayoutMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/layouts$/);
     const autoLayoutGenerateMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/layouts:generate$/);
     if (req.method === "POST" && autoLayoutGenerateMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "auto_layout_generate");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "auto_layout_generate");
       const projectId = decodeURIComponent(autoLayoutGenerateMatch[1]); assertStyleMatchCaseAuthorization(projectId, ctx);
       const payload = await readBody(req);
       const space = db.prepare("SELECT * FROM structured_space_snapshots WHERE snapshot_id=? AND tenant_id=? AND organization_id=? AND stylematch_project_id=?")
@@ -4333,36 +5401,36 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, { schema_version: LAYOUT_SCHEMA_VERSION, rule_version: LAYOUT_RULE_VERSION, layouts: listAutoLayouts(projectId, ctx) });
     }
     if (req.method === "POST" && autoLayoutMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "auto_layout_validate");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "auto_layout_validate");
       const projectId = decodeURIComponent(autoLayoutMatch[1]);
       return send(req, res, 201, createAutoLayout(projectId, await readBody(req), ctx));
     }
     const autoLayoutApproveMatch = url.pathname.match(/^\/api\/v1\/stylematch\/layouts\/([^/]+)\/approve$/);
     if (req.method === "POST" && autoLayoutApproveMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer"], "auto_layout_approve");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer"], "auto_layout_approve");
       return send(req, res, 200, approveAutoLayout(decodeURIComponent(autoLayoutApproveMatch[1]), await readBody(req), ctx));
     }
     const sketchupSessionMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/connectors\/sketchup\/session$/);
     if (req.method === "POST" && sketchupSessionMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_tool_session");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_tool_session");
       return send(req, res, 201, createExternalToolSession(decodeURIComponent(sketchupSessionMatch[1]), { ...(await readBody(req)), tool_type: "sketchup" }, ctx));
     }
     const connectorStatusMatch = url.pathname.match(/^\/api\/v1\/stylematch\/connectors\/([^/]+)\/status$/);
     if (req.method === "GET" && connectorStatusMatch) return send(req, res, 200, getExternalToolSession(decodeURIComponent(connectorStatusMatch[1]), ctx));
     const connectorSceneMatch = url.pathname.match(/^\/api\/v1\/stylematch\/connectors\/([^/]+)\/scenes$/);
     if (req.method === "POST" && connectorSceneMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_scene_capture");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_scene_capture");
       return send(req, res, 201, captureExternalToolScene(decodeURIComponent(connectorSceneMatch[1]), await readBody(req), ctx));
     }
     const connectorLatestSceneMatch = url.pathname.match(/^\/api\/v1\/stylematch\/connectors\/([^/]+)\/scenes\/latest$/);
     if (req.method === "GET" && connectorLatestSceneMatch) return send(req, res, 200, getLatestExternalToolScene(decodeURIComponent(connectorLatestSceneMatch[1]), ctx));
     const connectorRenderMatch = url.pathname.match(/^\/api\/v1\/stylematch\/connectors\/([^/]+)\/render$/);
     if (req.method === "POST" && connectorRenderMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_render_round_trip");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "external_render_round_trip");
       return send(req, res, 202, createExternalRenderRoundTrip(decodeURIComponent(connectorRenderMatch[1]), await readBody(req), ctx));
     }
     if (req.method === "POST" && url.pathname === "/api/v1/stylematch/viewsets/validate") {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "viewset_validate");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "viewset_validate");
       return send(req, res, 200, validateViewSet(await readBody(req)));
     }
     if (req.method === "GET" && url.pathname === "/api/v1/stylematch/viewsets/schema") return send(req, res, 200, { schema_version: VIEWSET_SCHEMA_VERSION, selective_retry: true });
@@ -4371,19 +5439,19 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, { schema_version: MATERIAL_CATALOG_VERSION, items: searchCatalog({ query: url.searchParams.get("q") || "", category: url.searchParams.get("category") || undefined, style_tag: url.searchParams.get("style_tag") || undefined }).filter((item) => item.type === type) });
     }
     const budgetMapMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/budget-map$/);
-    if (req.method === "POST" && budgetMapMatch) { assertWriteAccess(req); const projectId = decodeURIComponent(budgetMapMatch[1]); assertStyleMatchCaseAuthorization(projectId, ctx); const payload = await readBody(req); return send(req, res, 200, { stylematch_project_id: projectId, ...mapBudget(payload.selections, payload.budget) }); }
+    if (req.method === "POST" && budgetMapMatch) { assertWriteOrVerifiedMember(req); const projectId = decodeURIComponent(budgetMapMatch[1]); assertStyleMatchCaseAuthorization(projectId, ctx); const payload = await readBody(req); return send(req, res, 200, { stylematch_project_id: projectId, ...mapBudget(payload.selections, payload.budget) }); }
     const proposalSnapshotMatch = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/proposal-snapshots$/);
     if (req.method === "GET" && proposalSnapshotMatch) {
       const projectId = decodeURIComponent(proposalSnapshotMatch[1]);
       return send(req, res, 200, { schema_version: PROPOSAL_SNAPSHOT_SCHEMA_VERSION, proposals: listProposalSnapshots(projectId, ctx) });
     }
     if (req.method === "POST" && proposalSnapshotMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "proposal_snapshot_create");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "proposal_snapshot_create");
       return send(req, res, 201, createProposalSnapshot(decodeURIComponent(proposalSnapshotMatch[1]), await readBody(req), ctx));
     }
     const proposalSnapshotApproveMatch = url.pathname.match(/^\/api\/v1\/stylematch\/proposal-snapshots\/([^/]+)\/approve$/);
     if (req.method === "POST" && proposalSnapshotApproveMatch) {
-      assertWriteAccess(req); assertMemberTier(ctx, ["headquarter", "dealer"], "proposal_snapshot_approve");
+      if (!assertWriteOrVerifiedMember(req)) assertMemberTier(ctx, ["headquarter", "dealer"], "proposal_snapshot_approve");
       return send(req, res, 200, approveProposalSnapshot(decodeURIComponent(proposalSnapshotApproveMatch[1]), await readBody(req), ctx));
     }
     const handoffV2Match = url.pathname.match(/^\/api\/v1\/stylematch\/projects\/([^/]+)\/governance-handoffs\/v2$/);

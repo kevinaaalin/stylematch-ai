@@ -13,8 +13,73 @@ import {
 export const VIDEOMCP_BACKEND = "interior-restyle-colab";
 export const DAILY_RENDER_LIMIT = 10;
 export const TRIAL_BUDGET_TOTAL_CAP = 200.0;
+export const DAILY_LIMIT_ENV = "STYLEMATCH_VIDEOMCP_DAILY_LIMIT";
+export const TRIAL_BUDGET_CAP_ENV = "STYLEMATCH_VIDEOMCP_TRIAL_BUDGET_CAP";
 export const CONSERVATIVE_JOB_MAX_UNITS = 5.0;
-export const DEFAULT_DAV_SOCKET_PATH = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || (existsSync("/usr/local/bin/vgpumcp-client") ? "/run/stylematch-ai/dav.sock" : null);
+
+export function resolveDailyRenderLimit(env = process.env) {
+  const raw = env?.[DAILY_LIMIT_ENV];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DAILY_RENDER_LIMIT;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : DAILY_RENDER_LIMIT;
+}
+
+export function resolveTrialBudgetCap(env = process.env) {
+  const raw = env?.[TRIAL_BUDGET_CAP_ENV];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return TRIAL_BUDGET_TOTAL_CAP;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : TRIAL_BUDGET_TOTAL_CAP;
+}
+export const DEFAULT_VGPU_CLIENT_BIN = "/usr/local/bin/vgpumcp-client";
+export const BLOCKED_VGPU_ACCOUNTS = new Set(["miatlab.api"]);
+export const VIDEOMCP_PRE_S1_FAILOVER_CODES = new Set([
+  "VMCP_INSUFFICIENT_CREDITS",
+  "VMCP_ACCOUNT_COOLDOWN_ACTIVE",
+  "VMCP_ACCOUNT_COOLDOWN",
+  "VMCP_CREDENTIAL_EXPIRED",
+  "VMCP_CREDENTIAL_INVALID",
+  "VMCP_OAUTH_REFRESH_FAILED",
+  "VMCP_ACCOUNT_NOT_AUTHORIZED",
+  "VMCP_ACCOUNT_UNKNOWN",
+  "VGPU_CLIENT_ACCOUNT_NOT_FOUND",
+]);
+
+export function resolveVgpuClientBin(env = process.env) {
+  const configured = String(env?.VGPU_CLIENT_BIN || "").trim();
+  return configured || DEFAULT_VGPU_CLIENT_BIN;
+}
+
+export function resolveVideoMcpAccountPriority(env = process.env) {
+  const rawPriority = typeof env?.VGPU_CLIENT_ACCOUNT_PRIORITY === "string"
+    ? env.VGPU_CLIENT_ACCOUNT_PRIORITY.trim()
+    : "";
+  if (rawPriority) {
+    const items = rawPriority.split(",").map((s) => s.trim()).filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    for (const item of items) {
+      const normalized = item.toLowerCase();
+      if (BLOCKED_VGPU_ACCOUNTS.has(normalized)) continue;
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      out.push(item);
+    }
+    if (!out.length) {
+      throw adapterError("No permitted vgpumcp account is configured (miatlab.api is blocked).", "VGPU_ACCOUNT_BLOCKED", 500);
+    }
+    return out;
+  }
+  const single = typeof env?.VGPU_CLIENT_ACCOUNT === "string" ? env.VGPU_CLIENT_ACCOUNT.trim() : "";
+  if (single) {
+    if (BLOCKED_VGPU_ACCOUNTS.has(single.toLowerCase())) {
+      throw adapterError("Account miatlab.api is blocked.", "VGPU_ACCOUNT_BLOCKED", 500);
+    }
+    return [single];
+  }
+  return ["raw.sob.com.tw"];
+}
+
+export const DEFAULT_DAV_SOCKET_PATH = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || (existsSync(resolveVgpuClientBin()) ? "/run/stylematch-ai/dav.sock" : null);
 export const CANVAS_POLICY = Object.freeze({ multiple: 64, minPixels: 786432, maxPixels: 1310720 });
 export const QUOTA_TIME_ZONE = "Asia/Taipei";
 export const RENDER_MEMBER_TIERS = Object.freeze(["headquarter", "dealer", "certified_member"]);
@@ -167,7 +232,7 @@ export function assertRenderIdentity(ctx, { authenticated }) {
   return userId;
 }
 
-export function createDailyQuotaStore(db, { limit = DAILY_RENDER_LIMIT, clock = () => new Date() } = {}) {
+export function createDailyQuotaStore(db, { limit = resolveDailyRenderLimit(), clock = () => new Date() } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS stylematch_video_daily_quota (
       quota_day TEXT PRIMARY KEY,
@@ -206,7 +271,7 @@ export function createDailyQuotaStore(db, { limit = DAILY_RENDER_LIMIT, clock = 
   };
 }
 
-export function createTrialBudgetStore(db, { totalCap = TRIAL_BUDGET_TOTAL_CAP, conservativeJobMax = CONSERVATIVE_JOB_MAX_UNITS, clock = () => new Date() } = {}) {
+export function createTrialBudgetStore(db, { totalCap = resolveTrialBudgetCap(), conservativeJobMax = CONSERVATIVE_JOB_MAX_UNITS, clock = () => new Date() } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS stylematch_trial_budget (
       budget_id TEXT PRIMARY KEY,
@@ -220,7 +285,7 @@ export function createTrialBudgetStore(db, { totalCap = TRIAL_BUDGET_TOTAL_CAP, 
   db.prepare(`
     INSERT INTO stylematch_trial_budget (budget_id, total_cap, spent_units, reserved_units, updated_at)
     VALUES ('global_trial', ?, 0.0, 0.0, ?)
-    ON CONFLICT(budget_id) DO NOTHING
+    ON CONFLICT(budget_id) DO UPDATE SET total_cap = excluded.total_cap, updated_at = excluded.updated_at
   `).run(totalCap, at);
 
   return {
@@ -369,8 +434,8 @@ export function createWebDavSocketClient({ davSocketPath = DEFAULT_DAV_SOCKET_PA
 }
 
 /** The registered stdio command of the `videomcp` MCP app; fails loud when it is absent or disabled. */
-export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH) {
-  const envCmd = process.env.VIDEOMCP_COMMAND || process.env.VGPU_CLIENT_COMMAND;
+export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH, { account, env = process.env } = {}) {
+  const envCmd = env.VIDEOMCP_COMMAND || env.VGPU_CLIENT_COMMAND;
   if (envCmd) {
     try {
       const parsed = JSON.parse(envCmd);
@@ -379,20 +444,25 @@ export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH) {
       return envCmd.split(/\s+/).filter(Boolean);
     }
   }
-  if (existsSync("/usr/local/bin/vgpumcp-client")) {
-    const accountsRoot = process.env.VGPU_CLIENT_ACCOUNTS_ROOT || "/opt/stylematch-ai/config/accounts";
-    const ca = process.env.VGPU_CLIENT_CA || "/opt/stylematch-ai/config/server-ca.pem";
-    const server = process.env.VGPU_CLIENT_SERVER || "https://192.168.100.141:8100/mcp";
-    const davSocket = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || "/run/stylematch-ai/dav.sock";
-    const account = process.env.VGPU_CLIENT_ACCOUNT || "raw.sob.com.tw";
+  const explicitBin = String(env.VGPU_CLIENT_BIN || "").trim();
+  const clientBin = resolveVgpuClientBin(env);
+  if (explicitBin || existsSync(clientBin)) {
+    const accountsRoot = env.VGPU_CLIENT_ACCOUNTS_ROOT || "/opt/stylematch-ai/config/accounts";
+    const ca = env.VGPU_CLIENT_CA || "/opt/stylematch-ai/config/server-ca.pem";
+    const server = env.VGPU_CLIENT_SERVER || "https://192.168.100.141:8100/mcp";
+    const davSocket = env.STYLEMATCH_VGPUMCP_DAV_SOCKET || env.VGPU_CLIENT_DAV_SOCKET || "/run/stylematch-ai/dav.sock";
+    const selectedAccount = account ? String(account).trim() : resolveVideoMcpAccountPriority(env)[0];
+    if (!selectedAccount || BLOCKED_VGPU_ACCOUNTS.has(selectedAccount.toLowerCase())) {
+      throw adapterError("Account miatlab.api is blocked.", "VGPU_ACCOUNT_BLOCKED", 500);
+    }
     return [
-      "/usr/local/bin/vgpumcp-client",
+      clientBin,
       "stdio",
       "--accounts-root", accountsRoot,
       "--ca", ca,
       "--server", server,
       "--dav-socket", davSocket,
-      "--account", account
+      "--account", selectedAccount
     ];
   }
   let registry;
@@ -422,6 +492,8 @@ export function createStdioMcpClient({ command, timeouts = {}, spawnOptions = {}
   const runTimeout = timeouts.run ?? RUN_TOOL_TIMEOUT_MS;
   let child = null;
   let ready = null;
+  let initialized = false;
+  let stderrTail = "";
   let nextId = 1;
   let buffer = "";
   const pending = new Map();
@@ -460,19 +532,34 @@ export function createStdioMcpClient({ command, timeouts = {}, spawnOptions = {}
   }
   function start() {
     const [file, ...args] = command || resolveVideoMcpCommand();
+    initialized = false;
+    stderrTail = "";
     child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], ...spawnOptions });
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", onData);
-    child.stderr.on("data", () => undefined);
+    child.stderr.on("data", (chunk) => {
+      stderrTail = `${stderrTail}${chunk.toString("utf8")}`.slice(-2000);
+    });
     const lost = (cause) => {
-      child = null; ready = null; buffer = "";
+      const wasInitialized = initialized;
+      const stderrCopy = stderrTail;
+      child = null; ready = null; initialized = false; buffer = "";
+      if (!wasInitialized) {
+        const codeMatch = stderrCopy.match(/\b(VGPU_CLIENT_[A-Z0-9_]+|VMCP_[A-Z0-9_]+)\b/);
+        failAll(adapterError("videomcp stdio bridge failed during initialize.", "VIDEOMCP_UNAVAILABLE", 503, {
+          outcome_class: "not-run",
+          vmcp_code: codeMatch ? codeMatch[1] : null,
+          cause,
+        }));
+        return;
+      }
       failAll(adapterError("videomcp stdio bridge exited.", "VIDEOMCP_INDETERMINATE", 502, { outcome_class: "indeterminate", cause }));
     };
     child.on("exit", (code, signal) => lost(`exit ${code ?? signal}`));
     child.on("error", (error) => lost(error.message));
     ready = rpc("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "stylematch-local-api", version: "1.0.0" } }, defaultTimeout,
       () => adapterError("videomcp initialize timed out.", "VIDEOMCP_UNAVAILABLE", 503, { outcome_class: "not-run" }))
-      .then(() => { send({ jsonrpc: "2.0", method: "notifications/initialized" }); });
+      .then(() => { initialized = true; send({ jsonrpc: "2.0", method: "notifications/initialized" }); });
     ready.catch(() => { if (child) child.kill(); });
     return ready;
   }
@@ -500,12 +587,40 @@ export function createVideoMcpAdapter(db, options = {}) {
   const dataDir = resolve(options.dataDir || ".");
   // videomcp exports verified images only here (videomcp src/colab/pipeline.ts exportVerifiedImage).
   const exportDir = resolve(options.exportDir || join(homedir(), "Pictures", "videomcp"));
-  const client = options.callTool ? null : createStdioMcpClient({ command: options.command, timeouts: options.timeouts });
-  const callTool = options.callTool || ((name, body) => client.callTool(name, body));
+  const configuredAccounts = Array.isArray(options.accountPriority) && options.accountPriority.length
+    ? options.accountPriority.map((a) => String(a).trim()).filter((a) => a && !BLOCKED_VGPU_ACCOUNTS.has(a.toLowerCase()))
+    : resolveVideoMcpAccountPriority();
+  if (!configuredAccounts.length) {
+    throw adapterError("No permitted vgpumcp account is configured (miatlab.api is blocked).", "VGPU_ACCOUNT_BLOCKED", 500);
+  }
+  const accountList = configuredAccounts;
+  const singleClient = !options.callTool && options.command
+    ? createStdioMcpClient({ command: options.command, timeouts: options.timeouts })
+    : null;
+  const clientsByAccount = new Map();
+  function clientForAccount(account) {
+    if (singleClient) return singleClient;
+    const key = account || accountList[0];
+    if (!clientsByAccount.has(key)) {
+      clientsByAccount.set(key, createStdioMcpClient({
+        command: resolveVideoMcpCommand(MCP_APPS_PATH, { account: key }),
+        timeouts: options.timeouts,
+      }));
+    }
+    return clientsByAccount.get(key);
+  }
+  const callToolForAccount = (account, name, body) => (
+    options.callTool
+      ? options.callTool(name, body, { account: account || accountList[0] })
+      : clientForAccount(account || accountList[0]).callTool(name, body)
+  );
+  const callTool = (name, body) => callToolForAccount(accountList[0], name, body);
   const runEnabled = options.runEnabled ?? process.env[RUN_ENABLED_ENV] === "true";
   const quota = createDailyQuotaStore(db, options.quota);
   const trialBudget = options.trialBudgetStore || createTrialBudgetStore(db, options.trialBudget);
-  const davSocketPath = options.davSocketPath || DEFAULT_DAV_SOCKET_PATH;
+  const davSocketPath = options.davSocketPath !== undefined
+    ? options.davSocketPath
+    : (process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || (existsSync(resolveVgpuClientBin()) ? "/run/stylematch-ai/dav.sock" : null));
   const webdavClient = options.webdavClient || (davSocketPath ? createWebDavSocketClient({ davSocketPath }) : null);
   const conservativeJobMax = Number(options.conservativeJobMaxUnits) || CONSERVATIVE_JOB_MAX_UNITS;
   const anonymousTrialEnabled = options.anonymousTrial !== false;
@@ -557,8 +672,76 @@ export function createVideoMcpAdapter(db, options = {}) {
     ["render_mode", "TEXT"],
     ["mask_path", "TEXT"],
     ["mask_sha256", "TEXT"],
+    ["client_account", "TEXT"],
+    ["create_spec", "TEXT"],
   ]) {
     if (!renderColumns.has(name)) db.exec(`ALTER TABLE stylematch_video_render_jobs ADD COLUMN ${name} ${definition}`);
+  }
+
+  function extractErrorCode(errOrResult) {
+    if (!errOrResult) return null;
+    const candidates = [
+      errOrResult.details?.result?.code,
+      errOrResult.details?.vmcp_code,
+      errOrResult.code,
+    ];
+    return candidates.find((code) => code && VIDEOMCP_PRE_S1_FAILOVER_CODES.has(code))
+      || candidates.find(Boolean)
+      || null;
+  }
+  function isPreS1FailoverCandidate(errOrResult) {
+    if (!errOrResult) return false;
+    const outcomeClass = errOrResult.details?.outcome_class || errOrResult.status;
+    if (outcomeClass === "indeterminate") return false;
+    if (errOrResult.code === "VIDEOMCP_TIMEOUT" || errOrResult.code === "VIDEOMCP_INDETERMINATE") return false;
+    const code = extractErrorCode(errOrResult);
+    return Boolean(code && VIDEOMCP_PRE_S1_FAILOVER_CODES.has(code));
+  }
+  async function submitCreateForAccount(acct, { renderId, staging, normalizedPath, maskPath, promptFiltered, negativeFiltered, denoiseList, renderSettings, execTimeoutSeconds, seed, maskExpectedSha }) {
+    let referenceImages = [normalizedPath];
+    let maskImage = staging ? maskPath : null;
+    let davInputPath = null;
+    if (webdavClient) {
+      let prefix = webdavClient.getDavPrefix();
+      try {
+        const ws = await callToolForAccount(acct, "vgpumcp_cache_provision", {});
+        if (ws?.data?.dav_path) {
+          prefix = ws.data.dav_path;
+          webdavClient.setDavPrefix(prefix);
+        }
+      } catch {
+        // Provisioning not supported or already provisioned
+      }
+      const relPath = `inputs/${renderId}.png`;
+      davInputPath = prefix ? `${prefix}${relPath}` : relPath;
+      await webdavClient.putInput(davInputPath, readFileSync(normalizedPath));
+      referenceImages = [relPath];
+      if (staging && maskPath) {
+        const maskRel = `inputs/${renderId}_mask.png`;
+        await webdavClient.putInput(prefix ? `${prefix}${maskRel}` : maskRel, readFileSync(maskPath));
+        maskImage = maskRel;
+      }
+    }
+
+    const result = await callToolForAccount(acct, "video_job_create", {
+      backend: staging ? STAGING_BACKEND : VIDEOMCP_BACKEND,
+      gpu_shape: "L4",
+      reference_images: referenceImages,
+      ...(staging ? { mask_image: maskImage } : {}),
+      clips: denoiseList.map((denoise) => ({ prompt: promptFiltered, negative_prompt: negativeFiltered, denoise, ...(seed == null ? {} : { seed }) })),
+      render: renderSettings,
+      exec_timeout_seconds: execTimeoutSeconds,
+      high_memory: false,
+    });
+    if (staging && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
+      throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
+    }
+    const data = requireOk(result, "job creation");
+    const jobId = data.job_id;
+    if (staging && maskExpectedSha && data.mask?.sha256 !== maskExpectedSha) {
+      throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId, expected: maskExpectedSha, served: data.mask ?? null });
+    }
+    return { result, jobId, davInputPath };
   }
 
   const now = () => new Date().toISOString();
@@ -619,11 +802,12 @@ export function createVideoMcpAdapter(db, options = {}) {
     quota,
     trialBudget,
     capabilities() {
+      const quotaSnapshot = quota.inspect();
       return {
         backend: VIDEOMCP_BACKEND,
-        daily_limit: DAILY_RENDER_LIMIT,
+        daily_limit: quotaSnapshot.limit,
         quota_time_zone: QUOTA_TIME_ZONE,
-        quota: quota.inspect(),
+        quota: quotaSnapshot,
         trial_budget: trialBudget.inspect(),
         anonymous_trial_enabled: anonymousTrialEnabled,
         authentication_required: !anonymousTrialEnabled,
@@ -673,15 +857,18 @@ export function createVideoMcpAdapter(db, options = {}) {
       const isStaging = payload.mode === "staging";
       if (isStaging) assertStagingEnabled();
 
-      // Check trial budget before creating job
-      const budgetState = trialBudget.inspect();
-      if (!budgetState.can_cover_job) {
-        throw adapterError(
-          "全站試用預算剩餘額度不足以支付單次彩現上限，新生成已暫停。",
-          "TRIAL_BUDGET_EXHAUSTED",
-          429,
-          budgetState
-        );
+      // Check trial budget before creating job (authenticated internal pipeline may bypass public trial cap)
+      const bypassBudget = auth?.bypassTrialBudget === true;
+      if (!bypassBudget) {
+        const budgetState = trialBudget.inspect();
+        if (!budgetState.can_cover_job) {
+          throw adapterError(
+            "全站試用預算剩餘額度不足以支付單次彩現上限，新生成已暫停。",
+            "TRIAL_BUDGET_EXHAUSTED",
+            429,
+            budgetState
+          );
+        }
       }
 
       const renderId = `render_${randomUUID()}`;
@@ -717,62 +904,74 @@ export function createVideoMcpAdapter(db, options = {}) {
       audit(renderId, "video.prompt.filtered", ctx, { removed: [...prompt.removed, ...negative.removed] });
       audit(renderId, "video.prompt.composed", ctx, { style_id: composed.style_id, room_key: composed.room_key, mode: renderMode, denoise: denoiseList, render: renderSettings, ...(staging ? { mask_sha256: staging.mask.sha256, mask_coverage: staging.mask.coverage } : {}) });
 
-      let referenceImages = [normalizedPath];
-      let maskImage = staging ? staging.path : null;
-      let davInputPath = null;
-      if (webdavClient) {
-        let prefix = webdavClient.getDavPrefix();
-        try {
-          const ws = await callTool("vgpumcp_cache_provision", {});
-          if (ws?.data?.dav_path) {
-            prefix = ws.data.dav_path;
-            webdavClient.setDavPrefix(prefix);
-          }
-        } catch {
-          // Provisioning not supported or already provisioned
-        }
-        const relPath = `inputs/${renderId}.png`;
-        davInputPath = prefix ? `${prefix}${relPath}` : relPath;
-        await webdavClient.putInput(davInputPath, readFileSync(normalizedPath));
-        referenceImages = [relPath];
-        if (staging) {
-          const maskRel = `inputs/${renderId}_mask.png`;
-          await webdavClient.putInput(prefix ? `${prefix}${maskRel}` : maskRel, readFileSync(staging.path));
-          maskImage = maskRel;
-        }
-      }
-
+      const execTimeoutSeconds = staging ? staging.exec_timeout_seconds : (payload.exec_timeout_seconds || 1800);
+      const createSpec = {
+        denoiseList,
+        renderSettings,
+        execTimeoutSeconds,
+        seed: payload.seed ?? null,
+      };
       let result;
-      try {
-        result = await callTool("video_job_create", {
-          backend: staging ? STAGING_BACKEND : VIDEOMCP_BACKEND, gpu_shape: "L4", reference_images: referenceImages,
-          ...(staging ? { mask_image: maskImage } : {}),
-          clips: denoiseList.map((denoise) => ({ prompt: prompt.filtered, negative_prompt: negative.filtered, denoise, ...(payload.seed == null ? {} : { seed: payload.seed }) })),
-          render: renderSettings, exec_timeout_seconds: staging ? staging.exec_timeout_seconds : (payload.exec_timeout_seconds || 1800), high_memory: false,
-        });
-      } catch (error) {
-        audit(renderId, "video.job.create_failed", ctx, { error: error.message, code: error.code, details: error.details });
-        throw adapterError(`videomcp job creation failed: ${error.message}`, error.code || "VIDEOMCP_CREATE_FAILED", error.status || 502, { outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message });
-      }
-      if (staging && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
-        audit(renderId, "video.job.create_refused", ctx, { code: result.code, message: result.message ?? null, details: result.data ?? null });
-        throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
-      }
-      const data = requireOk(result, "job creation");
-      const jobId = data.job_id;
-      // The staged mask must be the exact bytes the user approved; vgpumcp echoes its digest in data.mask.
-      if (staging && data.mask?.sha256 !== staging.mask.sha256) {
-        audit(renderId, "video.job.mask_digest_mismatch", ctx, { videomcp_job_id: jobId, expected: staging.mask.sha256, served: data.mask ?? null });
-        throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId });
+      let jobId;
+      let davInputPath = null;
+      let activeAccount = accountList[0];
+      for (let accountIdx = 0; accountIdx < accountList.length; accountIdx += 1) {
+        const acct = accountList[accountIdx];
+        activeAccount = acct;
+        try {
+          const submitted = await submitCreateForAccount(acct, {
+            renderId,
+            staging,
+            normalizedPath,
+            maskPath: staging?.path ?? null,
+            promptFiltered: prompt.filtered,
+            negativeFiltered: negative.filtered,
+            denoiseList,
+            renderSettings,
+            execTimeoutSeconds,
+            seed: payload.seed,
+            maskExpectedSha: staging?.mask?.sha256 ?? null,
+          });
+          result = submitted.result;
+          jobId = submitted.jobId;
+          davInputPath = submitted.davInputPath;
+          break;
+        } catch (error) {
+          if (error?.code === "VIDEO_MASK_DIGEST_MISMATCH") {
+            audit(renderId, "video.job.mask_digest_mismatch", ctx, error.details || {});
+            throw error;
+          }
+          if (staging && STAGING_REFUSAL_MESSAGES[error?.code]) {
+            audit(renderId, "video.job.create_refused", ctx, { code: error.code, message: error.details?.vmcp_message ?? error.message });
+            throw error;
+          }
+          const rawOutcome = error?.details?.result;
+          const canFailover = accountIdx + 1 < accountList.length && (isPreS1FailoverCandidate(error) || isPreS1FailoverCandidate(rawOutcome));
+          if (canFailover) {
+            const failCode = extractErrorCode(rawOutcome) || extractErrorCode(error);
+            audit(renderId, "video.account.failover", ctx, {
+              stage: "create",
+              from: acct,
+              to: accountList[accountIdx + 1],
+              code: failCode,
+            });
+            continue;
+          }
+          if (error?.code === "VIDEOMCP_REFUSED") {
+            throw error;
+          }
+          audit(renderId, "video.job.create_failed", ctx, { error: error.message, code: error.code, details: error.details });
+          throw adapterError(`videomcp job creation failed: ${error.message}`, error.code || "VIDEOMCP_CREATE_FAILED", error.status || 502, { outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message });
+        }
       }
       const at = now();
       const capabilityToken = generateCapabilityToken();
 
       db.prepare(`INSERT INTO stylematch_video_render_jobs
-        (render_id,videomcp_job_id,user_id,tenant_id,project_id,status,normalized_image_path,prompt,negative_prompt,removed_terms,quota_day,backend_result,trace_id,capability_token,reserved_units,webdav_input_path,render_mode,mask_path,mask_sha256,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(renderId, jobId, effectiveUserId, effectiveTenantId, payload.project_id || null, "awaiting_authorization", normalizedPath, prompt.filtered, negative.filtered, JSON.stringify([...prompt.removed, ...negative.removed]), null, JSON.stringify(result), ctx.trace_id || `tr_${Date.now()}`, capabilityToken, 0.0, davInputPath, renderMode, staging?.path ?? null, staging?.mask.sha256 ?? null, at, at);
-      audit(renderId, "video.job.created", ctx, { videomcp_job_id: jobId, capability_token: capabilityToken });
+        (render_id,videomcp_job_id,user_id,tenant_id,project_id,status,normalized_image_path,prompt,negative_prompt,removed_terms,quota_day,backend_result,trace_id,capability_token,reserved_units,webdav_input_path,render_mode,mask_path,mask_sha256,client_account,create_spec,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(renderId, jobId, effectiveUserId, effectiveTenantId, payload.project_id || null, "awaiting_authorization", normalizedPath, prompt.filtered, negative.filtered, JSON.stringify([...prompt.removed, ...negative.removed]), null, JSON.stringify(result), ctx.trace_id || `tr_${Date.now()}`, capabilityToken, 0.0, davInputPath, renderMode, staging?.path ?? null, staging?.mask.sha256 ?? null, activeAccount, JSON.stringify(createSpec), at, at);
+      audit(renderId, "video.job.created", ctx, { videomcp_job_id: jobId, capability_token: capabilityToken, client_account: activeAccount });
       return {
         render_id: renderId,
         capability_token: capabilityToken,
@@ -792,62 +991,122 @@ export function createVideoMcpAdapter(db, options = {}) {
       if (row.status !== "awaiting_authorization") throw adapterError("Video render is not awaiting authorization.", "VIDEO_RENDER_STATE_INVALID", 409, { status: row.status });
 
       let quotaReservation = null;
-      if (options.quota || !optionsCall.bypassDailyQuota) {
+      if (!optionsCall.bypassDailyQuota) {
         try { quotaReservation = quota.reserve(); } catch (error) {
           audit(renderId, "video.quota.refused", ctx, { code: error.code, ...error.details });
           throw error;
         }
       }
       let budgetReservation;
-      try {
-        budgetReservation = trialBudget.reserve(conservativeJobMax);
-      } catch (error) {
-        if (quotaReservation) quota.release(quotaReservation.day);
-        audit(renderId, "video.budget.refused", ctx, { code: error.code, ...error.details });
-        throw error;
+      if (optionsCall.bypassTrialBudget === true) {
+        budgetReservation = { reserved_amount: 0, remaining_units: trialBudget.inspect().remaining_units };
+      } else {
+        try {
+          budgetReservation = trialBudget.reserve(conservativeJobMax);
+        } catch (error) {
+          if (quotaReservation) quota.release(quotaReservation.day);
+          audit(renderId, "video.budget.refused", ctx, { code: error.code, ...error.details });
+          throw error;
+        }
       }
       audit(renderId, "video.budget.reserved", ctx, { budget: budgetReservation, quota: quotaReservation });
       db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=? WHERE render_id=?").run(budgetReservation.reserved_amount, renderId);
 
+      const initialAccount = row.client_account || accountList[0];
+      const startIndex = Math.max(0, accountList.indexOf(initialAccount));
+      let activeJobId = row.videomcp_job_id;
+      let activeAccount = initialAccount;
+      let parsedSpec = null;
+      try {
+        parsedSpec = row.create_spec ? JSON.parse(row.create_spec) : null;
+      } catch {
+        parsedSpec = null;
+      }
+
       let requestData;
       let runResult;
-      let runAttempted = false;
-      try {
-        requestData = requireOk(await callTool("video_consent_request", { job_id: row.videomcp_job_id }), "consent request");
-        if (row.render_mode === "staging") assertStagingDisclosure(requestData.disclosure, row);
-        const grantData = requireOk(await callTool("video_consent_grant", { request_id: requestData.request_id }), "consent grant");
-        runAttempted = true;
-        runResult = await callTool("video_job_run", { job_id: row.videomcp_job_id, consent_token: grantData.token });
-        if (runResult?.status !== "ok") throw adapterError("videomcp run was refused.", runResult?.code || "VIDEOMCP_RUN_REFUSED", 502, { result: runResult });
-      } catch (error) {
-        // A transport failure/timeout on video_job_run is unknown, not refused: keep the reservation.
-        // Refused (quota returned): failed before video_job_run, a ToolResult refusal from it, or a bridge error that
-        // never reached the daemon (outcome_class not-run). A timeout/lost bridge on video_job_run stays unknown.
-        const refused = !runAttempted || runResult !== undefined || error.details?.outcome_class === "not-run";
-        if (refused) {
-          trialBudget.release(budgetReservation.reserved_amount);
-          if (quotaReservation) quota.release(quotaReservation.day);
-          db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=0 WHERE render_id=?").run(renderId);
+      for (let accountIdx = startIndex; accountIdx < accountList.length; accountIdx += 1) {
+        const acct = accountList[accountIdx];
+        activeAccount = acct;
+        requestData = undefined;
+        runResult = undefined;
+        let runAttempted = false;
+        try {
+          if (accountIdx > startIndex) {
+            const isStaging = row.render_mode === "staging";
+            const spec = parsedSpec || {
+              denoiseList: [selectRenderStrength(row.render_mode || "restyle").denoise],
+              renderSettings: selectRenderStrength(row.render_mode || "restyle").render,
+              execTimeoutSeconds: isStaging ? 600 : 1800,
+              seed: null,
+            };
+            const recreated = await submitCreateForAccount(acct, {
+              renderId,
+              staging: isStaging,
+              normalizedPath: row.normalized_image_path,
+              maskPath: row.mask_path || null,
+              promptFiltered: row.prompt,
+              negativeFiltered: row.negative_prompt,
+              denoiseList: spec.denoiseList,
+              renderSettings: spec.renderSettings,
+              execTimeoutSeconds: spec.execTimeoutSeconds,
+              seed: spec.seed,
+              maskExpectedSha: row.mask_sha256 || null,
+            });
+            activeJobId = recreated.jobId;
+            db.prepare("UPDATE stylematch_video_render_jobs SET videomcp_job_id=?,client_account=?,webdav_input_path=?,updated_at=? WHERE render_id=?")
+              .run(activeJobId, acct, recreated.davInputPath, now(), renderId);
+          }
+
+          requestData = requireOk(await callToolForAccount(acct, "video_consent_request", { job_id: activeJobId }), "consent request");
+          if (row.render_mode === "staging") assertStagingDisclosure(requestData.disclosure, row);
+          const grantData = requireOk(await callToolForAccount(acct, "video_consent_grant", { request_id: requestData.request_id }), "consent grant");
+          runAttempted = true;
+          runResult = await callToolForAccount(acct, "video_job_run", { job_id: activeJobId, consent_token: grantData.token });
+          if (runResult?.status !== "ok") throw adapterError("videomcp run was refused.", runResult?.code || "VIDEOMCP_RUN_REFUSED", 502, { result: runResult });
+          break;
+        } catch (error) {
+          // A transport failure/timeout on video_job_run is unknown, not refused: keep the reservation.
+          // Refused (quota returned): failed before video_job_run, a ToolResult refusal from it, or a bridge error that
+          // never reached the daemon (outcome_class not-run). A timeout/lost bridge on video_job_run stays unknown.
+          const refused = !runAttempted || runResult !== undefined || error.details?.outcome_class === "not-run";
+          const canFailover = refused && accountIdx + 1 < accountList.length && (isPreS1FailoverCandidate(runResult) || isPreS1FailoverCandidate(error));
+          if (canFailover) {
+            const failCode = extractErrorCode(runResult) || extractErrorCode(error);
+            audit(renderId, "video.account.failover", ctx, {
+              stage: "authorize_and_run",
+              from: acct,
+              to: accountList[accountIdx + 1],
+              code: failCode,
+            });
+            continue;
+          }
+          if (refused) {
+            trialBudget.release(budgetReservation.reserved_amount);
+            if (quotaReservation) quota.release(quotaReservation.day);
+            db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=0 WHERE render_id=?").run(renderId);
+          }
+          const requestId = requestData?.request_id ?? null;
+          const accountId = requestData?.disclosure?.account_id ?? null;
+          const newStatus = refused ? "awaiting_authorization" : "unknown";
+          db.prepare("UPDATE stylematch_video_render_jobs SET status=?,quota_day=?,request_id=?,account_id=?,backend_result=?,updated_at=? WHERE render_id=?")
+            .run(newStatus, refused ? null : (quotaReservation?.day || null), requestId, accountId, JSON.stringify(error.details || { message: error.message }), now(), renderId);
+          audit(renderId, refused ? "video.job.run_refused" : "video.job.run_unknown", ctx, {
+            code: error.code,
+            request_id: requestId,
+            account: accountId,
+            client_account: acct,
+            budget_released: refused,
+            reserved_held: !refused,
+            details: error.details || null
+          });
+          throw error;
         }
-        const requestId = requestData?.request_id ?? null;
-        const accountId = requestData?.disclosure?.account_id ?? null;
-        const newStatus = refused ? "awaiting_authorization" : "unknown";
-        db.prepare("UPDATE stylematch_video_render_jobs SET status=?,quota_day=?,request_id=?,account_id=?,backend_result=?,updated_at=? WHERE render_id=?")
-          .run(newStatus, refused ? null : (quotaReservation?.day || null), requestId, accountId, JSON.stringify(error.details || { message: error.message }), now(), renderId);
-        audit(renderId, refused ? "video.job.run_refused" : "video.job.run_unknown", ctx, {
-          code: error.code,
-          request_id: requestId,
-          account: accountId,
-          budget_released: refused,
-          reserved_held: !refused,
-          details: error.details || null
-        });
-        throw error;
       }
       const accountId = requestData.disclosure?.account_id ?? null;
-      db.prepare("UPDATE stylematch_video_render_jobs SET status='running',quota_day=?,request_id=?,account_id=?,backend_result=?,updated_at=? WHERE render_id=?")
-        .run(quotaReservation?.day || null, requestData.request_id, accountId, JSON.stringify(runResult), now(), renderId);
-      audit(renderId, "video.job.run_authorized", ctx, { request_id: requestData.request_id, account: accountId, max_cost_units: requestData.disclosure?.max_cost_units ?? null, budget: budgetReservation, run: runResult });
+      db.prepare("UPDATE stylematch_video_render_jobs SET status='running',quota_day=?,request_id=?,account_id=?,client_account=?,backend_result=?,updated_at=? WHERE render_id=?")
+        .run(quotaReservation?.day || null, requestData.request_id, accountId, activeAccount, JSON.stringify(runResult), now(), renderId);
+      audit(renderId, "video.job.run_authorized", ctx, { request_id: requestData.request_id, account: accountId, client_account: activeAccount, max_cost_units: requestData.disclosure?.max_cost_units ?? null, budget: budgetReservation, run: runResult });
       return { render_id: renderId, status: "running", budget: budgetReservation, quota: quotaReservation, disclosure: requestData, backend: runResult };
     },
     async status(renderId, ctx = {}, auth = {}, optionsCall = {}) {
@@ -857,7 +1116,7 @@ export function createVideoMcpAdapter(db, options = {}) {
       if (TERMINAL_STATUSES.has(row.status) || row.status === "awaiting_authorization") return serializeRow(row, { polled: false });
       let result;
       try {
-        result = await callTool("video_job_status", { job_id: row.videomcp_job_id });
+        result = await callToolForAccount(row.client_account || accountList[0], "video_job_status", { job_id: row.videomcp_job_id });
       } catch (error) {
         // Transport failure or timeout: the job's state is unknown, never failed; the next poll resumes.
         markPolled(renderId, "unknown", { transport_error: error.code, details: error.details || null });
@@ -883,7 +1142,7 @@ export function createVideoMcpAdapter(db, options = {}) {
       const spend = receiptData.spend?.data && typeof receiptData.spend.data === "object" ? receiptData.spend.data : null;
       const accountId = receiptData.account_id ?? row.account_id ?? null;
       const actualSpend = spend?.spent_units ?? 0;
-      const reservedUnits = Number(row.reserved_units || conservativeJobMax);
+      const reservedUnits = Number(row.reserved_units || 0);
       const at = now();
       // Settled-once guard: only the transition out of a non-terminal state writes, so the audit row is written exactly once.
       const changed = db.prepare(`UPDATE stylematch_video_render_jobs SET status=?,receipt_code=?,account_id=?,output_path=?,output_sha256=?,actual_cost_units=?,backend_result=?,settled_at=?,updated_at=?
@@ -892,13 +1151,15 @@ export function createVideoMcpAdapter(db, options = {}) {
       if (Number(changed.changes) === 1) {
         let quotaReleased = false;
         if (outcome.status === "completed") {
-          trialBudget.settle(reservedUnits, actualSpend);
+          if (reservedUnits > 0) trialBudget.settle(reservedUnits, actualSpend);
         } else if (["failed", "failed_verification", "low_change"].includes(outcome.status)) {
           // The reservation is always returned; real GPU spend stays booked against the site budget so it is not undercounted.
-          if (actualSpend > 0) {
-            trialBudget.settle(reservedUnits, actualSpend);
-          } else {
-            trialBudget.release(reservedUnits);
+          if (reservedUnits > 0) {
+            if (actualSpend > 0) {
+              trialBudget.settle(reservedUnits, actualSpend);
+            } else {
+              trialBudget.release(reservedUnits);
+            }
           }
           // No usable render: the daily slot goes back so the user can retry the same day.
           if (row.quota_day) { quota.release(row.quota_day); quotaReleased = true; }
@@ -941,7 +1202,11 @@ export function createVideoMcpAdapter(db, options = {}) {
       audit(renderId, "video.job.manual_settled", ctx, { action, reserved, actualSpend });
       return { render_id: renderId, status: action === "spend" ? "settled_manual" : "released_manual", reserved_units: 0 };
     },
-    close() { client?.close(); },
+    close() {
+      singleClient?.close();
+      for (const c of clientsByAccount.values()) c.close();
+      clientsByAccount.clear();
+    },
   };
 
   function ownedRow(renderId, ctx = {}, capabilityToken = null) {
@@ -988,7 +1253,7 @@ export function createVideoMcpAdapter(db, options = {}) {
           if (rowPrefix) webdavClient.setDavPrefix(rowPrefix);
           else if (!webdavClient.getDavPrefix()) {
             try {
-              const ws = await callTool("vgpumcp_cache_provision", {});
+              const ws = await callToolForAccount(row.client_account || accountList[0], "vgpumcp_cache_provision", {});
               if (ws?.data?.dav_path) webdavClient.setDavPrefix(ws.data.dav_path);
             } catch {}
           }

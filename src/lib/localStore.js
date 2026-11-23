@@ -1021,13 +1021,13 @@ export const localStore = {
     return project;
   },
 
-  createTwcidMatch(projectId) {
+  createTwcidMatch(projectId, matchIdOverride = null) {
     const database = readDatabase();
     const project = database.projects.find((item) => item.id === projectId || item.project_id === projectId);
     if (!project) return null;
 
     const traceId = makeTraceId();
-    project.twcid_match_id = project.twcid_match_id || nextTwcidMatchId(database);
+    project.twcid_match_id = matchIdOverride || project.twcid_match_id || nextTwcidMatchId(database);
     project.stage_status = "matched";
     project.match_status = "已媒合 TWCID 會員";
 

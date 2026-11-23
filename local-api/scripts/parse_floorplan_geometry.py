@@ -14,7 +14,70 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFile, ImageOps
-from scipy import ndimage
+try:
+    from scipy import ndimage as _scipy_ndimage
+except ImportError:
+    _scipy_ndimage = None
+
+
+def _binary_closing_2x2(binary: np.ndarray) -> np.ndarray:
+    if _scipy_ndimage is not None:
+        return _scipy_ndimage.binary_closing(binary, structure=np.ones((2, 2), dtype=bool))
+    h, w = binary.shape
+    dilated = binary.copy()
+    if h > 1:
+        dilated[:-1, :] |= binary[1:, :]
+    if w > 1:
+        dilated[:, :-1] |= binary[:, 1:]
+    if h > 1 and w > 1:
+        dilated[:-1, :-1] |= binary[1:, 1:]
+    eroded = dilated.copy()
+    if h > 1:
+        eroded[1:, :] &= dilated[:-1, :]
+    if w > 1:
+        eroded[:, 1:] &= dilated[:, :-1]
+    if h > 1 and w > 1:
+        eroded[1:, 1:] &= dilated[:-1, :-1]
+    return eroded
+
+
+def _find_component_boxes(binary: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+    if _scipy_ndimage is not None:
+        labels, _count = _scipy_ndimage.label(binary)
+        components = _scipy_ndimage.find_objects(labels)
+        boxes = []
+        for label_index, slices in enumerate(components, start=1):
+            if not slices:
+                continue
+            y_slice, x_slice = slices
+            area = int(np.count_nonzero(labels[slices] == label_index))
+            boxes.append((int(x_slice.start), int(y_slice.start), int(x_slice.stop), int(y_slice.stop), area))
+        return boxes
+    h, w = binary.shape
+    visited = np.zeros_like(binary, dtype=bool)
+    ys, xs = np.nonzero(binary)
+    boxes = []
+    for sy, sx in zip(ys.tolist(), xs.tolist()):
+        if visited[sy, sx]:
+            continue
+        stack = [(sy, sx)]
+        visited[sy, sx] = True
+        min_x = max_x = sx
+        min_y = max_y = sy
+        area = 0
+        while stack:
+            cy, cx = stack.pop()
+            area += 1
+            if cx < min_x: min_x = cx
+            if cx > max_x: max_x = cx
+            if cy < min_y: min_y = cy
+            if cy > max_y: max_y = cy
+            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                if 0 <= ny < h and 0 <= nx < w and binary[ny, nx] and not visited[ny, nx]:
+                    visited[ny, nx] = True
+                    stack.append((ny, nx))
+        boxes.append((min_x, min_y, max_x + 1, max_y + 1, area))
+    return boxes
 
 
 PARSER_VERSION = "SS01-local-vision-0.4"
@@ -176,7 +239,7 @@ def parse(path: Path, mm_per_pixel: float, primary_room_name: str) -> dict:
     pixels = np.asarray(image, dtype=np.uint8)
     threshold = min(170, int(np.percentile(pixels, 22)) + 45)
     binary = pixels < threshold
-    binary = ndimage.binary_closing(binary, structure=np.ones((2, 2), dtype=bool))
+    binary = _binary_closing_2x2(binary)
     height, width = binary.shape
     minimum_horizontal = max(24, round(width * 0.08))
     minimum_vertical = max(24, round(height * 0.08))
@@ -257,16 +320,11 @@ def parse(path: Path, mm_per_pixel: float, primary_room_name: str) -> dict:
         "width_mm": round(item["gap_px"] * coordinate_scale), "confidence": 0.46,
         "source": "local_vision", "requires_confirmation": True, "source_bbox_px": item["source_bbox_px"],
     } for index, item in enumerate(openings_px)]
-    labels, component_count = ndimage.label(binary)
-    components = ndimage.find_objects(labels)
     fixtures = []
-    for label_index, slices in enumerate(components, start=1):
-        if not slices: continue
-        y_slice, x_slice = slices
-        component_area = int(np.count_nonzero(labels[slices] == label_index))
-        box_area = (x_slice.stop - x_slice.start) * (y_slice.stop - y_slice.start)
+    for min_x, min_y, max_x, max_y, component_area in _find_component_boxes(binary):
+        box_area = (max_x - min_x) * (max_y - min_y)
         if width * height * 0.0003 <= component_area <= width * height * 0.012 and box_area > 0:
-            fixtures.append({"id": f"fixture-{len(fixtures) + 1}", "semantic_type": "fixed_equipment_candidate", "bounds": {"x": round(x_slice.start * coordinate_scale), "y": round(y_slice.start * coordinate_scale), "width": round((x_slice.stop - x_slice.start) * coordinate_scale), "depth": round((y_slice.stop - y_slice.start) * coordinate_scale)}, "confidence": 0.34, "source": "local_connected_component", "requires_confirmation": True})
+            fixtures.append({"id": f"fixture-{len(fixtures) + 1}", "semantic_type": "fixed_equipment_candidate", "bounds": {"x": round(min_x * coordinate_scale), "y": round(min_y * coordinate_scale), "width": round((max_x - min_x) * coordinate_scale), "depth": round((max_y - min_y) * coordinate_scale)}, "confidence": 0.34, "source": "local_connected_component", "requires_confirmation": True})
         if len(fixtures) >= 40: break
     ocr_records, ocr_adapter, ocr_error = run_local_ocr(path)
     overall_confidence = min(0.72, 0.38 + min(len(walls), 20) * 0.01 + min(len(rooms), 3) * 0.04)

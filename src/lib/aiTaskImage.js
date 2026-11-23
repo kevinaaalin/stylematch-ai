@@ -1,19 +1,33 @@
-import { API_ORIGIN, localDevelopmentToken } from './deploymentConfig.js';
+import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders } from './deploymentConfig.js';
 
 export function taskImageUrl(value) {
   const url = new URL(value, API_ORIGIN);
-  if (url.origin !== API_ORIGIN || !/^\/api\/v1\/ai\/image-tasks\/[^/]+\/image$/.test(url.pathname)) {
+  if (!/^\/api\/v1\/ai\/image-tasks\/[^/]+\/image$/.test(url.pathname)) {
+    throw new Error('生成圖片來源不屬於設定的 API。');
+  }
+  if (url.origin !== API_ORIGIN) {
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+      return new URL(url.pathname, API_ORIGIN).href;
+    }
     throw new Error('生成圖片來源不屬於設定的 API。');
   }
   return url.href;
 }
 
-export async function fetchTaskImage(value, caseCode = '*') {
+export async function fetchTaskImage(value, caseCode = '*', extraHeaders = {}) {
   const url = taskImageUrl(value);
+  let devToken = '';
+  try {
+    devToken = localDevelopmentToken();
+  } catch {
+    devToken = '';
+  }
   const response = await fetch(url, {
     signal: AbortSignal.timeout(30000),
     headers: {
-      Authorization: `Bearer ${localDevelopmentToken()}`,
+      ...(devToken ? { Authorization: `Bearer ${devToken}` } : {}),
+      ...memberAuthHeaders(),
+      ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}),
       'X-Tenant-Id': 'tenant_local_tigi', 'X-Organization-Id': 'org_local_headquarter',
       'X-User-Id': 'stylematch-local-user', 'X-Member-Tier': 'certified_member',
       'X-Certified-Member-Type': 'designer', 'X-Case-Role': 'designer', 'X-Server-Role': 'headquarter',
@@ -27,8 +41,8 @@ export async function fetchTaskImage(value, caseCode = '*') {
   return blob;
 }
 
-export async function taskImageDataUrl(value, caseCode, compact = false) {
-  const blob = await fetchTaskImage(value, caseCode);
+export async function taskImageDataUrl(value, caseCode, compact = false, extraHeaders = {}) {
+  const blob = await fetchTaskImage(value, caseCode, extraHeaders);
   if (!compact) return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);

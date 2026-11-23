@@ -7,9 +7,11 @@ function headers(write = false) {
   } catch {
     token = "";
   }
+  const memberHdr = memberAuthHeaders();
+  const authHeader = token ? { Authorization: `Bearer ${token}` } : memberHdr;
   return {
     "Content-Type": "application/json",
-    ...(write && token ? { Authorization: `Bearer ${token}`, "Idempotency-Key": crypto.randomUUID() } : {}),
+    ...(write ? { ...authHeader, "Idempotency-Key": crypto.randomUUID() } : memberHdr),
     "X-Tenant-Id": "tenant_local_tigi",
     "X-Organization-Id": "org_local_headquarter",
     "X-User-Id": "stylematch-local-user",
@@ -186,8 +188,12 @@ export async function captureSketchUpScene(connectionId, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/connectors/${encodeURIComponent(connectionId)}/scenes`, { method: "POST", headers: headers(true), body: JSON.stringify(payload) }).then(read);
 }
 
-export async function createSketchUpRenderRoundTrip(connectionId, sceneId) {
-  return fetch(`${API_ORIGIN}/api/v1/stylematch/connectors/${encodeURIComponent(connectionId)}/render`, { method: "POST", headers: headers(true), body: JSON.stringify({ scene_id: sceneId }) }).then(read);
+export async function createSketchUpRenderRoundTrip(connectionId, sceneId, options = {}) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/connectors/${encodeURIComponent(connectionId)}/render`, {
+    method: "POST",
+    headers: headers(true),
+    body: JSON.stringify({ scene_id: sceneId, ...options }),
+  }).then(read);
 }
 
 export async function validateViewSet(payload) {
@@ -221,6 +227,54 @@ export async function confirmTwcidMatch(matchRequestId, memberId) {
 
 export async function createConnectorExchangePackage(projectId, toolType, payload) {
   return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/connectors/${encodeURIComponent(toolType)}/packages`, {
+    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function confirmProjectPaymentOrder(orderId, payload = {}) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/payment-orders/${encodeURIComponent(orderId)}/confirm`, {
+    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function listProjectPaymentOrders(projectId) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/payment-orders`, {
+    headers: headers(),
+  }).then(read);
+}
+
+export async function listTwcidMembers() {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/twcid/members`, {
+    headers: headers(),
+  }).then(read);
+}
+
+export async function listTwcidMatches(projectId) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/twcid/matches`, {
+    headers: headers(),
+  }).then(read);
+}
+
+export async function estimateRenovationBudgetApi(payload) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/budget-estimate`, {
+    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function createProjectBudgetEstimate(projectId, payload) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/budget-estimate`, {
+    method: "POST", headers: headers(true), body: JSON.stringify(payload),
+  }).then(read);
+}
+
+export async function listProjectBudgetScenarios(projectId) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/budget-scenarios`, {
+    headers: headers(),
+  }).then(read);
+}
+
+export async function saveProjectBudgetScenario(projectId, payload) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/projects/${encodeURIComponent(projectId)}/budget-scenarios`, {
     method: "POST", headers: headers(true), body: JSON.stringify(payload),
   }).then(read);
 }

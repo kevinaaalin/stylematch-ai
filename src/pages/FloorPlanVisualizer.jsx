@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { GenerateImage, UploadFile } from "@/lib/localAdapters";
+import { UploadFile } from "@/lib/localAdapters";
 import { createAndWaitForImageTask } from "@/lib/aiImageTasks";
 import { localStore } from "@/lib/localStore";
 import { isBusinessPlan, PLAN_CHANGE_EVENT, readActivePlan, requireBusinessPlan } from "@/lib/planAccess";
@@ -61,14 +61,8 @@ export default function FloorPlanVisualizer() {
     clearMask();
   };
 
-  const generateUnified = async ({ prompt, outputType, purpose, sourceMediaUrls, operation }) => {
-    try {
-      return await createAndWaitForImageTask({ project, prompt, outputType, purpose, sourceMediaUrls, operation });
-    } catch (apiError) {
-      const fallback = await GenerateImage({ prompt });
-      return { url: fallback.url, task: null, generation_source: "local_sdk_fallback", authoritative: false, fallback_reason: apiError.message };
-    }
-  };
+  const generateUnified = async ({ prompt, outputType, purpose, sourceMediaUrls, operation }) =>
+    createAndWaitForImageTask({ project, prompt, outputType, purpose, sourceMediaUrls, operation });
 
   const saveGeneratedRevision = (generated, imageRole, prompt, cost, detail = {}) => {
     if (!project) throw new Error("請先選擇專案。");

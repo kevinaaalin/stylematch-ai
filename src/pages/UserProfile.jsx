@@ -46,6 +46,88 @@ export default function UserProfile() {
 
   const [identities, setIdentities] = useState([]);
   const [bindMessage, setBindMessage] = useState({ type: "", text: "" });
+  const [phoneInput, setPhoneInput] = useState("");
+  const [phoneOtp, setPhoneOtp] = useState("");
+  const [phoneStep, setPhoneStep] = useState("idle");
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneDevCode, setPhoneDevCode] = useState("");
+  const [phoneMessage, setPhoneMessage] = useState({ type: "", text: "" });
+  const [lineIdInput, setLineIdInput] = useState("");
+  const [lineDisplayName, setLineDisplayName] = useState("");
+  const [lineBusy, setLineBusy] = useState(false);
+  const [lineMessage, setLineMessage] = useState({ type: "", text: "" });
+
+  const handleSendPhoneOtp = async (e) => {
+    e.preventDefault();
+    setPhoneMessage({ type: "", text: "" });
+    setPhoneDevCode("");
+    setPhoneBusy(true);
+    try {
+      const res = await authFetch("/api/v1/user/bind/phone/send", {
+        method: "POST",
+        body: JSON.stringify({ phone: phoneInput }),
+      });
+      setPhoneStep("verify");
+      if (res.dev_code) setPhoneDevCode(res.dev_code);
+      setPhoneMessage({ type: "success", text: res.message || "驗證碼已送出" });
+    } catch (err) {
+      setPhoneMessage({ type: "error", text: err.message || "簡訊驗證碼發送失敗" });
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleVerifyPhoneOtp = async (e) => {
+    e.preventDefault();
+    setPhoneMessage({ type: "", text: "" });
+    setPhoneBusy(true);
+    try {
+      const res = await authFetch("/api/v1/user/bind/phone/verify", {
+        method: "POST",
+        body: JSON.stringify({ phone: phoneInput, code: phoneOtp }),
+      });
+      setPhoneStep("idle");
+      setPhoneOtp("");
+      setPhoneDevCode("");
+      setPhoneMessage({ type: "success", text: res.message || "手機號碼綁定成功！" });
+      await loadIdentities();
+    } catch (err) {
+      setPhoneMessage({ type: "error", text: err.message || "簡訊驗證碼驗證失敗" });
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
+  const handleBindLine = async (e) => {
+    e.preventDefault();
+    setLineMessage({ type: "", text: "" });
+    setLineBusy(true);
+    try {
+      const res = await authFetch("/api/v1/user/bind/line", {
+        method: "POST",
+        body: JSON.stringify({ line_user_id: lineIdInput, display_name: lineDisplayName }),
+      });
+      setLineIdInput("");
+      setLineDisplayName("");
+      setLineMessage({ type: "success", text: res.message || "LINE 官方帳號連動綁定成功！" });
+      await loadIdentities();
+    } catch (err) {
+      setLineMessage({ type: "error", text: err.message || "LINE 綁定失敗" });
+    } finally {
+      setLineBusy(false);
+    }
+  };
+
+  const handleUnbindIdentity = async (provider) => {
+    setBindMessage({ type: "", text: "" });
+    try {
+      const res = await authFetch(`/api/v1/user/identities/${provider}`, { method: "DELETE" });
+      setBindMessage({ type: "success", text: res.message || `已解除 ${provider} 綁定` });
+      await loadIdentities();
+    } catch (err) {
+      setBindMessage({ type: "error", text: err.message || "解除綁定失敗" });
+    }
+  };
 
   const handleGoogleBind = async (credential) => {
     setBindMessage({ type: "", text: "" });
@@ -457,27 +539,134 @@ export default function UserProfile() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between p-2.5 rounded-lg border border-dashed border-stone-200 bg-stone-50/50">
-                    <div className="flex items-center gap-2">
-                      <Smartphone className="h-4 w-4 text-stone-400" />
-                      <div>
-                        <p className="text-xs font-semibold text-stone-600">手機簡訊 OTP</p>
-                        <p className="text-[10px] text-stone-400">即將推出</p>
-                      </div>
-                    </div>
-                    <Badge variant="secondary" className="text-[10px]">未開放</Badge>
-                  </div>
+                  {(() => {
+                    const phoneIdent = identities.find((i) => i.provider === "phone");
+                    const lineIdent = identities.find((i) => i.provider === "line");
+                    const canUnbind = identities.length > 1;
+                    return (
+                      <>
+                        <div className="p-3 rounded-lg border border-stone-200 bg-stone-50 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Smartphone className="h-4 w-4 text-amber-600 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-stone-900">手機簡訊 OTP</p>
+                                <p className="text-[10px] text-stone-500 truncate">
+                                  {phoneIdent ? `已綁定：${phoneIdent.provider_uid}` : "輸入手機號碼接收 6 位數 OTP 驗證碼"}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {phoneIdent ? (
+                                <>
+                                  <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">已綁定</Badge>
+                                  {canUnbind && (
+                                    <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-rose-600" onClick={() => handleUnbindIdentity("phone")}>
+                                      解除
+                                    </Button>
+                                  )}
+                                </>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px] bg-white">可立即綁定</Badge>
+                              )}
+                            </div>
+                          </div>
+                          {!phoneIdent && (
+                            <form onSubmit={phoneStep === "verify" ? handleVerifyPhoneOtp : handleSendPhoneOtp} className="flex flex-wrap items-center gap-2">
+                              <Input
+                                type="tel"
+                                value={phoneInput}
+                                onChange={(e) => setPhoneInput(e.target.value)}
+                                placeholder="例如 0912345678"
+                                disabled={phoneBusy || phoneStep === "verify"}
+                                className="h-8 text-xs flex-1 min-w-[140px] bg-white"
+                              />
+                              {phoneStep === "verify" && (
+                                <Input
+                                  type="text"
+                                  value={phoneOtp}
+                                  onChange={(e) => setPhoneOtp(e.target.value)}
+                                  placeholder="6 位數驗證碼"
+                                  disabled={phoneBusy}
+                                  className="h-8 text-xs w-28 bg-white"
+                                />
+                              )}
+                              <Button type="submit" size="sm" disabled={phoneBusy} className="h-8 text-xs bg-stone-900 text-white hover:bg-stone-800">
+                                {phoneBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : phoneStep === "verify" ? "驗證綁定" : "寄送 OTP"}
+                              </Button>
+                              {phoneStep === "verify" && (
+                                <Button type="button" size="sm" variant="ghost" className="h-8 text-xs" onClick={() => { setPhoneStep("idle"); setPhoneOtp(""); }}>
+                                  重新輸入
+                                </Button>
+                              )}
+                            </form>
+                          )}
+                          {phoneDevCode && (
+                            <p className="text-[11px] rounded bg-amber-50 border border-amber-200 px-2 py-1 text-amber-800">
+                              測試模式驗證碼：<strong>{phoneDevCode}</strong>（未設定電信商簡訊閘道時自動顯示）
+                            </p>
+                          )}
+                          {phoneMessage.text && (
+                            <p className={`text-[11px] ${phoneMessage.type === "error" ? "text-rose-600" : "text-emerald-700"}`}>{phoneMessage.text}</p>
+                          )}
+                        </div>
 
-                  <div className="flex items-center justify-between p-2.5 rounded-lg border border-dashed border-stone-200 bg-stone-50/50">
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-stone-400" />
-                      <div>
-                        <p className="text-xs font-semibold text-stone-600">LINE 官方連動</p>
-                        <p className="text-[10px] text-stone-400">即將推出</p>
-                      </div>
-                    </div>
-                    <Badge variant="secondary" className="text-[10px]">未開放</Badge>
-                  </div>
+                        <div className="p-3 rounded-lg border border-stone-200 bg-stone-50 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <MessageSquare className="h-4 w-4 text-emerald-600 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-stone-900">LINE 官方連動</p>
+                                <p className="text-[10px] text-stone-500 truncate">
+                                  {lineIdent ? `已連結：${lineIdent.provider_uid}` : "綁定您的 LINE 識別碼以接收專案通知"}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {lineIdent ? (
+                                <>
+                                  <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">已綁定</Badge>
+                                  {canUnbind && (
+                                    <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-[10px] text-rose-600" onClick={() => handleUnbindIdentity("line")}>
+                                      解除
+                                    </Button>
+                                  )}
+                                </>
+                              ) : (
+                                <Badge variant="outline" className="text-[10px] bg-white">可立即連動</Badge>
+                              )}
+                            </div>
+                          </div>
+                          {!lineIdent && (
+                            <form onSubmit={handleBindLine} className="flex flex-wrap items-center gap-2">
+                              <Input
+                                type="text"
+                                value={lineIdInput}
+                                onChange={(e) => setLineIdInput(e.target.value)}
+                                placeholder="輸入 LINE ID / User ID"
+                                disabled={lineBusy}
+                                className="h-8 text-xs flex-1 min-w-[140px] bg-white"
+                              />
+                              <Input
+                                type="text"
+                                value={lineDisplayName}
+                                onChange={(e) => setLineDisplayName(e.target.value)}
+                                placeholder="顯示名稱（選填）"
+                                disabled={lineBusy}
+                                className="h-8 text-xs w-32 bg-white"
+                              />
+                              <Button type="submit" size="sm" disabled={lineBusy} className="h-8 text-xs bg-emerald-700 text-white hover:bg-emerald-800">
+                                {lineBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : "綁定 LINE"}
+                              </Button>
+                            </form>
+                          )}
+                          {lineMessage.text && (
+                            <p className={`text-[11px] ${lineMessage.type === "error" ? "text-rose-600" : "text-emerald-700"}`}>{lineMessage.text}</p>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             )}

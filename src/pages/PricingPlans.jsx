@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { readActivePlan, setActivePlan } from "@/lib/planAccess";
 import { localStore } from "@/lib/localStore";
-import { createProjectPaymentOrder } from "@/lib/structuredSpaceApi";
+import { confirmProjectPaymentOrder, createProjectPaymentOrder } from "@/lib/structuredSpaceApi";
+import { useAuth } from "@/lib/authContext";
 import { createPageUrl } from "@/utils";
 
 const homeownerPlans = [
@@ -29,6 +30,7 @@ function PlanCard({ plan, business, onSelect, activePlan }) {
 }
 
 export default function PricingPlans() {
+  const { isAuthenticated, authFetch } = useAuth();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [activePlan, setPlan] = useState(readActivePlan);
@@ -36,21 +38,50 @@ export default function PricingPlans() {
   const [paymentError, setPaymentError] = useState("");
   const [paymentMode, setPaymentMode] = useState("");
   const [paymentBusy, setPaymentBusy] = useState(false);
+  const [currentOrder, setCurrentOrder] = useState(null);
   const projectId = searchParams.get("project");
   const checkoutMode = searchParams.get("checkout") === "single" && Boolean(projectId);
   const project = useMemo(
     () => localStore.getAll().projects.find((item) => item.id === projectId || item.project_id === projectId),
     [projectId]
   );
-  const chooseBusinessPlan = (planId) => setPlan(setActivePlan(planId));
-  const completeLocalPayment = () => {
+  const chooseBusinessPlan = async (planId) => {
+    setPlan(setActivePlan(planId));
+    if (isAuthenticated) {
+      try {
+        await authFetch("/api/v1/user/subscription", {
+          method: "PUT",
+          body: JSON.stringify({ plan_id: planId }),
+        });
+      } catch {
+        // Keep local plan update if network fails
+      }
+    }
+  };
+  const completeLocalPayment = async () => {
     setPaymentError("");
+    setPaymentBusy(true);
     try {
-      localStore.markProjectPayment(projectId, { status: "paid_test", plan_id: "single", amount: 2999 });
+      if (currentOrder?.order_id) {
+        await confirmProjectPaymentOrder(currentOrder.order_id, { payment_method: "sandbox_dev" });
+      }
+      if (isAuthenticated) {
+        try {
+          await authFetch("/api/v1/user/subscription", {
+            method: "PUT",
+            body: JSON.stringify({ plan_id: "single" }),
+          });
+        } catch {
+          // Best-effort subscription sync
+        }
+      }
+      localStore.markProjectPayment(projectId, { status: "paid_test", plan_id: "single", amount: 2999, order_id: currentOrder?.order_id });
       setPlan(setActivePlan("single"));
       setPaymentCompleted(true);
     } catch (error) {
-      setPaymentError(error.message || "無法完成本機付款測試。");
+      setPaymentError(error.message || "無法完成沙盒確認付款。");
+    } finally {
+      setPaymentBusy(false);
     }
   };
   const startPayment = async () => {
@@ -64,12 +95,13 @@ export default function PricingPlans() {
         currency: "twd",
         customer_email: project?.user_email || "",
       });
+      setCurrentOrder(order);
       if (order.checkout_url) {
         window.location.assign(order.checkout_url);
         return;
       }
       setPaymentMode("configuration_required");
-      setPaymentError("尚未設定 Stripe 金流帳號。本機功能仍可驗收，但不會實際扣款。");
+      setPaymentError("尚未設定 Stripe 金流金鑰；系統已建立待確認訂單，您可於下方執行沙盒／匯款確認完成驗收。");
     } catch (error) {
       setPaymentError(error.message || "無法建立付款頁面。");
     } finally {
