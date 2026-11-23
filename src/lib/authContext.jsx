@@ -29,6 +29,7 @@ export function AuthProvider({ children }) {
   const [pointsPricing, setPointsPricing] = useState(DEFAULT_POINTS_PRICING);
   const [pointsEnforced, setPointsEnforced] = useState(true);
   const [firstLoginBonusInfo, setFirstLoginBonusInfo] = useState(null);
+  const [expiringPoints, setExpiringPoints] = useState([]);
   const [firstLoginBonusNotice, setFirstLoginBonusNotice] = useState(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState("login");
@@ -121,6 +122,7 @@ export function AuthProvider({ children }) {
       if (data.pricing) setPointsPricing(data.pricing);
       if (data.enforced !== undefined) setPointsEnforced(Boolean(data.enforced));
       if (data.first_login_bonus) setFirstLoginBonusInfo(data.first_login_bonus);
+      setExpiringPoints(Array.isArray(data.expiring_points) ? data.expiring_points : []);
       if (data.wallet) {
         setUser((prev) => {
           if (!prev) return prev;
@@ -396,6 +398,7 @@ export function AuthProvider({ children }) {
         pointsPricing,
         pointsEnforced,
         firstLoginBonusInfo,
+        expiringPoints: token && user ? expiringPoints : [],
         firstLoginBonusNotice,
         dismissFirstLoginBonusNotice,
         refreshPoints,

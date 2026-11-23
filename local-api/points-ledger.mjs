@@ -257,6 +257,29 @@ export function createPointsLedger(db, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_ip_audit_ip_created ON auth_ip_audit_logs(ip_address, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ip_audit_user_created ON auth_ip_audit_logs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ip_audit_event_created ON auth_ip_audit_logs(event_type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS point_grant_expiries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      source_tx_id TEXT NOT NULL UNIQUE,
+      granted_points INTEGER NOT NULL,
+      granted_tier TEXT,
+      expires_at TEXT NOT NULL,
+      revert_tier_to TEXT,
+      revert_plan_id_to TEXT,
+      status TEXT NOT NULL DEFAULT 'scheduled',
+      expired_at TEXT,
+      clawback_points INTEGER NOT NULL DEFAULT 0,
+      clawback_tx_id TEXT,
+      reverted_tier INTEGER NOT NULL DEFAULT 0,
+      outcome_note TEXT,
+      note TEXT,
+      created_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_point_grant_expiries_status ON point_grant_expiries(status, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_point_grant_expiries_user ON point_grant_expiries(user_id, status);
   `);
 
   function runImmediateTx(fn) {
@@ -384,6 +407,7 @@ export function createPointsLedger(db, options = {}) {
       pricing: getPricingCatalog(),
       enforced,
       signup_bonus_points: signupBonusPoints,
+      expiring_points: getExpiringPoints(userId),
       transactions,
     };
   }
@@ -1460,6 +1484,206 @@ export function createPointsLedger(db, options = {}) {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Point grant expiry (test-period grants). Rule: expiring points are spent first.
+  // ---------------------------------------------------------------------------
+  const PROTECTED_TIERS = new Set(["headquarter", "dealer", "certified_member"]);
+  // Note date is the Taipei calendar date of expires_at (2026-12-31T23:59:59+08:00 -> 2026-12-31).
+  function grantExpiryNote(expiresAt) {
+    const ms = Date.parse(expiresAt);
+    const day = Number.isFinite(ms) ? new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10) : "";
+    return `測試期贈點到期（${day}）`;
+  }
+
+  function normalizeExpiryIso(value) {
+    const raw = String(value || "").trim();
+    const ms = raw ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(ms)) throw ledgerError("到期時間格式不正確，請使用 ISO 8601。", "INVALID_EXPIRES_AT", 400);
+    return new Date(ms).toISOString();
+  }
+
+  function netSpentSinceTx(userId, sourceTxRowId) {
+    const row = db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN tx_type IN ('feature_spend', 'spend') THEN -delta ELSE 0 END), 0) AS spent,
+        COALESCE(SUM(CASE WHEN tx_type = 'feature_refund' THEN delta ELSE 0 END), 0) AS refunded
+      FROM user_point_transactions
+      WHERE user_id = ? AND id > ?
+    `).get(userId, sourceTxRowId);
+    return Math.max(0, Number(row.spent || 0) - Number(row.refunded || 0));
+  }
+
+  function computeGrantExpiryPreview(expiry) {
+    const sourceTx = db.prepare("SELECT id FROM user_point_transactions WHERE tx_id = ?").get(expiry.source_tx_id);
+    const wallet = db.prepare("SELECT balance FROM user_point_wallets WHERE user_id = ?").get(expiry.user_id);
+    const user = db.prepare("SELECT tier FROM users WHERE user_id = ?").get(expiry.user_id);
+    const currentBalance = Math.max(0, Number(wallet?.balance || 0));
+    const spentSinceGrant = sourceTx ? netSpentSinceTx(expiry.user_id, sourceTx.id) : 0;
+    const remaining = Math.max(0, Number(expiry.granted_points) - spentSinceGrant);
+    const clawbackPoints = Math.max(0, Math.min(remaining, currentBalance));
+    const currentTier = user?.tier || null;
+    let tierAction = "none";
+    if (expiry.revert_tier_to) {
+      if (!user) tierAction = "skip_user_missing";
+      else if (PROTECTED_TIERS.has(currentTier)) tierAction = "skip_protected_tier";
+      else if (currentTier !== expiry.granted_tier) tierAction = "skip_tier_changed";
+      else tierAction = "revert";
+    }
+    return {
+      granted_points: Number(expiry.granted_points),
+      spent_since_grant: spentSinceGrant,
+      remaining_grant_points: remaining,
+      current_balance: currentBalance,
+      clawback_points: clawbackPoints,
+      balance_after: currentBalance - clawbackPoints,
+      current_tier: currentTier,
+      granted_tier: expiry.granted_tier || null,
+      revert_tier_to: expiry.revert_tier_to || null,
+      revert_plan_id_to: expiry.revert_plan_id_to || null,
+      tier_action: tierAction,
+    };
+  }
+
+  function serializeGrantExpiry(row) {
+    if (!row) return null;
+    return { ...row, reverted_tier: Number(row.reverted_tier) === 1 };
+  }
+
+  function registerGrantExpiry({ sourceTxId, expiresAt, revertTierTo = null, revertPlanIdTo = null, note = "", createdBy = null }) {
+    const txId = String(sourceTxId || "").trim();
+    if (!txId) throw ledgerError("請提供贈點交易編號 source_tx_id。", "SOURCE_TX_REQUIRED", 400);
+    const expiresIso = normalizeExpiryIso(expiresAt);
+    const tierTo = revertTierTo ? String(revertTierTo).trim() : null;
+    const planTo = revertPlanIdTo ? String(revertPlanIdTo).trim().slice(0, 40) : null;
+    if (tierTo && (!VALID_MEMBER_TIERS.has(tierTo) || PROTECTED_TIERS.has(tierTo))) {
+      throw ledgerError("revert_tier_to 必須為一般會員等級。", "INVALID_REVERT_TIER", 400);
+    }
+    if (planTo && !tierTo) throw ledgerError("revert_plan_id_to 需搭配 revert_tier_to。", "INVALID_REVERT_PLAN", 400);
+    return runImmediateTx(() => {
+      const tx = db.prepare("SELECT * FROM user_point_transactions WHERE tx_id = ?").get(txId);
+      if (!tx) throw ledgerError("找不到指定的贈點交易。", "SOURCE_TX_NOT_FOUND", 404);
+      if (tx.tx_type !== "admin_topup" || Number(tx.delta) <= 0) {
+        throw ledgerError("只能為管理員儲值（正數）交易設定到期。", "SOURCE_TX_NOT_ADMIN_TOPUP", 400);
+      }
+      const user = db.prepare("SELECT user_id, tier FROM users WHERE user_id = ?").get(tx.user_id);
+      if (!user) throw ledgerError("贈點交易所屬會員不存在。", "MEMBER_NOT_FOUND", 404);
+      const existing = db.prepare("SELECT id FROM point_grant_expiries WHERE source_tx_id = ?").get(txId);
+      if (existing) throw ledgerError("此贈點交易已設定到期。", "GRANT_EXPIRY_ALREADY_REGISTERED", 409, { id: existing.id });
+      if (tierTo && PROTECTED_TIERS.has(user.tier)) {
+        throw ledgerError("總部／經銷／認證會員等級不可設定到期回復。", "PROTECTED_TIER_NOT_REVERTIBLE", 400);
+      }
+      const at = now();
+      const res = db.prepare(`
+        INSERT INTO point_grant_expiries
+          (user_id, source_tx_id, granted_points, granted_tier, expires_at, revert_tier_to, revert_plan_id_to,
+           status, note, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?)
+      `).run(tx.user_id, txId, Number(tx.delta), tierTo ? user.tier : null, expiresIso, tierTo, planTo,
+        String(note || "").trim().slice(0, 240) || null, createdBy, at, at);
+      const row = db.prepare("SELECT * FROM point_grant_expiries WHERE id = ?").get(Number(res.lastInsertRowid));
+      return { expiry: serializeGrantExpiry(row), preview: computeGrantExpiryPreview(row) };
+    });
+  }
+
+  function listGrantExpiries({ status = "", userId = "" } = {}) {
+    const conditions = [];
+    const params = [];
+    if (status) { conditions.push("e.status = ?"); params.push(String(status)); }
+    if (userId) { conditions.push("e.user_id = ?"); params.push(String(userId)); }
+    const rows = db.prepare(`
+      SELECT e.*, u.email, u.name, u.tier AS current_tier
+      FROM point_grant_expiries e
+      LEFT JOIN users u ON u.user_id = e.user_id
+      ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
+      ORDER BY e.id DESC
+      LIMIT 500
+    `).all(...params);
+    return {
+      expiries: rows.map((row) => ({
+        ...serializeGrantExpiry(row),
+        preview: row.status === "scheduled" ? computeGrantExpiryPreview(row) : null,
+      })),
+    };
+  }
+
+  function cancelGrantExpiry({ id, operatorUserId = null }) {
+    return runImmediateTx(() => {
+      const row = db.prepare("SELECT * FROM point_grant_expiries WHERE id = ?").get(Number(id));
+      if (!row) throw ledgerError("找不到此到期設定。", "GRANT_EXPIRY_NOT_FOUND", 404);
+      if (row.status !== "scheduled") {
+        throw ledgerError("此到期設定已處理，無法取消。", "GRANT_EXPIRY_NOT_SCHEDULED", 409, { status: row.status });
+      }
+      const at = now();
+      db.prepare("UPDATE point_grant_expiries SET status = 'cancelled', outcome_note = ?, updated_at = ? WHERE id = ? AND status = 'scheduled'")
+        .run(`cancelled by ${operatorUserId || "admin"}`, at, row.id);
+      return { expiry: serializeGrantExpiry(db.prepare("SELECT * FROM point_grant_expiries WHERE id = ?").get(row.id)) };
+    });
+  }
+
+  function expireOneGrant(id, at) {
+    return runImmediateTx(() => {
+      const row = db.prepare("SELECT * FROM point_grant_expiries WHERE id = ? AND status = 'scheduled'").get(id);
+      if (!row) return null;
+      const preview = computeGrantExpiryPreview(row);
+      let clawbackTxId = null;
+      if (preview.clawback_points > 0) {
+        ensureWalletUnlocked(row.user_id);
+        const nextBalance = preview.current_balance - preview.clawback_points;
+        db.prepare("UPDATE user_point_wallets SET balance = ?, updated_at = ? WHERE user_id = ?")
+          .run(nextBalance, at, row.user_id);
+        syncSubscriptionBalance(row.user_id, nextBalance, at);
+        clawbackTxId = uid("ptx");
+        db.prepare(`
+          INSERT INTO user_point_transactions
+            (tx_id, user_id, delta, balance_after, tx_type, feature_key, reference_id, note, operator_user_id, created_at)
+          VALUES (?, ?, ?, ?, 'grant_expiry', NULL, ?, ?, NULL, ?)
+        `).run(clawbackTxId, row.user_id, -preview.clawback_points, nextBalance, row.source_tx_id, grantExpiryNote(row.expires_at), at);
+      }
+      let revertedTier = 0;
+      if (preview.tier_action === "revert") {
+        // Only tier and plan change; is_admin and role are never touched.
+        db.prepare("UPDATE users SET tier = ?, updated_at = ? WHERE user_id = ? AND tier = ?")
+          .run(row.revert_tier_to, at, row.user_id, row.granted_tier);
+        if (row.revert_plan_id_to) {
+          db.prepare("UPDATE user_subscriptions SET plan_id = ?, updated_at = ? WHERE user_id = ?")
+            .run(row.revert_plan_id_to, at, row.user_id);
+        }
+        revertedTier = 1;
+      }
+      const outcome = `spent_since_grant=${preview.spent_since_grant}; balance_before=${preview.current_balance}; clawback=${preview.clawback_points}; tier_action=${preview.tier_action}`;
+      db.prepare(`
+        UPDATE point_grant_expiries
+        SET status = 'expired', expired_at = ?, clawback_points = ?, clawback_tx_id = ?, reverted_tier = ?, outcome_note = ?, updated_at = ?
+        WHERE id = ? AND status = 'scheduled'
+      `).run(at, preview.clawback_points, clawbackTxId, revertedTier, outcome, at, row.id);
+      return { ...serializeGrantExpiry(db.prepare("SELECT * FROM point_grant_expiries WHERE id = ?").get(row.id)), preview };
+    });
+  }
+
+  function processDueGrantExpiries({ at = null, log = null } = {}) {
+    const atIso = at || now();
+    const due = db.prepare("SELECT id, expires_at FROM point_grant_expiries WHERE status = 'scheduled' ORDER BY id")
+      .all()
+      .filter((row) => Date.parse(row.expires_at) <= Date.parse(atIso));
+    const processed = [];
+    for (const { id } of due) {
+      const result = expireOneGrant(id, atIso);
+      if (!result) continue;
+      processed.push(result);
+      if (typeof log === "function") {
+        log(`[PointGrantExpiry] id=${result.id} user=${result.user_id} source_tx=${result.source_tx_id} clawback=${result.clawback_points} tier_action=${result.preview.tier_action}`);
+      }
+    }
+    return { processed };
+  }
+
+  function getExpiringPoints(userId) {
+    return db.prepare("SELECT * FROM point_grant_expiries WHERE user_id = ? AND status = 'scheduled' ORDER BY expires_at")
+      .all(userId)
+      .map((row) => ({ points: computeGrantExpiryPreview(row).clawback_points, expires_at: row.expires_at }))
+      .filter((item) => item.points > 0);
+  }
+
   return {
     enforced,
     signupBonusPoints,
@@ -1488,6 +1712,11 @@ export function createPointsLedger(db, options = {}) {
     listAdminMembers,
     listAdminTransactions,
     updateMemberRole,
+    registerGrantExpiry,
+    listGrantExpiries,
+    cancelGrantExpiry,
+    processDueGrantExpiries,
+    getExpiringPoints,
   };
 }
 

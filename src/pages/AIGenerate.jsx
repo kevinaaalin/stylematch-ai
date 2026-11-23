@@ -38,6 +38,12 @@ import { STYLE_CATALOG, getStyleById, normalizeStyleId } from "@/data/styleCatal
 import { analyzeImageStyleFallback } from "@/lib/imageStyleFallback";
 import { projectSpacePhotos, sourcePhotoResults } from "@/lib/spacePhotoContract";
 import { isPdfMediaUrl, normalizeImageSourceMediaUrls } from "@/lib/floorPlanMedia";
+import {
+  fillEmptyPanoramaDirections,
+  getDirectionCompletionDisableReasons,
+  getPanoramaGenerateDisableReasons,
+  getUniqueSpacePhotoUrls,
+} from "@/lib/panoramaFormHelpers";
 
 import { API_ORIGIN, localDevelopmentToken, memberAuthHeaders, notifyMemberGate } from '@/lib/deploymentConfig';
 import { taskImageDataUrl } from '@/lib/aiTaskImage';
@@ -238,6 +244,8 @@ export default function AIGenerate() {
   const [directionSetBusy, setDirectionSetBusy] = useState(false);
   const [directionReviewed, setDirectionReviewed] = useState(false);
   const savingTask = useRef(null);
+  const refreshPointsRef = useRef(refreshPoints);
+  refreshPointsRef.current = refreshPoints;
   const [panoramaSources, setPanoramaSources] = useState({ front: "", right: "", back: "", left: "" });
   const [imageStyleAnalysis, setImageStyleAnalysis] = useState(null);
   const [roomSize, setRoomSize] = useState({ length: "5.2", width: "4.0", clearHeight: "2.8" });
@@ -289,6 +297,75 @@ export default function AIGenerate() {
     () => collectProjectMedia(selectedProject, space, projectProposalImages),
     [selectedProject, space, projectProposalImages]
   );
+
+  const filledPanoramaCount = Object.values(panoramaSources).filter(Boolean).length;
+  const hasAnyPanoramaSource = filledPanoramaCount > 0;
+  const uniqueSpacePhotoUrls = useMemo(
+    () => getUniqueSpacePhotoUrls(spacePhotoInputs, typeof window !== "undefined" ? window.location.origin : ""),
+    [spacePhotoInputs]
+  );
+  const hasEmptyPanoramaSlot = panoramaCaptureDirections.some((dir) => !panoramaSources[dir.id]);
+  const hasUnusedSpacePhoto = uniqueSpacePhotoUrls.some((url) => !Object.values(panoramaSources).includes(url));
+  const autofillDisabledReason =
+    Boolean(busy) || directionSetBusy
+      ? "AI 運算或載入進行中，請稍候"
+      : directionSet
+        ? "已載入補生成四方向圖組，無需自動填入"
+        : !uniqueSpacePhotoUrls.length
+          ? `「${space}」尚無已上傳照片可供自動填入`
+          : !hasEmptyPanoramaSlot
+            ? "前／右／後／左四方向皆已指定照片"
+            : !hasUnusedSpacePhoto
+              ? "候選照片皆已填入目前方向欄位（不重複填入相同照片）"
+              : "";
+
+  const directionCompletionDisableReasons = getDirectionCompletionDisableReasons({
+    busy,
+    directionSetBusy,
+    hasProject: Boolean(selectedProject),
+    hasAuthAccess: isAuthenticated || isBusinessPlan(planId),
+    comfyuiOnline: health?.comfyui === "online",
+    hasAnySource: hasAnyPanoramaSource,
+    conceptProviderVerified,
+    captureConfirmed,
+  });
+
+  const panoramaGenerateDisableReasons = getPanoramaGenerateDisableReasons({
+    busy,
+    directionSetBusy,
+    hasProject: Boolean(selectedProject),
+    hasAuthAccess: isAuthenticated || isBusinessPlan(planId),
+    comfyuiOnline: health?.comfyui === "online",
+    isPanoramaMode: mode === "panorama",
+    filledCount: filledPanoramaCount,
+    hasDirectionSet: directionSet,
+    directionReviewed,
+  });
+
+  const handleAutoFillDirections = () => {
+    if (autofillDisabledReason) return;
+    setPanoramaSources((old) => fillEmptyPanoramaDirections({
+      currentSources: old,
+      directions: panoramaCaptureDirections,
+      candidateUrls: uniqueSpacePhotoUrls,
+    }).nextSources);
+    setDirectionReviewed(false);
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    refreshPointsRef.current();
+    const handleFocus = () => refreshPointsRef.current();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refreshPointsRef.current();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [isAuthenticated]);
 
   useEffect(() => {
     return () => {
@@ -1230,7 +1307,22 @@ export default function AIGenerate() {
                         <p className="text-sm font-semibold text-stone-900">四方向參考圖與缺失方向補生成</p>
                         <p className="mt-1 text-xs leading-5 text-stone-600">站在同一位置、同一相機高度，依前、右、後、左順序拍攝，相鄰畫面需保留重疊區域。</p>
                       </div>
-                      <span className="shrink-0 text-xs font-semibold text-amber-800">{Object.values(panoramaSources).filter(Boolean).length}/4</span>
+                      <span className="shrink-0 text-xs font-semibold text-amber-800">{filledPanoramaCount}/4</span>
+                    </div>
+                    <div className="mb-3 space-y-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="w-full bg-white"
+                        disabled={Boolean(autofillDisabledReason)}
+                        onClick={handleAutoFillDirections}
+                      >
+                        用此空間照片自動填入四方向
+                      </Button>
+                      {autofillDisabledReason && (
+                        <p className="text-xs text-stone-600">{autofillDisabledReason}</p>
+                      )}
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       {panoramaCaptureDirections.map((direction) => (
@@ -1253,7 +1345,10 @@ export default function AIGenerate() {
                     </div>
                     <label className="mt-3 flex gap-2 text-sm"><input type="checkbox" checked={captureConfirmed} onChange={(event) => setCaptureConfirmed(event.target.checked)} />{Object.values(panoramaSources).some(Boolean) ? "已確認方向配置、同一空間與共同拍攝中心。未確認真實方位時，以前／右／後／左為準。" : "零照片：我接受依空間尺寸與設計需求產生四方向純概念圖，全部內容皆為 AI 推估，不代表現場重建。"}</label>
                     {!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified && <p className="mt-2 text-sm text-amber-900">零照片模式暫未開放：目前模型尚未通過真正 360° ERP 品質驗收。請先提供已知方向照片。</p>}
-                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={Boolean(busy) || directionSetBusy || health?.comfyui !== "online" || !captureConfirmed || (!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified) || !selectedProject || (!isAuthenticated && !isBusinessPlan(planId))} onClick={() => generate(true)}>補生成四方向參考圖（{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）</Button>
+                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={directionCompletionDisableReasons.length > 0} onClick={() => generate(true)}>補生成四方向參考圖（{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）</Button>
+                    {directionCompletionDisableReasons.length > 0 && (
+                      <p className="mt-1.5 text-xs text-amber-800">無法點擊：{directionCompletionDisableReasons.join("；")}</p>
+                    )}
                     {task?.status === "completed" && task.operation?.direction_completion && <Button type="button" variant="outline" className="mt-2 w-full" disabled={directionSetBusy} onClick={loadDirectionReferences}>{directionSetBusy ? "檢查並取出四方向中…" : "檢查並載入四方向參考圖"}</Button>}
                     {directionSet && <div className="mt-3 text-sm"><p>{directionSet.concept_only ? "四圖為同一底圖的純概念設計，沒有現場照片佐證。" : "四圖來自同一底圖；原圖未遮罩區域已保留。"}自動檢查不代表門窗與家具正確。</p><label className="mt-2 flex gap-2"><input type="checkbox" checked={directionReviewed} onChange={(event) => setDirectionReviewed(event.target.checked)} />已逐方向檢查門窗、家具、光線、重疊與左右接縫，接受 AI 推估內容後交給 360° 接合。</label></div>}
                     <p className="mt-3 text-xs leading-5 text-amber-900">系統會先校正與投影，再接合四方向照片並修補缺口與接縫；不是把四張照片當成切換選項。手機錄影與掃描資料之後也會轉成相同方向影格後進入此流程。</p>
@@ -1473,9 +1568,13 @@ export default function AIGenerate() {
                 </TabsContent>
                 {mode === "panorama" && selectedProject && (
                   <div className={`rounded-md border p-3 text-sm ${importedMedia.all.length ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
-                    <p className="font-medium">{importedMedia.all.length ? `已從專案自動導入 ${importedMedia.all.length} 張來源圖片` : "此舊專案沒有可還原的來源圖片"}</p>
+                    <p className="font-medium">
+                      {importedMedia.all.length
+                        ? `已從專案帶入 ${importedMedia.all.length} 張參考圖片（隨任務送出）；四方向照片請在上方欄位指定（目前 ${filledPanoramaCount}/4）`
+                        : "此舊專案沒有可還原的來源圖片"}
+                    </p>
                     <p className="mt-1 text-xs leading-5">
-                      {importedMedia.all.length ? "風格、需求、平面圖（圖片格式）及所選空間圖片會隨任務送出。" : "舊資料只保存照片數量；可在上方重新選圖，之後建立的新專案會保存可用的提案圖片。"}
+                      {importedMedia.all.length ? "上述參考圖不會自動填入前／右／後／左方向格子，可使用「用此空間照片自動填入四方向」或逐格挑選。" : "舊資料只保存照片數量；可在上方重新選圖，之後建立的新專案會保存可用的提案圖片。"}
                       {importedMedia.excludedPdfFloorPlan ? " 原專案平面圖為 PDF 格式，已自動略過不傳送至 GPU 圖像算圖任務。" : ""}
                     </p>
                   </div>
@@ -1546,10 +1645,13 @@ export default function AIGenerate() {
                         </span>
                       </div>
                     )}
-                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || directionSetBusy || health?.comfyui !== "online" || (!isAuthenticated && !isBusinessPlan(planId)) || !selectedProject || (mode === "panorama" && (Object.values(panoramaSources).some((image) => !image) || (directionSet && !directionReviewed)))} onClick={() => generate(false)}>
+                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={panoramaGenerateDisableReasons.length > 0} onClick={() => generate(false)}>
                       {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
                       {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）`}
                     </Button>
+                    {panoramaGenerateDisableReasons.length > 0 && (
+                      <p className="mt-1.5 text-xs text-amber-800">無法點擊：{panoramaGenerateDisableReasons.join("；")}</p>
+                    )}
                     <StatusPill online={health?.comfyui === "online"} health={health} />
                     {error && (
                       <div className="rounded-md bg-rose-50 p-3 text-sm text-rose-700 space-y-1">

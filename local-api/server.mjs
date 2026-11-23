@@ -5159,6 +5159,32 @@ const server = createServer(async (req, res) => {
       return send(req, res, 200, pointsLedger.listUsageCosts({ limit, userId, featureKey }));
     }
 
+    if (url.pathname === "/api/v1/admin/point-grants/expiries" && ["GET", "POST"].includes(req.method)) {
+      const admin = assertAdminUser(req);
+      if (req.method === "GET") {
+        return send(req, res, 200, pointsLedger.listGrantExpiries({
+          status: url.searchParams.get("status") || "",
+          userId: url.searchParams.get("user_id") || "",
+        }));
+      }
+      const body = await readBody(req);
+      const result = pointsLedger.registerGrantExpiry({
+        sourceTxId: body.source_tx_id,
+        expiresAt: body.expires_at,
+        revertTierTo: body.revert_tier_to || null,
+        revertPlanIdTo: body.revert_plan_id_to || null,
+        note: body.note,
+        createdBy: admin.user_id,
+      });
+      return send(req, res, 201, { status: "scheduled", ...result });
+    }
+
+    const adminGrantExpiryCancelMatch = url.pathname.match(/^\/api\/v1\/admin\/point-grants\/expiries\/(\d+)\/cancel$/);
+    if (req.method === "POST" && adminGrantExpiryCancelMatch) {
+      const admin = assertAdminUser(req);
+      return send(req, res, 200, { status: "cancelled", ...pointsLedger.cancelGrantExpiry({ id: Number(adminGrantExpiryCancelMatch[1]), operatorUserId: admin.user_id }) });
+    }
+
     if (req.method === "GET" && url.pathname === "/api/v1/admin/ip-audit") {
       assertAdminUser(req);
       const limit = Number(url.searchParams.get("limit")) || 100;
@@ -6742,6 +6768,13 @@ const server = createServer(async (req, res) => {
 // Support chat: drop conversations whose visitor stopped polling (content deleted at once).
 const supportSweep = setInterval(() => { try { supportService.sweepOffline(); } catch (error) { console.error("[Support] sweep failed:", error.message); } }, 15_000);
 supportSweep.unref();
+// Point grant expiry sweeper: once at startup, then every 10 min (unref'd). Each row transitions once under BEGIN IMMEDIATE.
+const POINT_GRANT_EXPIRY_SWEEP_MS = Math.max(1_000, Number(process.env.STYLEMATCH_POINT_GRANT_EXPIRY_SWEEP_MS) || 10 * 60_000);
+function sweepPointGrantExpiries() {
+  try { pointsLedger.processDueGrantExpiries({ log: (line) => console.log(line) }); } catch (error) { console.error("[PointGrantExpiry] sweep failed:", error.message); }
+}
+sweepPointGrantExpiries();
+setInterval(sweepPointGrantExpiries, POINT_GRANT_EXPIRY_SWEEP_MS).unref();
 // Retention purge at start and every 6 h (unref'd): expired style-test leads and verification tokens older than 30 days.
 scheduleRetentionPurge(db, (leadId) => updateStyleTestLeadPrivacy(leadId, "delete", { member_tier: "headquarter" }));
 server.listen(PORT, HOST, () => {

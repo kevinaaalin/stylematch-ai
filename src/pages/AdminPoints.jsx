@@ -595,6 +595,10 @@ export default function AdminPoints() {
   const [ipAuditLoading, setIpAuditLoading] = useState(false);
   const [ipAuditError, setIpAuditError] = useState("");
 
+  // Test-period grant expiries (read-only list; registration via admin API)
+  const [grantExpiries, setGrantExpiries] = useState([]);
+  const [grantExpiriesError, setGrantExpiriesError] = useState("");
+
   // Quick Top-Up by Email form
   const [emailInput, setEmailInput] = useState("");
   const [emailAmount, setEmailAmount] = useState("100");
@@ -673,9 +677,21 @@ export default function AdminPoints() {
     }
   };
 
+  const loadGrantExpiries = async () => {
+    if (!isAuthenticated || !isAdmin) return;
+    setGrantExpiriesError("");
+    try {
+      const data = await authFetch("/api/v1/admin/point-grants/expiries");
+      setGrantExpiries(Array.isArray(data.expiries) ? data.expiries : []);
+    } catch (err) {
+      setGrantExpiriesError(err.message || "載入贈點到期設定失敗");
+    }
+  };
+
   useEffect(() => {
     if (isAuthenticated && isAdmin) {
       loadConsoleData(searchQuery, txTypeFilter);
+      loadGrantExpiries();
     }
   }, [isAuthenticated, isAdmin, txTypeFilter]);
 
@@ -890,6 +906,31 @@ export default function AdminPoints() {
           </TabsList>
 
           <TabsContent value="members" className="mt-0 space-y-6">
+
+        {(grantExpiries.length > 0 || grantExpiriesError) && (
+          <Card className="border-amber-200">
+            <CardHeader className="pb-2"><CardTitle className="text-base">測試期贈點到期設定</CardTitle></CardHeader>
+            <CardContent className="overflow-x-auto p-0">
+              {grantExpiriesError ? <p className="px-4 py-3 text-sm text-red-600">{grantExpiriesError}</p> : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-stone-50 text-stone-500"><tr><th className="px-4 py-2">會員</th><th className="px-4 py-2">贈點</th><th className="px-4 py-2">到期</th><th className="px-4 py-2">狀態</th><th className="px-4 py-2">預計／實際收回</th><th className="px-4 py-2">等級回復</th></tr></thead>
+                  <tbody>
+                    {grantExpiries.map((item) => (
+                      <tr key={item.id} className="border-t border-stone-100">
+                        <td className="px-4 py-2">{item.email || item.user_id}</td>
+                        <td className="px-4 py-2">{item.granted_points}</td>
+                        <td className="px-4 py-2">{item.expires_at}</td>
+                        <td className="px-4 py-2">{({ scheduled: "待到期", expired: "已到期", cancelled: "已取消" })[item.status] || item.status}</td>
+                        <td className="px-4 py-2">{item.status === "scheduled" ? (item.preview?.clawback_points ?? 0) : item.clawback_points}</td>
+                        <td className="px-4 py-2">{item.revert_tier_to ? `${item.granted_tier || "-"} → ${item.revert_tier_to}${item.status === "expired" ? (item.reverted_tier ? "（已回復）" : "（略過）") : ""}` : "-"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* KPI Cards */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">

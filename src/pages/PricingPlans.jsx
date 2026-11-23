@@ -39,7 +39,11 @@ function formatPromoDate(isoText, fallback = "2026/12/31") {
 }
 
 export default function PricingPlans() {
-  const { isAuthenticated, isAdmin, pointsBalance, pointsPricing, firstLoginBonusInfo, authFetch, openAuthModal } = useAuth();
+  const { isAuthenticated, isAdmin, pointsBalance, pointsPricing, firstLoginBonusInfo, expiringPoints, authFetch, openAuthModal } = useAuth();
+  const formatTaipeiDate = (iso) => {
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10) : "";
+  };
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [activePlan, setPlan] = useState(readActivePlan);
@@ -148,6 +152,9 @@ export default function PricingPlans() {
         <div className="shrink-0 rounded-lg border border-amber-200 bg-white px-5 py-3 text-center">
           <p className="text-xs text-stone-500">目前帳號可用點數</p>
           <p className="text-2xl font-bold text-amber-700">{isAuthenticated ? `${pointsBalance} 點` : "尚未登入"}</p>
+          {isAuthenticated && (expiringPoints || []).map((item) => (
+            <p key={`${item.expires_at}-${item.points}`} className="mt-1 text-[11px] text-amber-800">其中 {item.points} 點為測試期贈點，{formatTaipeiDate(item.expires_at)} 到期</p>
+          ))}
           <div className="mt-2 flex items-center justify-center gap-2">
             {isAuthenticated ? (
               <>

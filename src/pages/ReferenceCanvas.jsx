@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Coins, Crown, Eraser, ImagePlus, Layers3, Loader2, RotateCcw, ScanSearch, Upload, Wand2 } from "lucide-react";
+import { Check, CheckCircle2, Coins, CreditCard, Eraser, ImagePlus, Layers3, Loader2, LogIn, RotateCcw, ScanSearch, Upload, Wand2 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -32,7 +32,7 @@ const PROPOSAL_COST = 30;
 const REVISION_COST = 10;
 
 export default function ReferenceCanvas() {
-  const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints } = useAuth();
+  const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints, openAuthModal } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const projects = database.projects || [];
@@ -416,16 +416,144 @@ export default function ReferenceCanvas() {
               <Button type="button" variant="outline" className="w-full" disabled={busy || !activeRevision} onClick={generateRevision}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}產生候選版本（{img2imgCost} 點）</Button>
             </>}
             {assetCandidate && <div className="border border-stone-200 bg-stone-50 p-3 text-sm"><div className="flex items-center justify-between gap-3"><span>Asset v{assetCandidate.revision}</span><Badge variant="secondary">{assetCandidate.status === "approved" ? "已核准" : "候選"}</Badge></div>{assetCandidate.status !== "approved" && <Button type="button" size="sm" className="mt-3 w-full" disabled={busy} onClick={approveCandidate}><Check className="mr-2 h-4 w-4" />人工核准資產版本</Button>}</div>}
-            <div className="border-t pt-4"><p className="text-sm text-stone-600">已選 {selectedRevisionIds.length} 張。確認後建立不可覆寫的參考圖組版本。</p><Button type="button" className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || !selectedRevisionIds.length} onClick={confirmSelection}>確定採用圖片</Button></div>
-            <p className="text-sm text-stone-600">{singleProposal ? 'NT$2,999 單次提案：最多 10 個空間；非陽台空間各至少 4 張生成參考圖與一份提案，不扣商業點數。' : `商業方案：候選圖片改版 ${img2imgCost} 點，提案草稿 ${proposalCost} 點；成功才扣點。`}</p>
-            {!singleProposal && !isAuthenticated && !isBusinessPlan(planId) && <Button asChild variant="outline" className="w-full"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />查看服務方案</Link></Button>}
-            {singleProposal && !includedDelivery
-              ? savedVersionId
-                ? <Button asChild className="w-full"><Link to={`${createPageUrl('ProposalReport')}?project=${project.project_id}&version=${savedVersionId}`}>查看已保存提案</Link></Button>
-                : <p role="alert">找不到已交付版本，請還原包含此版本的案件備份；不重複生成或扣點。</p>
-              : <Button type="button" className="w-full bg-stone-900 text-white hover:bg-stone-800" disabled={busy || !confirmedSet || !canGenerateProposal} onClick={() => generateProposal(false)}><Wand2 className="mr-2 h-4 w-4" />{includedDelivery ? '建立方案內含提案（不扣點）' : `建立提案草稿（${proposalCost} 點）`}</Button>}
+            <div className="border-t pt-4">
+              <p className="text-sm text-stone-600">已選 {selectedRevisionIds.length} 張。確認後建立不可覆寫的參考圖組版本。</p>
+              <Button type="button" className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || !selectedRevisionIds.length} onClick={confirmSelection}>確定採用圖片</Button>
+              <p className="mt-2 text-xs text-stone-500">完成圖片採用確認後，請於下方選擇提案生成方式。</p>
+            </div>
           </CardContent></Card>
         </div>
+      )}
+
+      {project && (
+        <section aria-label="設計提案方案選擇" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xl font-bold text-stone-900">選擇設計提案生成方式</h2>
+              <p className="text-sm text-stone-600">
+                {singleProposal
+                  ? "此專案已啟用 NT$2,999 單次購買方案，可直接使用方案內含提案額度。"
+                  : `商業會員可使用帳號點數建立草稿，或選擇單次購買完整提案方案；候選圖片改版為 ${img2imgCost} 點／次。`}
+              </p>
+            </div>
+            {!confirmedSet && (
+              <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
+                請先於上方「確定採用圖片」再建立提案
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {/* Option 1: 點數建立設計提案草稿 / 方案內含提案 */}
+            <Card className={`flex flex-col border-stone-200 bg-white shadow-sm ${includedDelivery ? "ring-2 ring-emerald-500" : ""}`}>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant="secondary" className="w-fit">方案 ①</Badge>
+                  {includedDelivery && (
+                    <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">方案內含</Badge>
+                  )}
+                </div>
+                <CardTitle className="text-lg">設計提案草稿</CardTitle>
+                <p className="text-2xl font-bold text-stone-950">
+                  {includedDelivery ? "方案內含（不扣點）" : `${proposalCost} 點／次`}
+                </p>
+              </CardHeader>
+              <CardContent className="flex flex-1 flex-col justify-between space-y-4">
+                <div className="space-y-3">
+                  <ul className="space-y-2 text-sm text-stone-700">
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>依已核准參考圖生成提案草稿</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>需完成審核</span>
+                    </li>
+                  </ul>
+                  {!singleProposal && !isAuthenticated && !isBusinessPlan(planId) && (
+                    <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      尚未登入會員，請先
+                      <button
+                        type="button"
+                        onClick={() => openAuthModal("login")}
+                        className="mx-1 inline-flex items-center gap-1 font-semibold text-amber-800 underline hover:text-amber-950"
+                      >
+                        <LogIn className="h-3 w-3" />登入帳號
+                      </button>
+                      或<Link to={createPageUrl("PricingPlans")} className="mx-1 font-semibold text-amber-800 underline hover:text-amber-950">查看服務方案</Link>，即可使用點數生成提案。
+                    </p>
+                  )}
+                </div>
+
+                {singleProposal && !includedDelivery ? (
+                  savedVersionId ? (
+                    <Button asChild className="w-full">
+                      <Link to={`${createPageUrl("ProposalReport")}?project=${project.project_id}&version=${savedVersionId}`}>
+                        查看已保存提案
+                      </Link>
+                    </Button>
+                  ) : (
+                    <p role="alert" className="text-sm font-medium text-rose-700">
+                      找不到已交付版本，請還原包含此版本的案件備份；不重複生成或扣點。
+                    </p>
+                  )
+                ) : (
+                  <Button
+                    type="button"
+                    className="w-full bg-stone-900 text-white hover:bg-stone-800"
+                    disabled={busy || !confirmedSet || !canGenerateProposal}
+                    onClick={() => generateProposal(false)}
+                  >
+                    <Wand2 className="mr-2 h-4 w-4" />
+                    {includedDelivery ? "建立方案內含提案（不扣點）" : `建立提案草稿（${proposalCost} 點）`}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Option 2: 一次性完整提案（單次購買方案 NT$2,999） */}
+            <Card className={`flex flex-col border-stone-200 bg-white shadow-sm ${singleProposal ? "border-emerald-300 bg-emerald-50/30" : "ring-2 ring-amber-400"}`}>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-2">
+                  <Badge className={singleProposal ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100" : "bg-amber-100 text-amber-900 hover:bg-amber-100"}>
+                    方案 ②
+                  </Badge>
+                  {singleProposal && (
+                    <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">已購買／已開通</Badge>
+                  )}
+                </div>
+                <CardTitle className="text-lg">一次性完整提案（單次購買方案 NT$2,999）</CardTitle>
+                <p className="text-2xl font-bold text-amber-700">NT$ 2,999</p>
+              </CardHeader>
+              <CardContent className="flex flex-1 flex-col justify-between space-y-4">
+                <ul className="space-y-2 text-sm text-stone-700">
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>最多 10 個空間、每空間至少 4 張參考圖（含陽台規定不扣商業點數）</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>完整提案交付：空間需求、設計理念、材料方向與裝修預算配置</span>
+                  </li>
+                </ul>
+
+                {singleProposal ? (
+                  <Button type="button" variant="outline" className="w-full border-emerald-300 text-emerald-800" disabled>
+                    <Check className="mr-2 h-4 w-4 text-emerald-600" />
+                    已購買／已開通
+                  </Button>
+                ) : (
+                  <Button asChild className="w-full bg-amber-500 text-white hover:bg-amber-600">
+                    <Link to={`${createPageUrl("PricingPlans")}?checkout=single&project=${encodeURIComponent(project.project_id)}`}>
+                      <CreditCard className="mr-2 h-4 w-4" />
+                      選擇單次購買方案（NT$ 2,999）
+                    </Link>
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </section>
       )}
     </div>
   );
