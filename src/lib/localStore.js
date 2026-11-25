@@ -992,7 +992,7 @@ export const localStore = {
     project.payment = {
       status: data.status || "paid_test",
       plan_id: data.plan_id || "single",
-      amount: data.amount ?? 2999,
+      amount: data.amount ?? 999,
       currency: data.currency || "TWD",
       provider: data.provider || "local_mvp_test",
       reference: data.reference || `local-pay-${crypto.randomUUID()}`,

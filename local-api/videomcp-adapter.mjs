@@ -4,13 +4,30 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { DENOISE_BOUNDS, LOW_CHANGE_RMSE_THRESHOLD, buildRenderPrompt, measureChangeRmse, selectRenderStrength } from "./render-prompt.mjs";
 import {
-  STAGING_BACKEND, STAGING_ENABLED_ENV, STAGING_LOW_CHANGE_RMSE_THRESHOLD, canonicalizeMask, measureMaskedChangeRmse,
-  resolveStagingRender, suggestFloorMask,
+  DEFAULT_NEGATIVE_PROMPT, DENOISE_BOUNDS, LOW_CHANGE_RMSE_THRESHOLD, buildRenderPrompt, measureChangeRmse, selectRenderStrength,
+} from "./render-prompt.mjs";
+import {
+  SDXL_INPAINT_MASK_COVERAGE_BOUNDS, STAGING_BACKEND, STAGING_ENABLED_ENV, STAGING_LOW_CHANGE_RMSE_THRESHOLD,
+  canonicalizeInpaintMask, canonicalizeMask, measureMaskedChangeRmse, resolveStagingRender, suggestFloorMask,
 } from "./staging-mask.mjs";
 
+import {
+  DEFAULT_VGPU_ACCOUNT_PRIORITY, accountArgv, accountGroupKey, labelForAccountId, parseAccountGroupKey,
+  parseStartupAccountFailure, partitionAccountGroups, pickRotationInfo, resolveMaxAccountsPerJob,
+} from "./vgpu-account-selection.mjs";
+import {
+  SDXL_ALLOWED_SAMPLERS,
+  SDXL_ALLOWED_SCHEDULERS,
+  sanitizeSdxlRenderParams,
+} from "./comfy-parity.mjs";
+
+export { SDXL_ALLOWED_SAMPLERS, SDXL_ALLOWED_SCHEDULERS, sanitizeSdxlRenderParams };
+
 export const VIDEOMCP_BACKEND = "interior-restyle-colab";
+export const SDXL_INPAINT_BACKEND = "sdxl-inpaint-colab";
+export const SDXL_IMG2IMG_BACKEND = "sdxl-img2img-colab";
+export const SDXL_IPADAPTER_BACKEND = "sdxl-ipadapter-colab";
 export const DAILY_RENDER_LIMIT = 10;
 export const TRIAL_BUDGET_TOTAL_CAP = 200.0;
 export const DAILY_LIMIT_ENV = "STYLEMATCH_VIDEOMCP_DAILY_LIMIT";
@@ -76,11 +93,20 @@ export function resolveVideoMcpAccountPriority(env = process.env) {
     }
     return [single];
   }
-  return ["raw.sob.com.tw"];
+  // WO 2026-11-24: same configured priority as the txt2img provider (includes buyao2014).
+  return [...DEFAULT_VGPU_ACCOUNT_PRIORITY];
 }
 
 export const DEFAULT_DAV_SOCKET_PATH = process.env.STYLEMATCH_VGPUMCP_DAV_SOCKET || process.env.VGPU_CLIENT_DAV_SOCKET || (existsSync(resolveVgpuClientBin()) ? "/run/stylematch-ai/dav.sock" : null);
 export const CANVAS_POLICY = Object.freeze({ multiple: 64, minPixels: 786432, maxPixels: 1310720 });
+export const SDXL_CANVAS_POLICY = Object.freeze({ multiple: 64, minPixels: 262144, maxPixels: 2097152 });
+export const SDXL_DENOISE_BOUNDS = Object.freeze({ min: 0.1, max: 1.0 });
+export const SDXL_DEFAULT_DENOISE = 0.72;
+export const SDXL_IPADAPTER_DENOISE_BOUNDS = Object.freeze({ min: 0.3, max: 1.0 });
+export const SDXL_IPADAPTER_DEFAULT_DENOISE = 0.75;
+export const SDXL_DEFAULT_GROW_MASK_BY = 12;
+export const SDXL_INPAINT_LOW_CHANGE_THRESHOLD = 0.02;
+export const SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD = 0.02;
 export const QUOTA_TIME_ZONE = "Asia/Taipei";
 export const RENDER_MEMBER_TIERS = Object.freeze(["headquarter", "dealer", "certified_member"]);
 export const RUN_ENABLED_ENV = "STYLEMATCH_VIDEOMCP_RUN_ENABLED";
@@ -168,11 +194,11 @@ export function filterLightingTerms(value) {
   return { filtered, removed };
 }
 
-export function normalizedCanvas(width, height) {
+export function normalizedCanvas(width, height, policy = CANVAS_POLICY) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     throw adapterError("Image dimensions must be positive numbers.", "VIDEO_IMAGE_DIMENSIONS_INVALID", 422);
   }
-  const { multiple, minPixels, maxPixels } = CANVAS_POLICY;
+  const { multiple, minPixels, maxPixels } = policy;
   const sourcePixels = width * height;
   const targetPixels = Math.min(maxPixels, Math.max(minPixels, sourcePixels));
   const sourceAspect = width / height;
@@ -194,6 +220,19 @@ export function normalizedCanvas(width, height) {
   return { width: best.width, height: best.height, pixels: best.width * best.height };
 }
 
+function resolveTargetCanvas(targetCanvas, policy) {
+  const w = Number(targetCanvas?.width);
+  const h = Number(targetCanvas?.height);
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) {
+    throw adapterError("Target canvas dimensions must be positive integers.", "VIDEO_CANVAS_UNSUPPORTED", 422, { targetCanvas });
+  }
+  const pixels = w * h;
+  if (w % policy.multiple !== 0 || h % policy.multiple !== 0 || pixels < policy.minPixels || pixels > policy.maxPixels) {
+    throw adapterError("Target canvas violates backend pixel/multiple bounds.", "VIDEO_CANVAS_UNSUPPORTED", 422, { width: w, height: h, pixels, policy });
+  }
+  return { width: w, height: h, pixels };
+}
+
 function inspectImage(path, identifyCommand) {
   const result = spawnSync(identifyCommand, ["-format", "%w %h %[orientation]\n", path], { encoding: "utf8", timeout: 30000 });
   if (result.error || result.status !== 0) {
@@ -207,14 +246,17 @@ function inspectImage(path, identifyCommand) {
   return { width, height, orientation };
 }
 
-export function normalizeReferenceImage({ sourcePath, outputPath, convertCommand = "convert", identifyCommand = "identify" }) {
+export function normalizeReferenceImage({ sourcePath, outputPath, canvasPolicy = CANVAS_POLICY, targetCanvas = null, convertCommand = "convert", identifyCommand = "identify" }) {
   const source = inspectImage(sourcePath, identifyCommand);
   // EXIF orientations 5-8 swap the axes: the canvas must follow the displayed (post -auto-orient) size.
   const swapped = ["LeftTop", "RightTop", "RightBottom", "LeftBottom"].includes(source.orientation);
-  const canvas = swapped ? normalizedCanvas(source.height, source.width) : normalizedCanvas(source.width, source.height);
+  const canvas = targetCanvas
+    ? resolveTargetCanvas(targetCanvas, canvasPolicy)
+    : (swapped ? normalizedCanvas(source.height, source.width, canvasPolicy) : normalizedCanvas(source.width, source.height, canvasPolicy));
   mkdirSync(dirname(outputPath), { recursive: true, mode: 0o700 });
   // -auto-orient bakes the EXIF rotation into pixels before -strip drops the tag; videomcp refuses any orientation tag.
-  const converted = spawnSync(convertCommand, [`${sourcePath}[0]`, "-auto-orient", "-strip", "-colorspace", "sRGB", "-resize", `${canvas.width}x${canvas.height}!`, `PNG24:${outputPath}`], { encoding: "utf8", timeout: 120000 });
+  // Flatten transparent PNGs (e.g. partial ERP drafts) against black before encoding RGB PNG24.
+  const converted = spawnSync(convertCommand, [`${sourcePath}[0]`, "-auto-orient", "-strip", "-background", "black", "-alpha", "remove", "-alpha", "off", "-colorspace", "sRGB", "-resize", `${canvas.width}x${canvas.height}!`, `PNG24:${outputPath}`], { encoding: "utf8", timeout: 120000 });
   if (converted.error || converted.status !== 0) {
     throw adapterError("Image normalization failed.", "VIDEO_IMAGE_NORMALIZATION_FAILED", 422, { stderr: String(converted.stderr || converted.error?.message || "").slice(0, 500) });
   }
@@ -222,6 +264,19 @@ export function normalizeReferenceImage({ sourcePath, outputPath, convertCommand
   if (output.width !== canvas.width || output.height !== canvas.height) throw adapterError("Normalized image dimensions do not match the requested canvas.", "VIDEO_IMAGE_NORMALIZATION_MISMATCH", 500);
   if (!["Undefined", "TopLeft"].includes(output.orientation)) throw adapterError("Normalized image still carries an EXIF orientation.", "VIDEO_IMAGE_ORIENTATION_REMAINS", 500, { orientation: output.orientation });
   return { source, output, canvas, sha256: createHash("sha256").update(readFileSync(outputPath)).digest("hex") };
+}
+
+/** Bake EXIF orientation and strip metadata without distorting aspect ratio for style reference images (sdxl-ipadapter-colab refs 1..3). */
+export function normalizeStyleReferenceImage({ sourcePath, outputPath, convertCommand = "convert", identifyCommand = "identify" }) {
+  const source = inspectImage(sourcePath, identifyCommand);
+  mkdirSync(dirname(outputPath), { recursive: true, mode: 0o700 });
+  const converted = spawnSync(convertCommand, [`${sourcePath}[0]`, "-auto-orient", "-strip", "-background", "white", "-alpha", "remove", "-alpha", "off", "-colorspace", "sRGB", `PNG24:${outputPath}`], { encoding: "utf8", timeout: 120000 });
+  if (converted.error || converted.status !== 0) {
+    throw adapterError("Style reference image normalization failed.", "VIDEO_IMAGE_NORMALIZATION_FAILED", 422, { stderr: String(converted.stderr || converted.error?.message || "").slice(0, 500) });
+  }
+  const output = inspectImage(outputPath, identifyCommand);
+  if (!["Undefined", "TopLeft"].includes(output.orientation)) throw adapterError("Normalized style reference still carries an EXIF orientation.", "VIDEO_IMAGE_ORIENTATION_REMAINS", 500, { orientation: output.orientation });
+  return { source, output, sha256: createHash("sha256").update(readFileSync(outputPath)).digest("hex") };
 }
 
 export function assertRenderIdentity(ctx, { authenticated }) {
@@ -451,8 +506,12 @@ export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH, { account, e
     const ca = env.VGPU_CLIENT_CA || "/opt/stylematch-ai/config/server-ca.pem";
     const server = env.VGPU_CLIENT_SERVER || "https://192.168.100.141:8100/mcp";
     const davSocket = env.STYLEMATCH_VGPUMCP_DAV_SOCKET || env.VGPU_CLIENT_DAV_SOCKET || "/run/stylematch-ai/dav.sock";
-    const selectedAccount = account ? String(account).trim() : resolveVideoMcpAccountPriority(env)[0];
-    if (!selectedAccount || BLOCKED_VGPU_ACCOUNTS.has(selectedAccount.toLowerCase())) {
+    // `account` is one label or a comma group key; each label becomes its own `--account` flag (vgpumcp-client
+    // cli.ts:155, parseArgs multiple: true). Unpinned: no account_pin is ever sent in tool arguments.
+    const selected = account
+      ? parseAccountGroupKey(account)
+      : resolveVideoMcpAccountPriority(env).slice(0, resolveMaxAccountsPerJob(env.STYLEMATCH_VGPU_MAX_ACCOUNTS_PER_JOB));
+    if (!selected.length || selected.some((label) => BLOCKED_VGPU_ACCOUNTS.has(label.toLowerCase()))) {
       throw adapterError("Account miatlab.api is blocked.", "VGPU_ACCOUNT_BLOCKED", 500);
     }
     return [
@@ -462,7 +521,7 @@ export function resolveVideoMcpCommand(mcpAppsPath = MCP_APPS_PATH, { account, e
       "--ca", ca,
       "--server", server,
       "--dav-socket", davSocket,
-      "--account", selectedAccount
+      ...accountArgv(selected),
     ];
   }
   let registry;
@@ -549,6 +608,8 @@ export function createStdioMcpClient({ command, timeouts = {}, spawnOptions = {}
         failAll(adapterError("videomcp stdio bridge failed during initialize.", "VIDEOMCP_UNAVAILABLE", 503, {
           outcome_class: "not-run",
           vmcp_code: codeMatch ? codeMatch[1] : null,
+          // vgpumcp-client refreshes every --account before serving; one unusable ADC names its label here.
+          startup_account_failure: parseStartupAccountFailure(stderrCopy),
           cause,
         }));
         return;
@@ -593,14 +654,23 @@ export function createVideoMcpAdapter(db, options = {}) {
   if (!configuredAccounts.length) {
     throw adapterError("No permitted vgpumcp account is configured (miatlab.api is blocked).", "VGPU_ACCOUNT_BLOCKED", 500);
   }
-  const accountList = configuredAccounts;
+  // WO 2026-11-24: each "account" slot is an unpinned group of at most N labels (comma key, e.g.
+  // "kinmencabin,braworm,bigdatadog"), one stdio client per group; the next group is used only after a pre-S1 refusal.
+  const maxAccountsPerJob = Number.isInteger(options.maxAccountsPerJob) && options.maxAccountsPerJob >= 1
+    ? Math.min(16, options.maxAccountsPerJob)
+    : resolveMaxAccountsPerJob();
+  const accountList = partitionAccountGroups(configuredAccounts, maxAccountsPerJob).map(accountGroupKey);
+  const logFn = options.log || ((line) => console.warn(line));
   const singleClient = !options.callTool && options.command
     ? createStdioMcpClient({ command: options.command, timeouts: options.timeouts })
     : null;
   const clientsByAccount = new Map();
+  // group key -> replacement group key after a start-up account failure (kept so later polls reuse it).
+  const groupReplacements = new Map();
+  const effectiveGroupKey = (key) => groupReplacements.get(key) || key;
   function clientForAccount(account) {
     if (singleClient) return singleClient;
-    const key = account || accountList[0];
+    const key = effectiveGroupKey(account || accountList[0]);
     if (!clientsByAccount.has(key)) {
       clientsByAccount.set(key, createStdioMcpClient({
         command: resolveVideoMcpCommand(MCP_APPS_PATH, { account: key }),
@@ -609,11 +679,34 @@ export function createVideoMcpAdapter(db, options = {}) {
     }
     return clientsByAccount.get(key);
   }
-  const callToolForAccount = (account, name, body) => (
-    options.callTool
-      ? options.callTool(name, body, { account: account || accountList[0] })
-      : clientForAccount(account || accountList[0]).callTool(name, body)
-  );
+  /** Drop the failed label, append the next priority label not already supplied; null when nothing is left. */
+  function replacementGroup(key, failedLabel) {
+    const labels = parseAccountGroupKey(key);
+    const kept = labels.filter((label) => label.toLowerCase() !== String(failedLabel).toLowerCase());
+    if (kept.length === labels.length) return null;
+    const lastIndex = Math.max(...labels.map((label) => configuredAccounts.indexOf(label)));
+    const next = configuredAccounts.slice(lastIndex + 1).find((label) => !labels.includes(label));
+    const result = next ? [...kept, next] : kept;
+    return result.length ? accountGroupKey(result) : null;
+  }
+  async function callToolForAccount(account, name, body) {
+    const key = effectiveGroupKey(account || accountList[0]);
+    if (options.callTool) return options.callTool(name, body, { account: key, accounts: parseAccountGroupKey(key) });
+    try {
+      return await clientForAccount(key).callTool(name, body);
+    } catch (error) {
+      const failed = error?.details?.startup_account_failure;
+      if (singleClient || !failed || error.details?.outcome_class !== "not-run") throw error;
+      // Start-up refusal happens before any consent or job: drop that account and retry start-up exactly once.
+      const replacement = replacementGroup(key, failed.account);
+      logFn(`[vgpumcp] stdio start-up refused account ${failed.account} (${failed.code}); dropped from group ${key}${replacement ? `, retrying once with ${replacement}` : ", no replacement left"}`);
+      if (!replacement) throw error;
+      clientsByAccount.get(key)?.close();
+      clientsByAccount.delete(key);
+      groupReplacements.set(account || accountList[0], replacement);
+      return clientForAccount(replacement).callTool(name, body);
+    }
+  }
   const callTool = (name, body) => callToolForAccount(accountList[0], name, body);
   const runEnabled = options.runEnabled ?? process.env[RUN_ENABLED_ENV] === "true";
   const quota = createDailyQuotaStore(db, options.quota);
@@ -697,9 +790,11 @@ export function createVideoMcpAdapter(db, options = {}) {
     const code = extractErrorCode(errOrResult);
     return Boolean(code && VIDEOMCP_PRE_S1_FAILOVER_CODES.has(code));
   }
-  async function submitCreateForAccount(acct, { renderId, staging, normalizedPath, maskPath, promptFiltered, negativeFiltered, denoiseList, renderSettings, execTimeoutSeconds, seed, maskExpectedSha }) {
-    let referenceImages = [normalizedPath];
-    let maskImage = staging ? maskPath : null;
+  async function submitCreateForAccount(acct, { renderId, staging, backend = null, hasMask = false, normalizedPath, extraReferencePaths = [], maskPath, promptFiltered, negativeFiltered, denoiseList, renderSettings, execTimeoutSeconds, seed, maskExpectedSha }) {
+    const targetBackend = backend || (staging ? STAGING_BACKEND : VIDEOMCP_BACKEND);
+    const sendMask = Boolean(hasMask || staging);
+    let referenceImages = [normalizedPath, ...(Array.isArray(extraReferencePaths) ? extraReferencePaths : [])];
+    let maskImage = sendMask ? maskPath : null;
     let davInputPath = null;
     if (webdavClient) {
       let prefix = webdavClient.getDavPrefix();
@@ -716,7 +811,12 @@ export function createVideoMcpAdapter(db, options = {}) {
       davInputPath = prefix ? `${prefix}${relPath}` : relPath;
       await webdavClient.putInput(davInputPath, readFileSync(normalizedPath));
       referenceImages = [relPath];
-      if (staging && maskPath) {
+      for (let i = 0; i < (extraReferencePaths || []).length; i += 1) {
+        const extraRel = `inputs/${renderId}_ref_${i + 1}.png`;
+        await webdavClient.putInput(prefix ? `${prefix}${extraRel}` : extraRel, readFileSync(extraReferencePaths[i]));
+        referenceImages.push(extraRel);
+      }
+      if (sendMask && maskPath) {
         const maskRel = `inputs/${renderId}_mask.png`;
         await webdavClient.putInput(prefix ? `${prefix}${maskRel}` : maskRel, readFileSync(maskPath));
         maskImage = maskRel;
@@ -724,21 +824,21 @@ export function createVideoMcpAdapter(db, options = {}) {
     }
 
     const result = await callToolForAccount(acct, "video_job_create", {
-      backend: staging ? STAGING_BACKEND : VIDEOMCP_BACKEND,
+      backend: targetBackend,
       gpu_shape: "L4",
       reference_images: referenceImages,
-      ...(staging ? { mask_image: maskImage } : {}),
+      ...(sendMask && maskImage ? { mask_image: maskImage } : {}),
       clips: denoiseList.map((denoise) => ({ prompt: promptFiltered, negative_prompt: negativeFiltered, denoise, ...(seed == null ? {} : { seed }) })),
       render: renderSettings,
       exec_timeout_seconds: execTimeoutSeconds,
       high_memory: false,
     });
-    if (staging && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
+    if (sendMask && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
       throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
     }
     const data = requireOk(result, "job creation");
     const jobId = data.job_id;
-    if (staging && maskExpectedSha && data.mask?.sha256 !== maskExpectedSha) {
+    if (sendMask && maskExpectedSha && (staging || data.mask?.sha256) && data.mask?.sha256 !== maskExpectedSha) {
       throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId, expected: maskExpectedSha, served: data.mask ?? null });
     }
     return { result, jobId, davInputPath };
@@ -797,6 +897,38 @@ export function createVideoMcpAdapter(db, options = {}) {
     const descriptor = await stagingDescriptor();
     return { path: maskPath, mask, ...resolveStagingRender(descriptor) };
   }
+  /** Generic SDXL inpaint mask + render preparation (supports 2:1 2048x1024 ERP and overlay canvases, 1-99 % coverage). */
+  function prepareSdxlInpaint(payload, directory, normalized) {
+    const match = String(payload.mask_image || "").match(/^data:image\/(?:png|webp|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/u);
+    if (!match) throw adapterError("mask_image must be a PNG, JPEG, or WebP data URL.", "VIDEO_MASK_REQUIRED", 422);
+    const bytes = Buffer.from(match[1], "base64");
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw adapterError("Mask image must be between 1 byte and 20 MB.", "VIDEO_MASK_SIZE_INVALID", 413);
+    const sourcePath = join(directory, "mask-source");
+    const maskPath = join(directory, "mask.png");
+    writeFileSync(sourcePath, bytes, { mode: 0o600 });
+    const mask = canonicalizeInpaintMask({
+      sourcePath,
+      outputPath: maskPath,
+      expectedWidth: normalized.canvas.width,
+      expectedHeight: normalized.canvas.height,
+      allowResize: payload.allow_mask_resize !== false,
+      coverageBounds: SDXL_INPAINT_MASK_COVERAGE_BOUNDS,
+      convertCommand: options.convertCommand,
+      identifyCommand: options.identifyCommand,
+    });
+    const render = sanitizeSdxlRenderParams(payload, {
+      isInpaint: true,
+      allowRenderOverride: true,
+      defaultGrowMaskBy: SDXL_DEFAULT_GROW_MASK_BY,
+    });
+    return {
+      path: maskPath,
+      mask,
+      render,
+      denoise_bounds: SDXL_DENOISE_BOUNDS,
+      exec_timeout_seconds: Number(payload.exec_timeout_seconds) || 900,
+    };
+  }
 
   return {
     quota,
@@ -805,6 +937,9 @@ export function createVideoMcpAdapter(db, options = {}) {
       const quotaSnapshot = quota.inspect();
       return {
         backend: VIDEOMCP_BACKEND,
+        sdxl_inpaint_backend: SDXL_INPAINT_BACKEND,
+        sdxl_img2img_backend: SDXL_IMG2IMG_BACKEND,
+        sdxl_ipadapter_backend: SDXL_IPADAPTER_BACKEND,
         daily_limit: quotaSnapshot.limit,
         quota_time_zone: QUOTA_TIME_ZONE,
         quota: quotaSnapshot,
@@ -816,6 +951,7 @@ export function createVideoMcpAdapter(db, options = {}) {
         run_enable_env: RUN_ENABLED_ENV,
         run_requires_explicit_endpoint: true,
         canvas: CANVAS_POLICY,
+        sdxl_canvas: SDXL_CANVAS_POLICY,
         webdav_socket_enabled: Boolean(davSocketPath),
         dav_socket_path: davSocketPath,
         staging_enabled: stagingEnabled,
@@ -855,7 +991,16 @@ export function createVideoMcpAdapter(db, options = {}) {
       const effectiveUserId = isAnonymous ? "anonymous" : String(ctx.user_id);
       const effectiveTenantId = isAnonymous ? "public_trial" : (String(ctx.tenant_id) || "public_trial");
       const isStaging = payload.mode === "staging";
+      const isSdxlInpaint = payload.mode === "sdxl_inpaint";
+      const isSdxlImg2Img = payload.mode === "sdxl_img2img";
+      const isSdxlIpAdapter = payload.mode === "sdxl_ipadapter";
+      const isSdxlDirect = isSdxlInpaint || isSdxlImg2Img || isSdxlIpAdapter;
       if (isStaging) assertStagingEnabled();
+
+      const extraRefsInput = Array.isArray(payload.extra_reference_images) ? payload.extra_reference_images.filter(Boolean) : [];
+      if (isSdxlIpAdapter && (extraRefsInput.length < 1 || extraRefsInput.length > 3)) {
+        throw adapterError("sdxl-ipadapter-colab requires 2 to 4 reference images (1 base + 1 to 3 style refs).", "VIDEO_IMAGE_COUNT_INVALID", 422, { count: 1 + extraRefsInput.length });
+      }
 
       // Check trial budget before creating job (authenticated internal pipeline may bypass public trial cap)
       const bypassBudget = auth?.bypassTrialBudget === true;
@@ -877,35 +1022,97 @@ export function createVideoMcpAdapter(db, options = {}) {
       const sourcePath = join(directory, "source-image");
       const normalizedPath = join(directory, "normalized.png");
       writeFileSync(sourcePath, decodeDataUrl(payload.reference_image), { mode: 0o600 });
-      const normalized = normalizeReferenceImage({ sourcePath, outputPath: normalizedPath, convertCommand: options.convertCommand, identifyCommand: options.identifyCommand });
-      // Strength is chosen on the server per mode; only headquarter may override denoise, the sweep or the render schedule.
+      const targetCanvas = isSdxlDirect && payload.target_width && payload.target_height
+        ? { width: Number(payload.target_width), height: Number(payload.target_height) }
+        : null;
+      const normalized = normalizeReferenceImage({
+        sourcePath,
+        outputPath: normalizedPath,
+        canvasPolicy: isSdxlDirect ? SDXL_CANVAS_POLICY : CANVAS_POLICY,
+        targetCanvas,
+        convertCommand: options.convertCommand,
+        identifyCommand: options.identifyCommand,
+      });
+      const extraReferencePaths = [];
+      if (isSdxlIpAdapter) {
+        for (let idx = 0; idx < extraRefsInput.length; idx += 1) {
+          const extraSrc = join(directory, `style-ref-source-${idx + 1}`);
+          const extraOut = join(directory, `style-ref-${idx + 1}.png`);
+          writeFileSync(extraSrc, decodeDataUrl(extraRefsInput[idx]), { mode: 0o600 });
+          normalizeStyleReferenceImage({
+            sourcePath: extraSrc,
+            outputPath: extraOut,
+            convertCommand: options.convertCommand,
+            identifyCommand: options.identifyCommand,
+          });
+          extraReferencePaths.push(extraOut);
+        }
+      }
+      // Strength is chosen on the server per mode; only headquarter (or internal server callers) may override denoise/render.
       const isAdmin = ctx.member_tier === "headquarter";
-      if ((payload.denoise != null || payload.denoise_sweep != null || payload.render != null) && !isAdmin) {
+      const allowOverrides = isAdmin || auth?.allowServerRenderOverrides === true;
+      if ((payload.denoise != null || payload.denoise_sweep != null || payload.render != null) && !allowOverrides) {
         throw adapterError("Only administrators may override denoise.", "VIDEO_DENOISE_FORBIDDEN", 403, { member_tier: ctx.member_tier || null });
       }
       const staging = isStaging ? await prepareStaging(payload, directory, normalized) : null;
-      const composed = buildRenderPrompt({
-        style_id: payload.style_id ?? payload.style,
-        room: payload.room ?? payload.space,
-        free_text: payload.free_text ?? payload.prompt,
-        negative_prompt: payload.negative_prompt,
-        // Staging regenerates only the mask area: item-naming furnish prompt, no floor-preservation wording.
-        mode: isStaging ? "furnish" : payload.mode,
-        staging: isStaging,
-      });
-      const strength = staging ? { denoise: staging.denoise, render: staging.render } : selectRenderStrength(composed.mode);
-      const denoiseList = resolveDenoiseList(payload, strength.denoise, staging ? staging.denoise_bounds : DENOISE_BOUNDS);
-      const renderSettings = isAdmin && payload.render && typeof payload.render === "object" ? payload.render : strength.render;
-      const renderMode = isStaging ? "staging" : composed.mode;
-      const prompt = filterLightingTerms(composed.prompt);
-      const negative = filterLightingTerms(composed.negative_prompt);
+      const sdxlInpaint = isSdxlInpaint ? prepareSdxlInpaint(payload, directory, normalized) : null;
+      const rawPromptMode = isSdxlDirect && payload.raw_prompt === true;
+      const composed = rawPromptMode
+        ? {
+          style_id: payload.style_id || "modern",
+          room_key: payload.room || "room",
+          mode: isSdxlInpaint ? "sdxl_inpaint" : isSdxlIpAdapter ? "sdxl_ipadapter" : "sdxl_img2img",
+          prompt: String(payload.free_text ?? payload.prompt ?? "").trim(),
+          negative_prompt: String(payload.negative_prompt ?? DEFAULT_NEGATIVE_PROMPT).trim() || DEFAULT_NEGATIVE_PROMPT,
+        }
+        : buildRenderPrompt({
+          style_id: payload.style_id ?? payload.style,
+          room: payload.room ?? payload.space,
+          free_text: payload.free_text ?? payload.prompt,
+          negative_prompt: payload.negative_prompt,
+          // Staging regenerates only the mask area: item-naming furnish prompt, no floor-preservation wording.
+          mode: isStaging ? "furnish" : isSdxlDirect ? (payload.base_mode || "furnish") : payload.mode,
+          staging: isStaging,
+        });
+      const sdxlImg2ImgRender = (isSdxlImg2Img || isSdxlIpAdapter)
+        ? sanitizeSdxlRenderParams(payload, {
+          allowRenderOverride: allowOverrides,
+          isIpAdapter: isSdxlIpAdapter,
+        })
+        : {};
+      const strength = staging
+        ? { denoise: staging.denoise, render: staging.render }
+        : isSdxlInpaint
+          ? { denoise: SDXL_DEFAULT_DENOISE, render: sdxlInpaint.render }
+          : isSdxlIpAdapter
+            ? { denoise: SDXL_IPADAPTER_DEFAULT_DENOISE, render: sdxlImg2ImgRender }
+            : isSdxlImg2Img
+              ? { denoise: SDXL_DEFAULT_DENOISE, render: sdxlImg2ImgRender }
+              : selectRenderStrength(composed.mode);
+      const denoiseList = resolveDenoiseList(
+        payload,
+        strength.denoise,
+        staging ? staging.denoise_bounds : isSdxlIpAdapter ? SDXL_IPADAPTER_DENOISE_BOUNDS : isSdxlDirect ? SDXL_DENOISE_BOUNDS : DENOISE_BOUNDS
+      );
+      const renderSettings = isSdxlDirect
+        ? strength.render
+        : (allowOverrides && payload.render && typeof payload.render === "object" ? payload.render : strength.render);
+      const renderMode = isStaging ? "staging" : isSdxlInpaint ? "sdxl_inpaint" : isSdxlIpAdapter ? "sdxl_ipadapter" : isSdxlImg2Img ? "sdxl_img2img" : composed.mode;
+      const backendId = isStaging ? STAGING_BACKEND : isSdxlInpaint ? SDXL_INPAINT_BACKEND : isSdxlIpAdapter ? SDXL_IPADAPTER_BACKEND : isSdxlImg2Img ? SDXL_IMG2IMG_BACKEND : VIDEOMCP_BACKEND;
+      // Only interior-restyle/staging need window/daylight stripping; sdxl-* backends accept prompts verbatim.
+      const prompt = isSdxlDirect ? { filtered: composed.prompt, removed: [] } : filterLightingTerms(composed.prompt);
+      const negative = isSdxlDirect ? { filtered: composed.negative_prompt, removed: [] } : filterLightingTerms(composed.negative_prompt);
       if (!prompt.filtered) throw adapterError("The style prompt is empty after protected-lighting terms are removed.", "VIDEO_PROMPT_EMPTY", 422);
+      const activeMaskPrep = staging || sdxlInpaint;
       audit(renderId, "video.image.normalized", ctx, normalized);
       audit(renderId, "video.prompt.filtered", ctx, { removed: [...prompt.removed, ...negative.removed] });
-      audit(renderId, "video.prompt.composed", ctx, { style_id: composed.style_id, room_key: composed.room_key, mode: renderMode, denoise: denoiseList, render: renderSettings, ...(staging ? { mask_sha256: staging.mask.sha256, mask_coverage: staging.mask.coverage } : {}) });
+      audit(renderId, "video.prompt.composed", ctx, { backend: backendId, style_id: composed.style_id, room_key: composed.room_key, mode: renderMode, reference_count: 1 + extraReferencePaths.length, denoise: denoiseList, render: renderSettings, ...(activeMaskPrep ? { mask_sha256: activeMaskPrep.mask.sha256, mask_coverage: activeMaskPrep.mask.coverage } : {}) });
 
-      const execTimeoutSeconds = staging ? staging.exec_timeout_seconds : (payload.exec_timeout_seconds || 1800);
+      const execTimeoutSeconds = staging ? staging.exec_timeout_seconds : isSdxlInpaint ? sdxlInpaint.exec_timeout_seconds : (payload.exec_timeout_seconds || 1800);
       const createSpec = {
+        backend: backendId,
+        hasMask: Boolean(activeMaskPrep),
+        extraReferencePaths,
         denoiseList,
         renderSettings,
         execTimeoutSeconds,
@@ -922,15 +1129,18 @@ export function createVideoMcpAdapter(db, options = {}) {
           const submitted = await submitCreateForAccount(acct, {
             renderId,
             staging,
+            backend: backendId,
+            hasMask: Boolean(activeMaskPrep),
             normalizedPath,
-            maskPath: staging?.path ?? null,
+            extraReferencePaths,
+            maskPath: activeMaskPrep?.path ?? null,
             promptFiltered: prompt.filtered,
             negativeFiltered: negative.filtered,
             denoiseList,
             renderSettings,
             execTimeoutSeconds,
             seed: payload.seed,
-            maskExpectedSha: staging?.mask?.sha256 ?? null,
+            maskExpectedSha: activeMaskPrep?.mask?.sha256 ?? null,
           });
           result = submitted.result;
           jobId = submitted.jobId;
@@ -941,7 +1151,7 @@ export function createVideoMcpAdapter(db, options = {}) {
             audit(renderId, "video.job.mask_digest_mismatch", ctx, error.details || {});
             throw error;
           }
-          if (staging && STAGING_REFUSAL_MESSAGES[error?.code]) {
+          if (activeMaskPrep && STAGING_REFUSAL_MESSAGES[error?.code]) {
             audit(renderId, "video.job.create_refused", ctx, { code: error.code, message: error.details?.vmcp_message ?? error.message });
             throw error;
           }
@@ -964,16 +1174,19 @@ export function createVideoMcpAdapter(db, options = {}) {
           throw adapterError(`videomcp job creation failed: ${error.message}`, error.code || "VIDEOMCP_CREATE_FAILED", error.status || 502, { outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message });
         }
       }
+      // Persist the group that actually served (a start-up account failure may have replaced it).
+      activeAccount = effectiveGroupKey(activeAccount);
       const at = now();
       const capabilityToken = generateCapabilityToken();
 
       db.prepare(`INSERT INTO stylematch_video_render_jobs
         (render_id,videomcp_job_id,user_id,tenant_id,project_id,status,normalized_image_path,prompt,negative_prompt,removed_terms,quota_day,backend_result,trace_id,capability_token,reserved_units,webdav_input_path,render_mode,mask_path,mask_sha256,client_account,create_spec,created_at,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(renderId, jobId, effectiveUserId, effectiveTenantId, payload.project_id || null, "awaiting_authorization", normalizedPath, prompt.filtered, negative.filtered, JSON.stringify([...prompt.removed, ...negative.removed]), null, JSON.stringify(result), ctx.trace_id || `tr_${Date.now()}`, capabilityToken, 0.0, davInputPath, renderMode, staging?.path ?? null, staging?.mask.sha256 ?? null, activeAccount, JSON.stringify(createSpec), at, at);
-      audit(renderId, "video.job.created", ctx, { videomcp_job_id: jobId, capability_token: capabilityToken, client_account: activeAccount });
+        .run(renderId, jobId, effectiveUserId, effectiveTenantId, payload.project_id || null, "awaiting_authorization", normalizedPath, prompt.filtered, negative.filtered, JSON.stringify([...prompt.removed, ...negative.removed]), null, JSON.stringify(result), ctx.trace_id || `tr_${Date.now()}`, capabilityToken, 0.0, davInputPath, renderMode, activeMaskPrep?.path ?? null, activeMaskPrep?.mask.sha256 ?? null, activeAccount, JSON.stringify(createSpec), at, at);
+      audit(renderId, "video.job.created", ctx, { backend: backendId, videomcp_job_id: jobId, capability_token: capabilityToken, client_account: activeAccount });
       return {
         render_id: renderId,
+        backend: backendId,
         capability_token: capabilityToken,
         videomcp_job_id: jobId,
         status: "awaiting_authorization",
@@ -981,7 +1194,7 @@ export function createVideoMcpAdapter(db, options = {}) {
         removed_terms: [...prompt.removed, ...negative.removed],
         mode: renderMode,
         denoise: denoiseList,
-        ...(staging ? { mask: staging.mask } : {}),
+        ...(activeMaskPrep ? { mask: activeMaskPrep.mask } : {}),
       };
     },
     async authorizeAndRun(renderId, ctx = {}, auth = {}, optionsCall = {}) {
@@ -1013,7 +1226,7 @@ export function createVideoMcpAdapter(db, options = {}) {
       db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=? WHERE render_id=?").run(budgetReservation.reserved_amount, renderId);
 
       const initialAccount = row.client_account || accountList[0];
-      const startIndex = Math.max(0, accountList.indexOf(initialAccount));
+      const startIndex = Math.max(0, accountList.findIndex((key) => key === initialAccount || effectiveGroupKey(key) === initialAccount));
       let activeJobId = row.videomcp_job_id;
       let activeAccount = initialAccount;
       let parsedSpec = null;
@@ -1034,16 +1247,26 @@ export function createVideoMcpAdapter(db, options = {}) {
         try {
           if (accountIdx > startIndex) {
             const isStaging = row.render_mode === "staging";
+            const isSdxlInpaint = row.render_mode === "sdxl_inpaint";
+            const isSdxlImg2Img = row.render_mode === "sdxl_img2img";
+            const isSdxlIpAdapter = row.render_mode === "sdxl_ipadapter";
+            const fallbackBackend = isStaging ? STAGING_BACKEND : isSdxlInpaint ? SDXL_INPAINT_BACKEND : isSdxlIpAdapter ? SDXL_IPADAPTER_BACKEND : isSdxlImg2Img ? SDXL_IMG2IMG_BACKEND : VIDEOMCP_BACKEND;
             const spec = parsedSpec || {
-              denoiseList: [selectRenderStrength(row.render_mode || "restyle").denoise],
-              renderSettings: selectRenderStrength(row.render_mode || "restyle").render,
-              execTimeoutSeconds: isStaging ? 600 : 1800,
+              backend: fallbackBackend,
+              hasMask: isStaging || isSdxlInpaint,
+              extraReferencePaths: [],
+              denoiseList: [isSdxlIpAdapter ? SDXL_IPADAPTER_DEFAULT_DENOISE : (isSdxlInpaint || isSdxlImg2Img) ? SDXL_DEFAULT_DENOISE : selectRenderStrength(row.render_mode || "restyle").denoise],
+              renderSettings: isSdxlInpaint ? { grow_mask_by: SDXL_DEFAULT_GROW_MASK_BY } : (isSdxlImg2Img || isSdxlIpAdapter) ? {} : selectRenderStrength(row.render_mode || "restyle").render,
+              execTimeoutSeconds: isStaging ? 600 : isSdxlInpaint ? 900 : 1800,
               seed: null,
             };
             const recreated = await submitCreateForAccount(acct, {
               renderId,
               staging: isStaging,
+              backend: spec.backend || fallbackBackend,
+              hasMask: Boolean(spec.hasMask || isStaging || isSdxlInpaint),
               normalizedPath: row.normalized_image_path,
+              extraReferencePaths: spec.extraReferencePaths || [],
               maskPath: row.mask_path || null,
               promptFiltered: row.prompt,
               negativeFiltered: row.negative_prompt,
@@ -1055,7 +1278,7 @@ export function createVideoMcpAdapter(db, options = {}) {
             });
             activeJobId = recreated.jobId;
             db.prepare("UPDATE stylematch_video_render_jobs SET videomcp_job_id=?,client_account=?,webdav_input_path=?,updated_at=? WHERE render_id=?")
-              .run(activeJobId, acct, recreated.davInputPath, now(), renderId);
+              .run(activeJobId, effectiveGroupKey(acct), recreated.davInputPath, now(), renderId);
           }
 
           requestData = requireOk(await callToolForAccount(acct, "video_consent_request", { job_id: activeJobId }), "consent request");
@@ -1105,7 +1328,7 @@ export function createVideoMcpAdapter(db, options = {}) {
       }
       const accountId = requestData.disclosure?.account_id ?? null;
       db.prepare("UPDATE stylematch_video_render_jobs SET status='running',quota_day=?,request_id=?,account_id=?,client_account=?,backend_result=?,updated_at=? WHERE render_id=?")
-        .run(quotaReservation?.day || null, requestData.request_id, accountId, activeAccount, JSON.stringify(runResult), now(), renderId);
+        .run(quotaReservation?.day || null, requestData.request_id, accountId, effectiveGroupKey(activeAccount), JSON.stringify(runResult), now(), renderId);
       audit(renderId, "video.job.run_authorized", ctx, { request_id: requestData.request_id, account: accountId, client_account: activeAccount, max_cost_units: requestData.disclosure?.max_cost_units ?? null, budget: budgetReservation, run: runResult });
       return { render_id: renderId, status: "running", budget: budgetReservation, quota: quotaReservation, disclosure: requestData, backend: runResult };
     },
@@ -1169,6 +1392,7 @@ export function createVideoMcpAdapter(db, options = {}) {
           request_id: row.request_id ?? null, account: accountId,
           actual_cost: actualSpend, actual_cost_method: spend?.method ?? null, spend_code: receiptData.spend?.code ?? null,
           videomcp_job_id: row.videomcp_job_id, output_sha256: outcome.output?.sha256 ?? null, verification: outcome.verification,
+          supplied_accounts: parseAccountGroupKey(row.client_account), rotation: pickRotationInfo(result?.data, receiptData, receipt),
           change, quota_released: quotaReleased,
         });
       }
@@ -1231,6 +1455,8 @@ export function createVideoMcpAdapter(db, options = {}) {
       render_id: row.render_id, videomcp_job_id: row.videomcp_job_id, status: row.status, final: TERMINAL_STATUSES.has(row.status),
       ...(row.status === "low_change" ? { message: LOW_CHANGE_MESSAGE } : {}),
       receipt_code: row.receipt_code ?? null, request_id: row.request_id ?? null, account: row.account_id ?? null,
+      supplied_accounts: parseAccountGroupKey(effectiveGroupKey(row.client_account)),
+      account_label: labelForAccountId(row.account_id, parseAccountGroupKey(effectiveGroupKey(row.client_account))),
       output_sha256: row.output_sha256 ?? null, settled_at: row.settled_at ?? null, reserved_units: row.reserved_units ?? 0,
       actual_cost_units: row.actual_cost_units ?? null, ...extra,
     };
@@ -1285,9 +1511,17 @@ export function createVideoMcpAdapter(db, options = {}) {
   /** RMSE of every clip against the normalized input; low_change when no measured clip reaches the threshold. */
   function assessChange(renderId, row, copies = []) {
     const directory = join(dataDir, "videomcp-renders", renderId);
-    // Staging keeps the unmasked pixels by design, so its change is measured inside the mask only.
-    const masked = row.render_mode === "staging" && Boolean(row.mask_path);
-    const threshold = masked ? stagingLowChangeThreshold : lowChangeThreshold;
+    // Staging and sdxl-inpaint keep the unmasked pixels by design, so change is measured inside the mask only.
+    const masked = (row.render_mode === "staging" || row.render_mode === "sdxl_inpaint") && Boolean(row.mask_path);
+    const inpaintThreshold = Number.isFinite(options.inpaintLowChangeThreshold) ? options.inpaintLowChangeThreshold : SDXL_INPAINT_LOW_CHANGE_THRESHOLD;
+    const sdxlImg2ImgThreshold = Number.isFinite(options.sdxlImg2ImgLowChangeThreshold) ? options.sdxlImg2ImgLowChangeThreshold : SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD;
+    const threshold = row.render_mode === "staging"
+      ? stagingLowChangeThreshold
+      : row.render_mode === "sdxl_inpaint"
+        ? inpaintThreshold
+        : (row.render_mode === "sdxl_img2img" || row.render_mode === "sdxl_ipadapter")
+          ? sdxlImg2ImgThreshold
+          : lowChangeThreshold;
     const clips = copies.map((copy, index) => ({
       index: index + 1,
       rmse: masked

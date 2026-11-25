@@ -13,7 +13,7 @@ const options = [
     icon: Sparkles,
     title: "AI 裝修規劃設計提案",
     description: "依已填寫的格局、照片、風格與預算，產生個人化空間規劃與設計提案。",
-    price: "NT$ 2,999",
+    price: "原價 NT$ 1,999｜優惠 NT$ 999／次",
     features: ["AI需求分析", "3至5組空間方向", "材料與配色建議", "預算配置摘要"],
     action: "選擇AI設計提案",
     highlighted: true,
@@ -38,6 +38,30 @@ const options = [
   },
 ];
 
+function buildRegistrationEmail({ option, project, origin = "" }) {
+  const projectUrl = project?.project_id
+    ? `${origin}${createPageUrl("ProjectDetail")}?project=${encodeURIComponent(project.project_id)}`
+    : `${origin}${createPageUrl("MyProjects")}`;
+
+  const nextStepNote =
+    option.id === "ai_proposal"
+      ? "付款確認並完成生成後，請登入網站到「我的專案」查看提案內容。"
+      : "請登入網站到「我的專案」查看案件登記紀錄與最新狀態。";
+
+  return {
+    subject: `【需求登記確認】${option.title}（案件 ${project.case_code}）`,
+    body: [
+      "您的 StyleMatch AI 需求已完成登記。此信件僅為需求登記確認通知，不包含設計提案內容。",
+      "",
+      `案件代碼：${project.case_code}`,
+      `選擇方案：${option.title}`,
+      "",
+      nextStepNote,
+      `查看我的專案：${projectUrl}`,
+    ].join("\n"),
+  };
+}
+
 export default function ServiceOptions({ formData, isSubmitting, setIsSubmitting }) {
   const [selectedOption, setSelectedOption] = useState(formData.preferred_service || "");
   const [completedProject, setCompletedProject] = useState(null);
@@ -56,11 +80,15 @@ export default function ServiceOptions({ formData, isSubmitting, setIsSubmitting
       });
       let notificationWarning = "";
       try {
+        const origin = typeof window !== "undefined" ? window.location.origin : "";
+        const { subject, body } = buildRegistrationEmail({ option, project, origin });
         await SendEmail({
           to: formData.user_email,
-          subject: `${option.title}－需求已登記`,
-          body: `您的StyleMatch AI需求已完成登記。\n\n案件代碼：${project.case_code}\n選擇方案：${option.title}\n\n後續將依方案內容進行通知。`,
+          subject,
+          body,
           from_name: "StyleMatch AI",
+          project_id: project.project_id,
+          case_code: project.case_code,
         });
       } catch (notificationError) {
         notificationWarning = notificationError.message || "案件已建立，但通知尚未送出。";

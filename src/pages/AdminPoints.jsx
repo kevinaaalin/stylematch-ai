@@ -50,7 +50,8 @@ const FEATURE_LABELS = {
   ai_img2img: "參考圖生圖 / 平面圖視覺化",
   ai_restyle: "實景照片改風格",
   ai_staging: "空屋虛擬佈置",
-  ai_panorama_360: "360° 全景生圖",
+  ai_direction_fill: "補生成四方向參考圖",
+  ai_panorama_360: "360° 環景草案拼接",
   proposal_draft: "設計提案草稿",
   style_test_free: "免費風格測驗參考圖",
   style_test_reference: "風格測驗參考圖",
@@ -866,6 +867,10 @@ export default function AdminPoints() {
               手動發放或調整會員點數、管理管理員與方案權限，並即時稽核全站 AI 功能扣點與失敗退點紀錄。
             </p>
           </div>
+          <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" className="bg-white">
+            <Link to={createPageUrl("AdminOutputs")}>客戶產出預覽區</Link>
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -880,6 +885,7 @@ export default function AdminPoints() {
             )}
             重新整理資料
           </Button>
+          </div>
         </header>
 
         {notice.text && (

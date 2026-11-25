@@ -21,7 +21,7 @@ function catalogSource(id) {
 
 export default function StyleMix() {
   const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints } = useAuth();
-  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 5;
+  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 10;
   const [a, setA] = useState(STYLE_CATALOG[0].id);
   const [b, setB] = useState(STYLE_CATALOG[1].id);
   const [weight, setWeight] = useState(70);
@@ -47,21 +47,43 @@ export default function StyleMix() {
       }
       if (!project) throw new Error('請選擇儲存成果的專案。');
       if (!space.trim()) throw new Error('請填寫空間或物件名稱。');
-      if (!isAuthenticated && database.point_balance < 5) throw new Error('點數不足，需要 5 點。');
+      if (!isAuthenticated && database.point_balance < txt2imgCost) throw new Error(`點數不足，需要 ${txt2imgCost} 點。`);
       setBusy(true);
       if (analyzing || (imageMode && (!imageA || !imageB))) throw new Error('請先完成兩張圖片的分析。');
       const fusion = fuseStyleDNA({ a: imageMode ? imageA : catalogSource(a), b: imageMode ? imageB : catalogSource(b), globalWeight: weight / 100, dimensionWeights });
       const request = buildStyleMixPrompt(fusion, target, space);
-      const output = await createAndWaitForImageTask({ project, prompt: request.prompt, outputType: 'reference', purpose: 'stylemix_candidate', compactPreview: true, operation: { workflow_version: fusion.workflow_version, fusion, target } });
+      const ipadapterWeight = Number(Math.min(1.5, Math.max(0.0, 0.15 + ((100 - weight) / 100) * 1.15)).toFixed(2));
+      const imageSources = imageMode && imageA?.preview_data_url && imageB?.preview_data_url
+        ? [imageA.preview_data_url, imageB.preview_data_url]
+        : [];
+      const output = await createAndWaitForImageTask({
+        project,
+        prompt: request.prompt,
+        outputType: 'reference',
+        purpose: 'stylemix_candidate',
+        compactPreview: true,
+        sourceMediaUrls: imageSources,
+        operation: {
+          workflow_version: fusion.workflow_version,
+          fusion,
+          target,
+          ...(imageSources.length >= 2 ? { vgpumcp_mode: 'sdxl_ipadapter', ipadapter_weight: ipadapterWeight } : {}),
+        },
+      });
       setResult({ ...output, fusion, projectId, saved: false });
+      const stripPreview = (src) => {
+        if (!src || typeof src !== 'object') return src;
+        const { preview_data_url: _drop, ...rest } = src;
+        return rest;
+      };
       const { revision } = await localStore.commitGeneratedRevision(projectId, {
         image_url: output.url, image_role: 'ai_revision', space: space.trim(),
         source_task_id: output.task.ai_task_id, task_status: output.task.status,
         original_image_url: output.source_url, preview_encoding: 'jpeg-1280-q86',
-        workflow_version: fusion.workflow_version, generation_source: output.generation_source,
+        workflow_version: output.task?.workflow_version || fusion.workflow_version, generation_source: output.generation_source,
         authoritative: output.authoritative, prompt: request.prompt,
-        stylemix: { fusion, target, sources: imageMode ? [imageA, imageB] : [catalogSource(a), catalogSource(b)], conditioning_weights: request.conditioning_weights },
-      }, { type: 'stylemix_generation', cost: isAuthenticated ? 0 : 5, paidByMemberPoints: isAuthenticated, serverCost: txt2imgCost, detail: 'StyleMix', idempotencyKey: `stylemix-${output.task.ai_task_id}` });
+        stylemix: { fusion, target, sources: imageMode ? [stripPreview(imageA), stripPreview(imageB)] : [catalogSource(a), catalogSource(b)], conditioning_weights: imageSources.length >= 2 ? { mode: 'ipadapter', ipadapter_weight: ipadapterWeight } : request.conditioning_weights },
+      }, { type: 'stylemix_generation', cost: isAuthenticated ? 0 : txt2imgCost, paidByMemberPoints: isAuthenticated, serverCost: txt2imgCost, detail: 'StyleMix', idempotencyKey: `stylemix-${output.task.ai_task_id}` });
       setResult({ ...output, fusion, projectId, revision, saved: true });
     } catch (failure) { setError(failure.message); }
     finally {
@@ -71,7 +93,7 @@ export default function StyleMix() {
   }
   return <main className="mx-auto max-w-5xl px-4 py-8">
     <h1 className="text-2xl font-bold">StyleMix 風格混搭</h1>
-    <p className="mt-2 text-sm text-stone-600">{imageMode ? '圖片候選模式' : '風格庫候選模式'} · 比例為提示詞權重，非圖像混合精度保證</p>
+    <p className="mt-2 text-sm text-stone-600">{imageMode ? '圖片候選模式 · 以圖片 A 為基準搭配 IP-Adapter 融入圖片 B 風格' : '風格庫候選模式 · 比例為提示詞權重，非圖像混合精度保證'}</p>
     <fieldset disabled={busy || analyzing} className="mt-6 grid gap-5 border-y py-6 sm:grid-cols-2">
       <label className="flex gap-2 sm:col-span-2"><input type="checkbox" checked={imageMode} onChange={event => setImageMode(event.target.checked)} />使用圖片 A／B</label>
       {imageMode && <><StyleMixImageSource label="A" source={imageA} onChange={setImageA} onBusy={setAnalyzing} /><StyleMixImageSource label="B" source={imageB} onChange={setImageB} onBusy={setAnalyzing} /></>}

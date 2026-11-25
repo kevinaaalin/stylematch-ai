@@ -4,7 +4,7 @@ import { ArrowRight, CheckCircle2, Coins, CreditCard, Crown, Gift, ShieldCheck }
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { readActivePlan, setActivePlan } from "@/lib/planAccess";
+import { readActivePlan, setActivePlan, singleProposalListPriceLabel, singleProposalPriceLabel, SINGLE_PROPOSAL_PRICE_TWD } from "@/lib/planAccess";
 import { localStore } from "@/lib/localStore";
 import { confirmProjectPaymentOrder, createProjectPaymentOrder, memberProjectErrorMessage, projectClaimSnapshot } from "@/lib/structuredSpaceApi";
 import { useAuth } from "@/lib/authContext";
@@ -12,17 +12,25 @@ import { createPageUrl } from "@/utils";
 
 const homeownerPlans = [
   { id: "free", name: "免費風格測驗", price: "免費", description: "先理解主、次風格與基本裝修方向。", features: ["風格測驗 1 次", "主要與次要風格分析", "基礎方向建議"], target: "StyleTest", action: "開始免費測驗" },
-  { id: "single", name: "單次購買方案", price: "NT$ 2,999", description: "一次性完整提案服務，內含圖片與提案不需商業訂閱、不扣商業點數。", features: ["最多 10 個空間，包含陽台", "每個非陽台空間至少 4 張生成參考圖，不論是否上傳照片；上傳照片不計入生成張數", "無原照的生成圖為概念示意，現場幾何未驗證", "陽台不適用 4 張最低張數；未上傳陽台照片不生圖，有照片時張數另行確認", "空間需求、設計理念、材料方向與裝修預算配置"], target: "AIProposal", action: "取得單次提案" },
+  { id: "single", name: "單次完整設計提案", price: "", singleProposal: true, description: "一次性完整提案服務，不需商業訂閱。", features: ["最多 10 個空間，包含約定圖片與完整提案，不另扣商業點數", "非陽台空間：不論是否上傳照片，每空間至少生成 4 張參考圖；原始照片不計入張數", "陽台：不適用至少 4 張規則，沒有上傳照片就不生成", "空間需求、設計理念、材料方向與裝修預算配置", "無原照的生成圖為概念示意，現場幾何未驗證", "優惠不自動到期，待管理員通知後才恢復原價"], target: "AIProposal", action: "取得單次提案" },
 ];
 
 const businessPlans = [
-  { id: "pro", name: "商業方案 Pro", price: "NT$ 499 / 月", description: "適合個人設計師與小型工作室。", features: ["啟用全部扣點功能", "無限專案管理", "AI 圖片生成", "高解析度下載"], recommended: true },
-  { id: "business", name: "商業方案 Team", price: "NT$ 1,999 / 月", description: "適合設計公司與多人團隊。", features: ["啟用全部扣點功能", "5 人團隊權限", "API 與批次處理", "品牌設定" ] },
+  { id: "pro", name: "商業方案 Pro", price: "NT$ 999 / 月", description: "適合個人設計師與小型工作室。", features: ["每月配發 1,000 點", "年繳 NT$ 11,988 / 年：每期 1,200 點 × 12 期＝14,400 點，按月配發", "啟用全部扣點功能", "無限專案管理與高解析度下載"], recommended: true },
+  { id: "business", name: "商業方案 Team", price: "NT$ 2,999 / 月", description: "適合設計公司與多人團隊。", features: ["每月 3,000 點＋加贈 3,000 點＝6,000 點", "最多 5 位成員共用點數", "年繳 NT$ 35,988 / 年：每期 7,200 點 × 12 期＝86,400 點，團隊共用、按月配發", "啟用全部扣點功能"] },
 ];
 
-function PlanCard({ plan, business, onSelect, activePlan }) {
+const PLAN_STATUS_NOTE = "目前為測試期：正式訂閱付款、每月自動配發點數與團隊共享點數尚未開放，以下訂閱價格與配點僅供參考；切換方案不會發放點數。";
+const PENDING_RULES = ["加購點數價格", "點數效期與結轉", "退款及取消續訂"];
+
+function SingleProposalPrice({ pricing, className = "text-2xl font-bold text-stone-950" }) {
+  const listLabel = singleProposalListPriceLabel(pricing);
+  return <p className={className}>{listLabel && <span className="mr-2 text-base font-normal text-stone-400 line-through">原價 {listLabel}</span>}{listLabel ? "優惠 " : ""}{singleProposalPriceLabel(pricing)}</p>;
+}
+
+function PlanCard({ plan, business, onSelect, activePlan, singlePricing }) {
   return <Card className={`flex flex-col rounded-md border-stone-200 shadow-none ${plan.recommended ? "ring-2 ring-amber-400" : ""}`}>
-    <CardHeader>{plan.recommended && <Badge className="mb-2 w-fit bg-amber-100 text-amber-900 hover:bg-amber-100">推薦</Badge>}<CardTitle>{plan.name}</CardTitle><p className="text-2xl font-bold text-stone-950">{plan.price}</p><p className="text-sm leading-relaxed text-stone-600">{plan.description}</p></CardHeader>
+    <CardHeader>{plan.recommended && <Badge className="mb-2 w-fit bg-amber-100 text-amber-900 hover:bg-amber-100">推薦</Badge>}<CardTitle>{plan.name}</CardTitle>{plan.singleProposal ? <SingleProposalPrice pricing={singlePricing} /> : <p className="text-2xl font-bold text-stone-950">{plan.price}</p>}<p className="text-sm leading-relaxed text-stone-600">{plan.description}</p></CardHeader>
     <CardContent className="flex flex-1 flex-col"><ul className="space-y-3">{plan.features.map((feature) => <li key={feature} className="flex gap-2 text-sm text-stone-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />{feature}</li>)}</ul>
       {business ? <Button className="mt-7 w-full" variant={activePlan === plan.id ? "outline" : "default"} onClick={() => onSelect(plan.id)}>{activePlan === plan.id ? "目前使用中" : `升級${plan.name}`}</Button> : <Button asChild variant="outline" className="mt-7 w-full"><Link to={createPageUrl(plan.target)}>{plan.action}</Link></Button>}
     </CardContent>
@@ -39,7 +47,10 @@ function formatPromoDate(isoText, fallback = "2026/12/31") {
 }
 
 export default function PricingPlans() {
-  const { isAuthenticated, isAdmin, pointsBalance, pointsPricing, firstLoginBonusInfo, expiringPoints, authFetch, openAuthModal } = useAuth();
+  const { isAuthenticated, isAdmin, pointsBalance, pointsPricing, singleProposalPricing, firstLoginBonusInfo, expiringPoints, authFetch, openAuthModal } = useAuth();
+  const singlePriceTwd = Number(singleProposalPricing?.price_twd) || SINGLE_PROPOSAL_PRICE_TWD;
+  const proposalDraftCost = pointsPricing?.proposal_draft?.cost ?? 30;
+  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 10;
   const formatTaipeiDate = (iso) => {
     const ms = Date.parse(iso);
     return Number.isFinite(ms) ? new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10) : "";
@@ -88,7 +99,7 @@ export default function PricingPlans() {
           // Best-effort subscription sync
         }
       }
-      localStore.markProjectPayment(projectId, { status: "paid_test", plan_id: "single", amount: 2999, order_id: currentOrder?.order_id });
+      localStore.markProjectPayment(projectId, { status: "paid_test", plan_id: "single", amount: singlePriceTwd, order_id: currentOrder?.order_id });
       setPlan(setActivePlan("single"));
       setPaymentCompleted(true);
     } catch (error) {
@@ -104,7 +115,8 @@ export default function PricingPlans() {
       const order = await createProjectPaymentOrder(projectId, {
         plan_id: "single",
         plan_name: "StyleMatch AI 單次購買方案",
-        amount: 299900,
+        // Display hint only; the server sets the single proposal amount from STYLEMATCH_SINGLE_PROPOSAL_PRICE_TWD.
+        amount: singlePriceTwd * 100,
         currency: "twd",
         customer_email: project?.user_email || "",
         project: projectClaimSnapshot(project),
@@ -126,7 +138,7 @@ export default function PricingPlans() {
   if (checkoutMode) {
     return <div className="min-h-screen bg-stone-50 py-10"><div className="mx-auto max-w-2xl px-4 sm:px-6">
       <div className="mb-6 text-center"><p className="text-sm font-semibold text-amber-700">StyleMatch AI 單次方案</p><h1 className="mt-2 text-3xl font-bold">AI 規劃設計提案付費</h1><p className="mt-3 text-stone-600">付款確認後，從我的專案查看本次提案結果。</p></div>
-      <Card className="border-stone-200 shadow-sm"><CardHeader><div className="flex items-start justify-between gap-4"><div><CardTitle>單次購買方案</CardTitle><p className="mt-2 text-sm text-stone-600">案件：{project?.case_code || "找不到案件"}</p></div><p className="text-2xl font-bold text-amber-700">NT$ 2,999</p></div></CardHeader><CardContent>
+      <Card className="border-stone-200 shadow-sm"><CardHeader><div className="flex items-start justify-between gap-4"><div><CardTitle>單次購買方案</CardTitle><p className="mt-2 text-sm text-stone-600">案件：{project?.case_code || "找不到案件"}</p></div><SingleProposalPrice pricing={singleProposalPricing} className="text-right text-2xl font-bold text-amber-700" /></div></CardHeader><CardContent>
         <ul className="space-y-3">{homeownerPlans[1].features.map((feature) => <li key={feature} className="flex gap-2 text-sm text-stone-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />{feature}</li>)}</ul>
         <div className="mt-6 border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950"><div className="flex gap-2"><ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" /><div><p className="font-semibold">安全付款</p><p>系統會優先建立 Stripe 加密付款頁；只有在本機尚未設定金流帳號時，才提供明確標示的驗收模式。</p></div></div></div>
         {paymentError && <p className="mt-4 text-sm text-red-700">{paymentError}</p>}
@@ -202,8 +214,8 @@ export default function PricingPlans() {
       </div>
     </section>
 
-    <section><div className="mb-4"><p className="text-sm font-semibold text-amber-700">屋主服務</p><h2 className="text-2xl font-bold">測驗與單次提案</h2></div><div className="grid gap-5 md:grid-cols-2">{homeownerPlans.map((plan) => <PlanCard key={plan.id} plan={plan} />)}</div></section>
-    <section className="border-t border-stone-200 pt-9"><div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm font-semibold text-amber-700">專業工具</p><h2 className="text-2xl font-bold">商業訂閱與點數共用資格</h2></div><Badge variant="outline" className="w-fit px-3 py-2"><Coins className="mr-2 h-4 w-4" />有會員點數即可直接使用進階工具</Badge></div><div className="grid gap-5 md:grid-cols-2">{businessPlans.map((plan) => <PlanCard key={plan.id} plan={plan} business onSelect={chooseBusinessPlan} activePlan={activePlan} />)}</div></section>
-    <div className="border border-stone-200 bg-white p-5"><div className="flex items-start gap-3"><Crown className="mt-0.5 h-5 w-5 text-amber-600" /><div><p className="font-semibold">點數與資格說明</p><p className="mt-1 text-sm leading-6 text-stone-600">單次提案內含上述生成參考圖與完整提案，不額外扣點。登入會員持有可用點數即可直接執行純文字文生圖（5 點）、實景改風格／空屋佈置／平面圖視覺化（10 點）、360° 全景生圖及高解析下載（20 點）與建立設計提案草稿（30 點）。</p></div></div></div>
+    <section><div className="mb-4"><p className="text-sm font-semibold text-amber-700">屋主服務</p><h2 className="text-2xl font-bold">測驗與單次提案</h2></div><div className="grid gap-5 md:grid-cols-2">{homeownerPlans.map((plan) => <PlanCard key={plan.id} plan={plan} singlePricing={singleProposalPricing} />)}</div></section>
+    <section className="border-t border-stone-200 pt-9"><div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm font-semibold text-amber-700">專業工具</p><h2 className="text-2xl font-bold">商業訂閱與點數共用資格</h2></div><Badge variant="outline" className="w-fit px-3 py-2"><Coins className="mr-2 h-4 w-4" />有會員點數即可直接使用進階工具</Badge></div><p className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">{PLAN_STATUS_NOTE}</p><div className="grid gap-5 md:grid-cols-2">{businessPlans.map((plan) => <PlanCard key={plan.id} plan={plan} business onSelect={chooseBusinessPlan} activePlan={activePlan} />)}</div></section>
+    <div className="border border-stone-200 bg-white p-5"><div className="flex items-start gap-3"><Crown className="mt-0.5 h-5 w-5 text-amber-600" /><div><p className="font-semibold">點數與資格說明</p><ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-stone-600"><li>1 點＝NT$1 計價基準；訂閱贈點不可兌換現金。</li><li>成功生成並儲存才扣點；生成失敗自動退回點數；同一成果重送不重複扣點。例：提案草稿（{proposalDraftCost} 點）＋ 4 張生圖（{txt2imgCost} 點 × 4）＝{proposalDraftCost + txt2imgCost * 4} 點。</li><li>單次完整設計提案內含約定圖片與完整提案，不另扣商業點數。</li><li>平台加贈點數保留更動之權利；更動時間前已訂閱者，規則不變。</li><li>{PENDING_RULES.join("、")}：尚待公布。</li></ul></div></div></div>
   </div></div>;
 }

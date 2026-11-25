@@ -371,3 +371,23 @@ export async function getAdminPointTransactions({ userId = "", txType = "", limi
     headers: memberHeaders(),
   }).then(read);
 }
+
+// Admin output preview (客戶產出預覽區). Admin-only; images stream with the member bearer, never via public URLs.
+export async function getAdminOutputs({ kind = "", status = "", user = "", q = "", from = "", to = "", limit = 50, cursor = "" } = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ kind, status, user, q, from, to, cursor })) if (value) params.set(key, value);
+  if (limit) params.set("limit", String(limit));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return fetch(`${API_ORIGIN}/api/v1/admin/outputs${qs}`, { headers: memberAuthHeaders() }).then(read);
+}
+
+/** Fetches an admin output image path (e.g. /api/v1/admin/outputs/render/<id>/before) and returns an object URL. */
+export async function fetchAdminOutputImage(path) {
+  if (!String(path || "").startsWith("/api/v1/admin/outputs/")) throw new Error("圖片路徑不正確");
+  const response = await fetch(`${API_ORIGIN}${path}`, { headers: memberAuthHeaders() });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.message || `圖片載入失敗 (${response.status})`);
+  }
+  return URL.createObjectURL(await response.blob());
+}

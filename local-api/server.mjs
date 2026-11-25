@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect as connectNet } from "node:net";
 import { connect as connectTls } from "node:tls";
 import { dirname, join } from "node:path";
@@ -17,11 +17,17 @@ import { mapBudget, searchCatalog, MATERIAL_CATALOG_VERSION } from "./material-c
 import { createProductionAdapters } from "./production-adapters.mjs";
 import { authenticateOidcRequest } from "./oidc-auth.mjs";
 import { createFieldEvidenceService } from "./field-evidence.mjs";
-import { generateGeminiImage, GEMINI_IMAGE_MODELS } from "./gemini-image-provider.mjs";
+import { generateGeminiImage, generateGeminiContentImage, geminiFloorplanConfig, isGeminiFloorplanConfigured, GEMINI_IMAGE_MODELS } from "./gemini-image-provider.mjs";
 import { validateDirectionCompletion } from "./direction-completion.mjs";
 import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
 import { analyzeStyleMixImage } from "./stylemix-vision.mjs";
-import { createVideoMcpAdapter, VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME } from "./videomcp-adapter.mjs";
+import {
+  createVideoMcpAdapter,
+  SDXL_IMG2IMG_BACKEND,
+  SDXL_INPAINT_BACKEND,
+  SDXL_IPADAPTER_BACKEND,
+  VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME,
+} from "./videomcp-adapter.mjs";
 import { createGoogleIdTokenVerifier, resolveGoogleSignIn, bindGoogleIdentity, GoogleIdTokenError } from "./google-id-token.mjs";
 import { createRateLimiter, AUTH_LIMITS, MIN_PASSWORD_LENGTH, generateVerificationCode, clientIp } from "./auth-security.mjs";
 import { scheduleRetentionPurge } from "./retention-purge.mjs";
@@ -33,6 +39,20 @@ import { ensurePanorama2to1Png, compositeKnownPixelsOnEquirectangular, extractNo
 import { estimateRenovationBudget } from "./budget-estimator.mjs";
 import { imageDimensions } from "./ai-quality.mjs";
 import { createPointsLedger } from "./points-ledger.mjs";
+import { createAdminOutputs, formatGpuHardware } from "./admin-outputs.mjs";
+import { buildFloorplanVertexPrompt, DEFAULT_FLOORPLAN_OUTPUT_TYPE, generateVertexGeminiImage, isVertexGeminiConfigured, vertexGeminiConfig, VERTEX_FLOORPLAN_OUTPUT_TYPES } from "./vertex-gemini-image-provider.mjs";
+import { pickRotationInfo } from "./vgpu-account-selection.mjs";
+import {
+  ORIG_COMFY_CHECKPOINT,
+  ORIG_COMFY_PANORAMA_RENDER,
+  ORIG_COMFY_SDXL_RENDER,
+  buildOrigComfyPanoramaPrompts,
+  buildOrigComfySdxlPrompts,
+  isOrigComfyParityEnabled,
+  resolveHostBinary,
+  resolveSdxlCanvasDimensions,
+  selectVgpuSourceRoute as selectVgpuSourceRouteHelper,
+} from "./comfy-parity.mjs";
 
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
 // Experimental only: enable after the configured provider passes real ERP quality acceptance.
@@ -61,15 +81,9 @@ const LOCAL_TOKEN = process.env.ISAFE_LOCAL_TOKEN || randomBytes(32).toString("b
 if (!process.env.ISAFE_LOCAL_TOKEN) console.warn("[Auth] ISAFE_LOCAL_TOKEN is not set; using an ephemeral write token. Shared-token write calls are disabled until it is configured.");
 const DEFAULT_TENANT = "tenant_local_tigi";
 const DEFAULT_ORGANIZATION = "org_local_headquarter";
-function resolveHostBinary(envValue, unixDefault, winDefault) {
-  const configured = String(envValue || "").trim();
-  if (configured && (process.platform === "win32" || !configured.includes("\\"))) return configured;
-  if (process.platform !== "win32") return unixDefault;
-  return configured || winDefault;
-}
-
+const ORIG_COMFY_PARITY = isOrigComfyParityEnabled(process.env);
 const COMFYUI_URL = process.env.COMFYUI_URL || "http://127.0.0.1:8188";
-const COMFYUI_CHECKPOINT = process.env.COMFYUI_CHECKPOINT || "sd_xl_base_1.0.safetensors";
+const COMFYUI_CHECKPOINT = process.env.COMFYUI_CHECKPOINT || ORIG_COMFY_CHECKPOINT;
 const COMFYUI_PYTHON = resolveHostBinary(process.env.COMFYUI_PYTHON, "python3", "C:\\Users\\Kevin\\Desktop\\ComfyUI_windows_portable\\python_embeded\\python.exe");
 const GOOGLE_GENAI_API_KEY = process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY || "";
 const GOOGLE_IMAGE_DEFAULT_MODEL = process.env.GOOGLE_IMAGE_DEFAULT_MODEL || GEMINI_IMAGE_MODELS.standard;
@@ -78,6 +92,14 @@ const AI_IMAGE_PROVIDER = process.env.AI_IMAGE_PROVIDER || (GOOGLE_GENAI_API_KEY
 const FLOORPLAN_PDFTOPPM = resolveHostBinary(process.env.FLOORPLAN_PDFTOPPM, "pdftoppm", "C:\\Users\\Kevin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\poppler\\Library\\bin\\pdftoppm.exe");
 const PANORAMA_WORKFLOW_VERSION = "stylematch-panorama-4dir-v1";
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
+// Single complete design proposal price (TWD). Admin ruling 2026-11-24: promo NT$999, list NT$1,999.
+// Restore the list price by setting STYLEMATCH_SINGLE_PROPOSAL_PRICE_TWD=1999 (no code change).
+function parsePositiveTwd(raw, fallback) {
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+const SINGLE_PROPOSAL_LIST_PRICE_TWD = parsePositiveTwd(process.env.STYLEMATCH_SINGLE_PROPOSAL_LIST_PRICE_TWD, 1999);
+const SINGLE_PROPOSAL_PRICE_TWD = parsePositiveTwd(process.env.STYLEMATCH_SINGLE_PROPOSAL_PRICE_TWD, 999);
 const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || "";
 const STRIPE_PANORAMA_PRICE_ID = process.env.STRIPE_PANORAMA_PRICE_ID || "";
 const OIDC_ISSUER = process.env.OIDC_ISSUER || "";
@@ -883,6 +905,7 @@ db.exec(`
 
 const productionAdapters = createProductionAdapters(db, {
   stripeSecretKey: STRIPE_SECRET_KEY,
+  singleProposalPriceTwd: SINGLE_PROPOSAL_PRICE_TWD,
   appUrl: STYLEMATCH_APP_URL,
   smtpConfigured: Boolean(SMTP_HOST && SMTP_FROM),
   oidcIssuer: OIDC_ISSUER,
@@ -984,6 +1007,12 @@ function persistFieldMedia(mediaId, dataUrl, filename, declaredMimeType) {
 const fieldEvidence = createFieldEvidenceService({ db, now, uid, sha256, fail, persistMedia: persistFieldMedia });
 const videoMcp = createVideoMcpAdapter(db, { dataDir });
 const pointsLedger = createPointsLedger(db, { now, uid });
+// Admin-only preview of every persisted customer output (ai_image_tasks + videomcp renders); read-only.
+const adminOutputs = createAdminOutputs(db, {
+  readImageTaskOutput: (task) => readImageTaskOutput(task),
+  cloudImageDir: join(dataDir, "cloud-image-tasks"),
+  dataDir,
+});
 // Background StyleTest deliveries: one serial in-process worker; started after boot (see bottom of file).
 const styleTestQueue = createStyleTestDeliveryQueue(db, {
   now,
@@ -1291,6 +1320,25 @@ function createStructuredSpace(projectId, payload, ctx) {
   return serializeStructuredSpace(db.prepare("SELECT * FROM structured_space_snapshots WHERE snapshot_id=?").get(snapshotId));
 }
 
+const PDF_SOURCE_MAX_BYTES = 30 * 1024 * 1024;
+// pdftoppm page 1 -> PNG. Shared by parseFloorplan (150 dpi) and the floor-plan Vertex image path (200 dpi).
+function renderPdfFirstPageToPng(bytes, { dpi = 200, workDir = null } = {}) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error("PDF floor plan is empty."), { code: "PDF_SOURCE_EMPTY" });
+  if (bytes.length > PDF_SOURCE_MAX_BYTES) throw Object.assign(new Error("PDF floor plan exceeds 30 MB."), { code: "PDF_SOURCE_TOO_LARGE" });
+  if (bytes.subarray(0, 5).toString("latin1") !== "%PDF-") throw Object.assign(new Error("Uploaded file is not a valid PDF."), { code: "PDF_SOURCE_INVALID" });
+  const dir = workDir || join(dataDir, "pdf-renders", uid("pdfrender"));
+  mkdirSync(dir, { recursive: true });
+  const sourcePath = join(dir, "source.pdf");
+  writeFileSync(sourcePath, bytes);
+  const renderPrefix = join(dir, "page");
+  const safeDpi = Math.min(300, Math.max(72, Number(dpi) || 200));
+  const rendered = spawnSync(FLOORPLAN_PDFTOPPM, ["-f", "1", "-l", "1", "-singlefile", "-png", "-r", String(safeDpi), "-scale-to", "4096", sourcePath, renderPrefix], { encoding: "utf8", timeout: 120000, windowsHide: true });
+  if (rendered.error || rendered.status !== 0 || !existsSync(`${renderPrefix}.png`)) {
+    throw Object.assign(new Error(rendered.error?.message || String(rendered.stderr || "").slice(0, 300) || "PDF floorplan rendering failed."), { code: "PDF_RENDER_FAILED" });
+  }
+  return { pngPath: `${renderPrefix}.png`, sourcePath, bytes: readFileSync(`${renderPrefix}.png`), dir };
+}
+
 async function parseFloorplan(projectId, payload, ctx) {
   const floorplanRef = String(payload.floorplan_ref || "").trim();
   if (!floorplanRef) fail("floorplan_ref is required.", "FLOORPLAN_REF_REQUIRED");
@@ -1311,10 +1359,7 @@ async function parseFloorplan(projectId, payload, ctx) {
       writeFileSync(sourcePath, Buffer.from(await response.arrayBuffer()));
       let imagePath = sourcePath;
       if (extension === "pdf") {
-        const renderPrefix = join(parseDir, "page");
-        const rendered = spawnSync(FLOORPLAN_PDFTOPPM, ["-f", "1", "-singlefile", "-png", "-r", "150", sourcePath, renderPrefix], { encoding: "utf8", timeout: 120000, windowsHide: true });
-        if (rendered.error || rendered.status !== 0) throw new Error(rendered.error?.message || rendered.stderr || "PDF floorplan rendering failed.");
-        imagePath = `${renderPrefix}.png`;
+        imagePath = renderPdfFirstPageToPng(readFileSync(sourcePath), { dpi: 150, workDir: parseDir }).pngPath;
       }
       const outputPath = join(parseDir, "geometry.json");
       const parserScript = join(root, "scripts", "parse_floorplan_geometry.py");
@@ -2627,9 +2672,17 @@ function serializeImageTask(row) {
   };
 }
 
-async function resolveSourceMediaEntry(sourceUrl) {
+async function resolveSourceMediaEntry(sourceUrl, { allowPdf = false } = {}) {
   const raw = String(sourceUrl || "").trim();
   if (!raw) return null;
+  // Opt-in (floor-plan Vertex tasks only): PDF page 1 -> PNG via pdftoppm. Every other caller still rejects PDFs.
+  const pdfMatch = allowPdf ? raw.match(/^data:application\/(?:x-)?pdf(?:;[^,]*)?;base64,([A-Za-z0-9+/=]+)$/i) : null;
+  if (pdfMatch) {
+    const pdfBytes = Buffer.from(pdfMatch[1], "base64");
+    const rendered = renderPdfFirstPageToPng(pdfBytes, { dpi: 200 });
+    try { rmSync(rendered.dir, { recursive: true, force: true }); } catch { /* best-effort scratch cleanup */ }
+    return { bytes: rendered.bytes, mimeType: "image/png", dataUrl: null, sourceRef: "inline_pdf_page1", sourceKind: "pdf" };
+  }
   const dataMatch = raw.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/i);
   if (dataMatch) {
     const mimeType = dataMatch[1].toLowerCase() === "image/jpg" ? "image/jpeg" : dataMatch[1].toLowerCase();
@@ -2672,6 +2725,11 @@ async function resolveSourceMediaEntry(sourceUrl) {
     const response = await fetch(raw, { signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw new Error(`Source media fetch failed (${response.status}).`);
     const contentType = response.headers.get("content-type") || "image/png";
+    if (allowPdf && contentType.includes("pdf")) {
+      const rendered = renderPdfFirstPageToPng(Buffer.from(await response.arrayBuffer()), { dpi: 200 });
+      try { rmSync(rendered.dir, { recursive: true, force: true }); } catch { /* best-effort scratch cleanup */ }
+      return { bytes: rendered.bytes, mimeType: "image/png", dataUrl: null, sourceRef: raw, sourceKind: "pdf" };
+    }
     if (!contentType.startsWith("image/")) throw new Error(`Unsupported source media type: ${contentType}`);
     const bytes = Buffer.from(await response.arrayBuffer());
     const mimeType = contentType.split(";")[0].trim();
@@ -2733,9 +2791,141 @@ async function prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, target
   ];
   const pyRes = spawnSync(COMFYUI_PYTHON, args, { cwd: root, encoding: "utf8", timeout: 120000, windowsHide: true });
   if (pyRes.error || pyRes.status !== 0 || !existsSync(manifestPath)) {
-    return { taskDir, erpDraftPath: null, manifest: { workflow_version: completion ? (concept ? "stylematch-concept-room-v1" : "stylematch-partial-room-completion-v1") : PANORAMA_WORKFLOW_VERSION, concept_only: concept } };
+    return { taskDir, erpDraftPath: null, maskPath: null, manifest: { workflow_version: completion ? (concept ? "stylematch-concept-room-v1" : "stylematch-partial-room-completion-v1") : PANORAMA_WORKFLOW_VERSION, concept_only: concept } };
   }
-  return { taskDir, erpDraftPath: existsSync(erpDraftPath) ? erpDraftPath : null, manifest: JSON.parse(readFileSync(manifestPath, "utf8")) };
+  return {
+    taskDir,
+    erpDraftPath: existsSync(erpDraftPath) ? erpDraftPath : null,
+    maskPath: existsSync(maskPath) ? maskPath : null,
+    manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
+  };
+}
+
+const VGPUMCP_PRE_S1_FALLBACK_CODES = new Set([
+  "VIDEO_RUN_DISABLED",
+  "VIDEOMCP_UNAVAILABLE",
+  "VGPU_ACCOUNT_BLOCKED",
+  "VIDEOMCP_REFUSED",
+  "VMCP_ACCOUNT_COOLDOWN_ACTIVE",
+  "VMCP_ACCOUNT_COOLDOWN",
+  "VMCP_QUOTA_EXCEEDED",
+  "VMCP_INSUFFICIENT_CREDITS",
+  "VMCP_ACCOUNT_INVALID",
+  "VIDEOMCP_PRE_S1_EXHAUSTED",
+]);
+
+export function selectVgpuSourceRoute(options = {}) {
+  return selectVgpuSourceRouteHelper({
+    ...options,
+    origComfyParity: options.origComfyParity ?? ORIG_COMFY_PARITY,
+    backends: options.backends || {
+      inpaint: SDXL_INPAINT_BACKEND,
+      img2img: SDXL_IMG2IMG_BACKEND,
+      ipadapter: SDXL_IPADAPTER_BACKEND,
+      restyle: VIDEOMCP_BACKEND_NAME,
+      txt2img: VGPUMCP_TXT2IMG_BACKEND,
+    },
+  });
+}
+
+function persistTaskBeforeSource(aiTaskId, bytes, mimeType = "image/png") {
+  if (!Buffer.isBuffer(bytes) || !bytes.length) return {};
+  const cloudDir = join(dataDir, "cloud-image-tasks");
+  mkdirSync(cloudDir, { recursive: true });
+  const ext = String(mimeType || "").toLowerCase().includes("png")
+    ? "png"
+    : String(mimeType || "").toLowerCase().includes("webp")
+      ? "webp"
+      : "jpg";
+  const sourceFilename = `${aiTaskId}.source.${ext}`;
+  writeFileSync(join(cloudDir, sourceFilename), bytes);
+  return {
+    source_filename: sourceFilename,
+    source_sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+}
+
+function extractVideoRenderMeta(renderStat = {}, createdRender = {}) {
+  const rotation = pickRotationInfo(
+    renderStat?.backend?.data,
+    renderStat?.backend?.data?.rotation,
+    renderStat?.backend?.data?.result?.data,
+    renderStat?.backend,
+    renderStat,
+  ) || null;
+  const gpuHardwareRaw = rotation?.gpu_hardware
+    ?? renderStat?.backend?.data?.gpu_hardware
+    ?? renderStat?.backend?.data?.rotation?.gpu_hardware
+    ?? renderStat?.backend?.data?.result?.data?.gpu_hardware
+    ?? null;
+  return {
+    account: renderStat?.account || null,
+    account_label: renderStat?.account_label || createdRender?.client_account || renderStat?.account || null,
+    supplied_accounts: renderStat?.supplied_accounts || null,
+    rotation,
+    gpu_hardware: formatGpuHardware(gpuHardwareRaw),
+  };
+}
+
+async function runVideoMcpImageRender({ createPayload, videoCtx, videoAuth, aiTaskId, execTimeoutSeconds }) {
+  let createdRender = null;
+  try {
+    createdRender = await videoMcp.create(createPayload, videoCtx, videoAuth);
+    await videoMcp.authorizeAndRun(createdRender.render_id, videoCtx, videoAuth, { bypassDailyQuota: true, bypassTrialBudget: true });
+    db.prepare("UPDATE ai_image_tasks SET status='running',prompt_id=?,updated_at=? WHERE ai_task_id=? AND status='queued'").run(createdRender.videomcp_job_id || createdRender.render_id, now(), aiTaskId);
+
+    let renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
+    const pollDeadline = Date.now() + ((Number(execTimeoutSeconds) || 600) * 1000);
+    while (!renderStat.final && ["running", "queued"].includes(renderStat.status) && Date.now() < pollDeadline) {
+      await new Promise((r) => setTimeout(r, 1500));
+      renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
+    }
+    if (renderStat.status === "completed") {
+      const imgOut = videoMcp.readImage(createdRender.render_id, videoCtx, "after", videoAuth);
+      return { ok: true, createdRender, renderStat, imgOut };
+    }
+    if (renderStat.status === "low_change") {
+      return { ok: false, lowChange: true, createdRender, renderStat };
+    }
+    throw Object.assign(new Error(renderStat.message || `vgpumcp render status=${renderStat.status}`), {
+      code: renderStat.receipt_code || "VGPUMCP_IMG2IMG_FAILED",
+      details: { job_id: createdRender.videomcp_job_id, outcome_class: renderStat.status, createdRender },
+    });
+  } catch (err) {
+    if (err && typeof err === "object") {
+      err.details = { ...(err.details || {}), createdRender };
+    }
+    throw err;
+  }
+}
+
+const DISABLED_FLOORPLAN_MODES = new Set(["off", "disabled", "none", "false", "comfyui", "vgpumcp"]);
+
+function resolveFloorplanProvider(env = process.env) {
+  const rawMode = String(env.FLOORPLAN_IMAGE_PROVIDER || "").trim().toLowerCase();
+  const mode = rawMode || "auto";
+  const geminiConfigured = isGeminiFloorplanConfigured(env);
+  const vertexConfigured = isVertexGeminiConfigured(env);
+  if (DISABLED_FLOORPLAN_MODES.has(mode)) {
+    return { provider: null, mode, disabled: true };
+  }
+  if (mode === "gemini_api") {
+    if (!geminiConfigured) return { provider: null, mode, code: "FLOORPLAN_IMAGE_NOT_CONFIGURED", error: "平面圖 3D 彩現服務（Gemini API）尚未完成設定，請稍後再試。" };
+    return { provider: "gemini_api", mode };
+  }
+  if (mode === "vertex") {
+    if (!vertexConfigured) return { provider: null, mode, code: "VERTEX_IMAGE_NOT_CONFIGURED", error: "平面圖 3D 彩現服務（Vertex AI Gemini）尚未完成設定，請稍後再試。" };
+    return { provider: "vertex", mode };
+  }
+  if (mode === "auto") {
+    if (geminiConfigured) return { provider: "gemini_api", mode };
+    if (vertexConfigured) return { provider: "vertex", mode };
+    if (!rawMode && isOrigComfyParityEnabled(env)) {
+      return { provider: null, mode, disabled: true, fallback: "comfy_parity" };
+    }
+    return { provider: null, mode, code: "FLOORPLAN_IMAGE_NOT_CONFIGURED", error: "平面圖 3D 彩現服務（Gemini API / Vertex AI）尚未完成設定，請稍後再試。" };
+  }
+  return { provider: null, mode, code: "FLOORPLAN_IMAGE_NOT_CONFIGURED", error: `不支援的平面圖渲染服務設定：${mode}` };
 }
 
 async function createImageTask(payload, ctx) {
@@ -2769,14 +2959,22 @@ async function createImageTask(payload, ctx) {
   const sourceUrls = Array.isArray(payload.source_media_urls) ? payload.source_media_urls.filter(Boolean) : [];
   const sourceMedia = sourceUrls[0] || null;
   const explicitProvider = payload.provider ? String(payload.provider).trim() : null;
-  if (explicitProvider === "txt2img-sdxl-colab" && panorama) {
-    fail("vgpumcp txt2img-sdxl-colab 不支援 360° 環景生成。", "VGPUMCP_PANORAMA_UNSUPPORTED", 422);
+  if (["txt2img-sdxl-colab", "sdxl-txt2img-colab"].includes(explicitProvider) && panorama) {
+    fail(`vgpumcp ${explicitProvider} 不支援 360° 環景生成。`, "VGPUMCP_PANORAMA_UNSUPPORTED", 422);
   }
-  if (explicitProvider === "txt2img-sdxl-colab" && sourceMedia) {
-    fail("vgpumcp txt2img-sdxl-colab 僅支援純文字生成，不可傳入參考圖片。", "VGPUMCP_SOURCE_IMAGES_UNSUPPORTED", 422);
+  if (["txt2img-sdxl-colab", "sdxl-txt2img-colab"].includes(explicitProvider) && sourceMedia) {
+    fail(`vgpumcp ${explicitProvider} 僅支援純文字生成，不可傳入參考圖片。`, "VGPUMCP_SOURCE_IMAGES_UNSUPPORTED", 422);
   }
   const requestedProvider = explicitProvider || AI_IMAGE_PROVIDER;
-  const featureKey = panorama ? "ai_panorama_360" : sourceMedia ? "ai_img2img" : "ai_txt2img";
+  // Pricing 2026-11-24: direction fill (補生成四方向參考圖) bills ai_direction_fill per AI-generated
+  // direction (directions without a known photo); the 2:1 stitch draft stays ai_panorama_360.
+  const directionCaptureMode = payload.source_content?.panorama_capture?.input_mode;
+  const directionFill = panorama && ["partial_direction_completion", "concept_direction_completion"].includes(directionCaptureMode);
+  const knownDirectionCount = directionFill
+    ? new Set((payload.source_content?.panorama_capture?.ordered_sources || []).filter((view) => view?.media_url && ["front", "right", "back", "left"].includes(view.id)).map((view) => view.id)).size
+    : 0;
+  const directionFillUnits = directionFill ? Math.max(1, 4 - knownDirectionCount) : 1;
+  const featureKey = directionFill ? "ai_direction_fill" : panorama ? "ai_panorama_360" : sourceMedia ? "ai_img2img" : "ai_txt2img";
   const freeStyleTest = isStyleTestAiPayload(payload);
   const costFeatureKey = freeStyleTest ? "style_test_free" : featureKey;
   const costUserId = ctx.user_id || payload.user_id || "anonymous";
@@ -2805,7 +3003,8 @@ async function createImageTask(payload, ctx) {
       userId: ctx.user_id,
       featureKey,
       referenceId: aiTaskId,
-      note: panorama ? "360° 全景生圖 (equirectangular_2_1)" : sourceMedia ? "AI 參考圖生圖" : "AI 純文字文生圖",
+      units: directionFillUnits,
+      note: directionFill ? `補生成四方向參考圖（AI 生成 ${directionFillUnits} 個方向）` : panorama ? "360° 環景草案拼接 (equirectangular_2_1)" : sourceMedia ? "AI 參考圖生圖" : "AI 純文字文生圖",
     });
     return spendResult;
   };
@@ -2844,10 +3043,98 @@ async function createImageTask(payload, ctx) {
     return pointsLedger.refundFeature({ userId: ctx.user_id, referenceId: aiTaskId, reason });
   };
   const pointMeta = () => (spendResult
-    ? { points_charged: spendResult.charged, points_balance_after: spendResult.balance_after, feature_key: featureKey }
+    ? { points_charged: spendResult.charged, points_balance_after: spendResult.balance_after, feature_key: featureKey, ...(directionFill ? { generated_direction_count: directionFillUnits } : {}) }
     : (ctx.charge_member_points && ctx.user_id ? { points_charged: 0, points_balance_after: pointsLedger.getBalance(ctx.user_id), feature_key: featureKey } : {}));
+  // FloorPlanVisualizer 2D plan -> top-down 1:1 / 3D cutaway / room view: dedicated Gemini API / Vertex AI route keyed on output_type,
+  // prioritizing floorplan_topdown as default when a floorplan task omits a specific mode.
+  const floorplanOutputType = payload.output_type === "floorplan" || (!payload.output_type && String(ctx.purpose || "").startsWith("stylematch_floorplan"))
+    ? DEFAULT_FLOORPLAN_OUTPUT_TYPE
+    : payload.output_type;
+  if (VERTEX_FLOORPLAN_OUTPUT_TYPES.includes(floorplanOutputType)) {
+    const floorplanRoute = resolveFloorplanProvider();
+    if (!floorplanRoute.disabled) {
+      if (!floorplanRoute.provider) fail(floorplanRoute.error, floorplanRoute.code, 503);
+      if (!sourceMedia) fail("請先上傳平面圖（JPG／PNG／PDF）。", "FLOORPLAN_SOURCE_REQUIRED", 400);
+      const useGeminiApi = floorplanRoute.provider === "gemini_api";
+      const geminiConfig = useGeminiApi ? geminiFloorplanConfig() : null;
+      const vertexConfig = useGeminiApi ? null : vertexGeminiConfig();
+      const selectedModel = useGeminiApi ? geminiConfig.model : vertexConfig.model;
+      const usageProvider = useGeminiApi ? "gemini-api" : "vertex-gemini";
+      const wfVariant = floorplanOutputType === "floorplan_topdown" ? "topdown-v1" : "3d-v1";
+      const workflowVersion = useGeminiApi ? `gemini-api-floorplan-${wfVariant}` : `vertex-gemini-floorplan-${wfVariant}`;
+      let resolvedSources;
+      try {
+        resolvedSources = [];
+        for (const url of sourceUrls.slice(0, 3)) {
+          const entry = await resolveSourceMediaEntry(url, { allowPdf: true });
+          if (entry) resolvedSources.push({ ...entry, sourceKind: entry.sourceKind || "image" });
+        }
+      } catch (error) {
+        fail(`平面圖無法轉換為圖片：${String(error?.message || "unknown").slice(0, 200)}`, error?.code || "FLOORPLAN_SOURCE_INVALID", 400);
+      }
+      if (!resolvedSources.length) fail("平面圖來源無法讀取，請重新上傳 JPG／PNG／PDF。", "FLOORPLAN_SOURCE_INVALID", 400);
+      const primarySource = resolvedSources[0];
+      const cloudDir = join(dataDir, "cloud-image-tasks");
+      mkdirSync(cloudDir, { recursive: true });
+      const beforeMeta = persistTaskBeforeSource(aiTaskId, primarySource.bytes, primarySource.mimeType);
+      const floorplanPrompt = buildFloorplanVertexPrompt(floorplanOutputType, { userPrompt: payload.prompt.trim(), operation });
+      const effectiveUserIdFloorplan = ctx.user_id || payload.user_id || null;
+      const baseMeta = {
+        backend: useGeminiApi ? "gemini_api" : "vertex",
+        model: selectedModel,
+        ...(useGeminiApi ? {} : { location: vertexConfig.location }),
+        synthid: true,
+        source_kind: primarySource.sourceKind,
+        ...beforeMeta,
+      };
+      chargeMemberPointsOnce();
+      startUsageCost(usageProvider, selectedModel);
+      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, workflowVersion, selectedModel, seed, width, height, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, resolvedSources.length, floorplanOutputType, JSON.stringify(operation));
+      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,synthid_required=1,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+        .run("google_gemini", selectedModel, JSON.stringify(baseMeta), effectiveUserIdFloorplan, aiTaskId);
+      void (async () => {
+        try {
+          db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
+          const sourceImages = resolvedSources.map((entry) => ({ mimeType: entry.mimeType, bytes: entry.bytes }));
+          const generated = useGeminiApi
+            ? await generateGeminiContentImage({ prompt: floorplanPrompt, sourceImages, width, height })
+            : await generateVertexGeminiImage({ prompt: floorplanPrompt, sourceImages, width, height });
+          const outputPath = join(cloudDir, `${aiTaskId}.png`);
+          writeFileSync(outputPath, generated.bytes);
+          const outputSha256 = createHash("sha256").update(generated.bytes).digest("hex");
+          const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: width, expectedHeight: height, outputType: floorplanOutputType });
+          db.prepare("UPDATE ai_image_tasks SET status='completed',model_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(generated.model, outputPath, generated.mimeType, outputSha256, JSON.stringify(qualityReport), JSON.stringify({
+              ...baseMeta,
+              model: generated.model,
+              ...(generated.location ? { location: generated.location } : {}),
+              input_tokens: generated.usage.input_tokens,
+              output_tokens: generated.usage.output_tokens,
+              total_tokens: generated.usage.total_tokens,
+              finish_reason: generated.finishReason || null,
+            }), now(), aiTaskId);
+          finishUsageCost({ status: "completed", provider: usageProvider, modelName: generated.model, receipt: { usage: generated.usage }, imageCount: 1 });
+        } catch (error) {
+          const rawMessage = String(error?.message || (useGeminiApi ? "Gemini API 平面圖彩現失敗" : "Vertex AI 平面圖彩現失敗"));
+          const safeMessage = (useGeminiApi && geminiConfig?.apiKey ? rawMessage.split(geminiConfig.apiKey).join("[REDACTED]") : rawMessage).slice(0, 400);
+          const defaultErrCode = useGeminiApi ? "GEMINI_IMAGE_UPSTREAM_ERROR" : "VERTEX_IMAGE_REQUEST_FAILED";
+          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(safeMessage, JSON.stringify({ ...baseMeta, error_code: error?.code || defaultErrCode }), now(), aiTaskId);
+          const refundRes = refundMemberPointsOnFailure("平面圖彩現失敗自動退回點數");
+          finishUsageCost({ status: refundRes?.refunded ? "refunded" : "failed", pointsRefunded: refundRes?.refunded ? refundRes.amount : 0, provider: usageProvider, modelName: selectedModel });
+        }
+      })();
+      return {
+        task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+        created: true,
+        ...pointMeta(),
+      };
+    }
+  }
   if (requestedProvider === "vgpumcp") {
-    const videoRunReady = Boolean(videoMcp.capabilities().run_enabled);
+    const videoCaps = videoMcp.capabilities();
+    const videoRunReady = Boolean(videoCaps.run_enabled);
     const txt2imgReady = vgpuTxt2ImgProvider.isConfigured();
     if (!txt2imgReady && (!sourceMedia || !videoRunReady)) {
       fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
@@ -2855,38 +3142,217 @@ async function createImageTask(payload, ctx) {
     const vgpuOutputDir = join(dataDir, "vgpumcp-txt2img");
     mkdirSync(vgpuOutputDir, { recursive: true });
     const effectiveUserIdVgpu = ctx.user_id || payload.user_id || null;
+    const videoCtx = {
+      user_id: effectiveUserIdVgpu || "member",
+      tenant_id: ctx.tenant_id || DEFAULT_TENANT,
+      member_tier: ["headquarter", "dealer", "certified_member"].includes(ctx.member_tier) ? ctx.member_tier : "certified_member",
+      trace_id: ctx.trace_id,
+    };
+    const videoAuth = { authenticated: true, bypassTrialBudget: true, allowServerRenderOverrides: true };
 
     if (panorama) {
-      const targetWidth = Number(payload.width) >= 1536 && Number(payload.width) === Number(payload.height) * 2 ? Number(payload.width) : 2048;
+      const reqW = Number(payload.width);
+      const reqH = Number(payload.height);
+      const validCustom2to1 = Number.isInteger(reqW) && Number.isInteger(reqH)
+        && reqW >= 1536 && reqW === reqH * 2
+        && reqW % 64 === 0 && reqH % 64 === 0
+        && reqW * reqH <= 2097152;
+      const targetWidth = validCustom2to1 ? reqW : (ORIG_COMFY_PARITY ? 1536 : 2048);
       const targetHeight = Math.round(targetWidth / 2);
       const panoPrep = await prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, targetHeight);
+      const maskRatio = Number(panoPrep?.manifest?.mask?.coverage_ratio);
+      const hasPanoDraft = Boolean(panoPrep?.erpDraftPath && existsSync(panoPrep.erpDraftPath));
+      const hasPanoMask = Boolean(panoPrep?.maskPath && existsSync(panoPrep.maskPath));
+      const isConceptOnly = Boolean(
+        panoPrep?.manifest?.concept_only
+        || directionCaptureMode === "concept_direction_completion"
+        || !sourceUrls.length
+        || (Number.isFinite(maskRatio) && maskRatio > 0.99),
+      );
+      const validPanoMaskRange = !Number.isFinite(maskRatio) || (maskRatio >= 0.01 && maskRatio <= 0.99);
+      const panoUseInpaint = ORIG_COMFY_PARITY
+        ? Boolean(videoRunReady && hasPanoDraft && hasPanoMask && validPanoMaskRange)
+        : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && hasPanoMask && validPanoMaskRange);
+      const panoUseImg2Img = ORIG_COMFY_PARITY
+        ? Boolean(videoRunReady && !panoUseInpaint && !isConceptOnly && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01)
+        : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01);
+      if (ORIG_COMFY_PARITY && !panoUseInpaint && !panoUseImg2Img && !isConceptOnly) {
+        fail("360° 全景 ComfyUI Parity 服務 (sdxl-inpaint-colab) 尚未啟用，請確認 vgpumcp 連線設定。", "VGPUMCP_INPAINT_NOT_READY", 503);
+      }
+      if (ORIG_COMFY_PARITY && !panoUseInpaint && !panoUseImg2Img && !txt2imgReady) {
+        fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
+      }
+      const initialPanoBackend = panoUseInpaint ? SDXL_INPAINT_BACKEND : panoUseImg2Img ? SDXL_IMG2IMG_BACKEND : VGPUMCP_TXT2IMG_BACKEND;
+      const panoInpaintMode = panoUseInpaint ? "vae_encode_for_inpaint" : null;
+      const panoDenoise = ORIG_COMFY_PARITY
+        ? (panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.denoise : panoUseImg2Img ? 0.72 : 1.0)
+        : (panoUseInpaint ? 0.72 : 0.35);
+      const panoSteps = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.steps : (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : undefined);
+      const panoCfg = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.cfg : (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : undefined);
+      const panoSampler = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.sampler_name : undefined;
+      const panoScheduler = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.scheduler : undefined;
+      const panoGrowMaskBy = panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.grow_mask_by : null;
+      const panoPrompts = ORIG_COMFY_PARITY
+        ? buildOrigComfyPanoramaPrompts({ prompt: payload.prompt, negativePrompt })
+        : {
+          prompt: `360-degree full-sphere equirectangular interior panorama (exact 2:1 projection, 360x180 FOV), seamless left-right horizontal wrap boundary, single shared camera center, continuous ceiling and floor, photorealistic architectural interior visualization, ${payload.prompt.trim()}`,
+          negativePrompt: `${negativePrompt}, split screen, visible vertical seam, duplicated furniture, human figure, text, watermark`,
+        };
+      const panoBeforeMeta = hasPanoDraft
+        ? persistTaskBeforeSource(aiTaskId, readFileSync(panoPrep.erpDraftPath), "image/png")
+        : {};
+      const panoMetaBase = {
+        backend: initialPanoBackend,
+        gpu_shape: "L4",
+        projection: "equirectangular_2_1",
+        output_canvas: { width: targetWidth, height: targetHeight },
+        ...(ORIG_COMFY_PARITY ? {
+          orig_comfy_parity: true,
+          checkpoint: COMFYUI_CHECKPOINT,
+          steps: panoSteps,
+          cfg: panoCfg,
+          sampler_name: panoSampler,
+          scheduler: panoScheduler,
+          denoise: panoDenoise,
+          grow_mask_by: panoGrowMaskBy,
+          inpaint_mode: panoInpaintMode,
+          width: targetWidth,
+          height: targetHeight,
+        } : {}),
+        ...panoBeforeMeta,
+      };
       chargeMemberPointsOnce();
-      startUsageCost("vgpumcp", VGPUMCP_TXT2IMG_BACKEND);
-      const panoPrompt = `360-degree full-sphere equirectangular interior panorama (exact 2:1 projection, 360x180 FOV), seamless left-right horizontal wrap boundary, single shared camera center, continuous ceiling and floor, photorealistic architectural interior visualization, ${payload.prompt.trim()}`;
-      const panoNegative = `${negativePrompt}, split screen, visible vertical seam, duplicated furniture, human figure, text, watermark`;
-      const wfVersion = panoPrep?.manifest?.workflow_version || "vgpumcp-panorama-erp-v1";
+      startUsageCost("vgpumcp", initialPanoBackend);
+      const wfVersion = panoPrep?.manifest?.workflow_version || (panoUseInpaint ? "vgpumcp-sdxl-inpaint-panorama-v1" : "vgpumcp-panorama-erp-v1");
       db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), panoNegative, wfVersion, VGPUMCP_TXT2IMG_BACKEND, seed, targetWidth, targetHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, sourceUrls.length, "equirectangular_2_1", JSON.stringify(panoPrep?.manifest ? { ...operation, panorama_capture: panoPrep.manifest } : operation));
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), panoPrompts.negativePrompt, wfVersion, ORIG_COMFY_PARITY ? COMFYUI_CHECKPOINT : initialPanoBackend, seed, targetWidth, targetHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, sourceUrls.length, "equirectangular_2_1", JSON.stringify(panoPrep?.manifest ? { ...operation, panorama_capture: panoPrep.manifest } : operation));
       db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
-        .run("vgpumcp", VGPUMCP_TXT2IMG_BACKEND, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, gpu_shape: "L4", projection: "equirectangular_2_1", output_canvas: { width: targetWidth, height: targetHeight } }), effectiveUserIdVgpu, aiTaskId);
+        .run("vgpumcp", initialPanoBackend, JSON.stringify(panoMetaBase), effectiveUserIdVgpu, aiTaskId);
       void (async () => {
         try {
-          const generated = await vgpuTxt2ImgProvider.generate({
-            taskId: aiTaskId,
-            prompt: panoPrompt,
-            negativePrompt: panoNegative,
-            seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
-            steps: payload.steps,
-            cfg: payload.cfg,
-            execTimeoutSeconds: payload.exec_timeout_seconds,
-            outputDir: vgpuOutputDir,
-            onSlotAcquired: () => {
-              db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
-            },
-          });
-          let erpBytes = ensurePanorama2to1Png(generated.bytes, { targetWidth, targetHeight, pythonBin: COMFYUI_PYTHON });
-          if (panoPrep?.erpDraftPath && existsSync(panoPrep.erpDraftPath)) {
-            erpBytes = compositeKnownPixelsOnEquirectangular(readFileSync(panoPrep.erpDraftPath), erpBytes, { pythonBin: COMFYUI_PYTHON });
+          let rawGeneratedBytes = null;
+          let usedBackend = VGPUMCP_TXT2IMG_BACKEND;
+          let jobId = null;
+          let colabAccount = null;
+          let accountId = null;
+          let accountLabel = null;
+          let suppliedAccounts = null;
+          let rotation = null;
+          let gpuHardware = null;
+          let receipt = null;
+          let fallbackNote = null;
+
+          if (panoUseInpaint || panoUseImg2Img) {
+            try {
+              const erpDraftDataUrl = `data:image/png;base64,${readFileSync(panoPrep.erpDraftPath).toString("base64")}`;
+              const erpMaskDataUrl = panoUseInpaint ? `data:image/png;base64,${readFileSync(panoPrep.maskPath).toString("base64")}` : null;
+              const panoRenderSpec = ORIG_COMFY_PARITY
+                ? {
+                  steps: panoSteps,
+                  cfg: panoCfg,
+                  sampler_name: panoSampler,
+                  scheduler: panoScheduler,
+                  ...(panoUseInpaint ? { grow_mask_by: panoGrowMaskBy } : { width: targetWidth, height: targetHeight }),
+                }
+                : undefined;
+              const rendered = await runVideoMcpImageRender({
+                createPayload: {
+                  mode: panoUseInpaint ? "sdxl_inpaint" : "sdxl_img2img",
+                  raw_prompt: true,
+                  reference_image: erpDraftDataUrl,
+                  ...(panoUseInpaint ? { mask_image: erpMaskDataUrl, allow_mask_resize: false, grow_mask_by: panoGrowMaskBy } : {}),
+                  target_width: targetWidth,
+                  target_height: targetHeight,
+                  free_text: panoPrompts.prompt,
+                  negative_prompt: panoPrompts.negativePrompt,
+                  denoise: panoDenoise,
+                  ...(panoSteps !== undefined ? { steps: panoSteps } : {}),
+                  ...(panoCfg !== undefined ? { cfg: panoCfg } : {}),
+                  ...(panoSampler ? { sampler_name: panoSampler } : {}),
+                  ...(panoScheduler ? { scheduler: panoScheduler } : {}),
+                  ...(panoRenderSpec ? { render: panoRenderSpec } : {}),
+                  seed: Number.isSafeInteger(payload.seed) ? payload.seed : undefined,
+                  project_id: payload.stylematch_project_id || null,
+                },
+                videoCtx,
+                videoAuth,
+                aiTaskId,
+                execTimeoutSeconds: payload.exec_timeout_seconds,
+              });
+              if (rendered.ok) {
+                rawGeneratedBytes = rendered.imgOut.bytes;
+                usedBackend = initialPanoBackend;
+                jobId = rendered.createdRender.videomcp_job_id || rendered.createdRender.render_id;
+                const extracted = extractVideoRenderMeta(rendered.renderStat, rendered.createdRender);
+                colabAccount = extracted.account_label;
+                accountLabel = extracted.account_label;
+                accountId = extracted.account;
+                suppliedAccounts = extracted.supplied_accounts;
+                rotation = extracted.rotation;
+                gpuHardware = extracted.gpu_hardware;
+                receipt = { compute_units: rendered.renderStat.actual_cost_units, ...(rendered.renderStat.backend?.data?.result || {}) };
+              } else if (!ORIG_COMFY_PARITY && rendered.lowChange && txt2imgReady) {
+                fallbackNote = `${initialPanoBackend} returned low_change; fell back to txt2img-sdxl-colab`;
+              } else {
+                throw Object.assign(new Error(`${initialPanoBackend} returned low_change`), { code: "VGPUMCP_PANORAMA_LOW_CHANGE", details: { job_id: rendered.createdRender?.videomcp_job_id } });
+              }
+            } catch (panoVideoErr) {
+              if (!ORIG_COMFY_PARITY && txt2imgReady && VGPUMCP_PRE_S1_FALLBACK_CODES.has(panoVideoErr?.code) && panoVideoErr?.details?.outcome_class !== "indeterminate") {
+                fallbackNote = `fallback_from_${panoVideoErr.code}`;
+              } else {
+                throw panoVideoErr;
+              }
+            }
+          }
+
+          if (!rawGeneratedBytes) {
+            const generated = await vgpuTxt2ImgProvider.generate({
+              taskId: aiTaskId,
+              prompt: panoPrompts.prompt,
+              negativePrompt: panoPrompts.negativePrompt,
+              seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
+              ...(ORIG_COMFY_PARITY ? {
+                backend: VGPUMCP_TXT2IMG_BACKEND,
+                width: targetWidth,
+                height: targetHeight,
+                steps: panoSteps,
+                cfg: panoCfg,
+                sampler_name: panoSampler,
+                scheduler: panoScheduler,
+                denoise: 1.0,
+              } : {
+                steps: payload.steps,
+                cfg: payload.cfg,
+              }),
+              execTimeoutSeconds: payload.exec_timeout_seconds,
+              outputDir: vgpuOutputDir,
+              onSlotAcquired: () => {
+                db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
+              },
+            });
+            rawGeneratedBytes = generated.bytes;
+            usedBackend = generated.backend || VGPUMCP_TXT2IMG_BACKEND;
+            jobId = generated.jobId;
+            colabAccount = generated.account || null;
+            accountLabel = generated.account || null;
+            accountId = generated.accountId || null;
+            suppliedAccounts = generated.suppliedAccounts || null;
+            rotation = generated.rotation || null;
+            gpuHardware = formatGpuHardware(generated.rotation?.gpu_hardware);
+            receipt = generated.receipt;
+          }
+
+          let erpBytes = rawGeneratedBytes;
+          if (ORIG_COMFY_PARITY) {
+            const rawDims = imageDimensions(rawGeneratedBytes, "image/png");
+            if (usedBackend === VGPUMCP_TXT2IMG_BACKEND || !rawDims || rawDims.width !== targetWidth || rawDims.height !== targetHeight) {
+              erpBytes = ensurePanorama2to1Png(rawGeneratedBytes, { targetWidth, targetHeight, pythonBin: COMFYUI_PYTHON });
+            }
+          } else {
+            erpBytes = ensurePanorama2to1Png(rawGeneratedBytes, { targetWidth, targetHeight, pythonBin: COMFYUI_PYTHON });
+            if (panoPrep?.erpDraftPath && existsSync(panoPrep.erpDraftPath)) {
+              erpBytes = compositeKnownPixelsOnEquirectangular(readFileSync(panoPrep.erpDraftPath), erpBytes, { pythonBin: COMFYUI_PYTHON });
+            }
           }
           const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
           writeFileSync(finalPath, erpBytes);
@@ -2898,20 +3364,26 @@ async function createImageTask(payload, ctx) {
             expectedHeight: targetHeight,
             outputType: "equirectangular_2_1",
           });
-          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,model_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(
-              generated.jobId,
+              jobId,
+              usedBackend,
               finalPath,
               "image/png",
               finalSha,
               JSON.stringify(qualityReport),
               JSON.stringify({
-                backend: VGPUMCP_TXT2IMG_BACKEND,
-                job_id: generated.jobId,
-                account: generated.account,
-                account_id: generated.accountId,
-                projection: "equirectangular_2_1",
-                postprocessed: true,
+                ...panoMetaBase,
+                backend: usedBackend,
+                job_id: jobId,
+                account: colabAccount,
+                account_label: accountLabel,
+                account_id: accountId,
+                supplied_accounts: suppliedAccounts,
+                rotation,
+                ...(gpuHardware ? { gpu_hardware: gpuHardware } : {}),
+                fallback_note: fallbackNote,
+                postprocessed: !ORIG_COMFY_PARITY,
                 bytes: erpBytes.length,
                 sha256: finalSha,
               }),
@@ -2921,9 +3393,9 @@ async function createImageTask(payload, ctx) {
           finishUsageCost({
             status: "completed",
             provider: "vgpumcp",
-            modelName: VGPUMCP_TXT2IMG_BACKEND,
-            colabAccount: generated.account || null,
-            receipt: generated.receipt,
+            modelName: usedBackend,
+            colabAccount,
+            receipt,
             imageCount: 1,
           });
           if (spendResult?.charged > 0) {
@@ -2939,13 +3411,13 @@ async function createImageTask(payload, ctx) {
         } catch (error) {
           const safeMessage = formatUserErrorMessage(error);
           db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
-            .run(safeMessage, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", job_id: error?.details?.job_id || null, account: error?.details?.account || null }), now(), aiTaskId);
+            .run(safeMessage, JSON.stringify({ ...panoMetaBase, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", job_id: error?.details?.job_id || null, account: error?.details?.account || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
           const refundRes = refundMemberPointsOnFailure(safeMessage || "360° 全景生圖失敗自動退回點數");
           finishUsageCost({
             status: refundRes?.refunded ? "refunded" : "failed",
             pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
             provider: "vgpumcp",
-            modelName: VGPUMCP_TXT2IMG_BACKEND,
+            modelName: initialPanoBackend,
             colabAccount: error?.details?.account || null,
           });
         }
@@ -2960,9 +3432,10 @@ async function createImageTask(payload, ctx) {
 
     if (sourceMedia) {
       let resolvedSources = [];
+      const allowFloorplanPdf = VERTEX_FLOORPLAN_OUTPUT_TYPES.includes(floorplanOutputType);
       try {
         for (const sUrl of sourceUrls.slice(0, 4)) {
-          const item = await resolveSourceMediaEntry(sUrl);
+          const item = await resolveSourceMediaEntry(sUrl, { allowPdf: allowFloorplanPdf });
           if (item) resolvedSources.push(item);
         }
       } catch (err) {
@@ -2976,27 +3449,142 @@ async function createImageTask(payload, ctx) {
       if (!srcDims && primarySource.bytes.length < 32) {
         fail("提供的參考圖片格式或尺寸無效，無法解析。", "SOURCE_IMAGE_INVALID", 422);
       }
-      chargeMemberPointsOnce();
-      const useRestyle = videoRunReady && payload.operation?.vgpumcp_mode !== "txt2img_synthesis";
-      const initModel = useRestyle ? VIDEOMCP_BACKEND_NAME : VGPUMCP_TXT2IMG_BACKEND;
-      startUsageCost("vgpumcp", initModel);
-      const initWorkflow = useRestyle ? "vgpumcp-interior-restyle-colab-v1" : "vgpumcp-img2img-synthesis-v1";
-      const initW = srcDims?.width || (useRestyle ? width : FIXED_TXT2IMG_CANVAS.width);
-      const initH = srcDims?.height || (useRestyle ? height : FIXED_TXT2IMG_CANVAS.height);
-      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, initWorkflow, initModel, seed, initW, initH, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, resolvedSources.length, payload.output_type || "perspective_draft", JSON.stringify(operation));
-      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
-        .run("vgpumcp", initModel, JSON.stringify({ backend: initModel, mode: useRestyle ? "interior_restyle" : "reference_conditioned_txt2img", source_count: resolvedSources.length, source_dimensions: srcDims }), effectiveUserIdVgpu, aiTaskId);
+      const explicitMaskInput = payload.maskDataUrl || payload.mask_data_url || payload.mask_image || null;
+      const isMaskedEdit = payload.output_type === "floorplan_region_redraw"
+        || operation.intent_id === "VE-08"
+        || operation.intent === "masked_edit"
+        || Boolean(explicitMaskInput)
+        || (resolvedSources.length >= 2 && Boolean(operation.mask_ref));
+      let maskSource = null;
+      if (isMaskedEdit) {
+        maskSource = resolvedSources[1]
+          || (operation.mask_ref ? await resolveSourceMediaEntry(operation.mask_ref).catch(() => null) : null)
+          || (explicitMaskInput ? await resolveSourceMediaEntry(explicitMaskInput).catch(() => null) : null);
+        if (!maskSource?.dataUrl) {
+          fail("遮罩區域重繪缺少遮罩圖層，請先圈選要修改的區域後再試。", "MASK_IMAGE_REQUIRED", 400);
+        }
+        if (!videoRunReady) {
+          fail("遮罩重繪服務 (sdxl-inpaint-colab) 尚未啟用，請確認 vgpumcp 連線設定。", "VGPUMCP_INPAINT_NOT_READY", 503);
+        }
+      }
+      if (ORIG_COMFY_PARITY && !videoRunReady) {
+        fail("vgpumcp 圖片編輯服務 (sdxl-img2img-colab / sdxl-inpaint-colab) 尚未啟用。", "VGPUMCP_NOT_CONFIGURED", 503);
+      }
 
-      const videoCtx = {
-        user_id: effectiveUserIdVgpu || "member",
-        tenant_id: ctx.tenant_id || DEFAULT_TENANT,
-        member_tier: ["headquarter", "dealer", "certified_member"].includes(ctx.member_tier) ? ctx.member_tier : "certified_member",
-        trace_id: ctx.trace_id,
+      const route = selectVgpuSourceRoute({ payload, operation, hasMask: isMaskedEdit, sourceCount: resolvedSources.length });
+      const runVideoRoute = videoRunReady && route.mode !== "txt2img_synthesis";
+      const initModel = runVideoRoute ? route.backend : VGPUMCP_TXT2IMG_BACKEND;
+      const beforeMeta = persistTaskBeforeSource(aiTaskId, primarySource.bytes, primarySource.mimeType);
+      const sdxlCanvas = ORIG_COMFY_PARITY
+        ? resolveSdxlCanvasDimensions({
+          requestedWidth: payload.width,
+          requestedHeight: payload.height,
+          sourceWidth: srcDims?.width,
+          sourceHeight: srcDims?.height,
+        })
+        : null;
+      const creativeMode = operation.creative_mode || payload.source_content?.creative_mode || null;
+      const space = operation.space || payload.room || null;
+      const parityPrompts = ORIG_COMFY_PARITY
+        ? buildOrigComfySdxlPrompts({ prompt: payload.prompt, negativePrompt, creativeMode, space, applyPhotoPolicy: true })
+        : null;
+      const paritySteps = ORIG_COMFY_PARITY
+        ? (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : ORIG_COMFY_SDXL_RENDER.steps)
+        : (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : undefined);
+      const parityCfg = ORIG_COMFY_PARITY
+        ? (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : ORIG_COMFY_SDXL_RENDER.cfg)
+        : (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : undefined);
+      const paritySampler = ORIG_COMFY_PARITY ? (payload.sampler_name || ORIG_COMFY_SDXL_RENDER.sampler_name) : undefined;
+      const parityScheduler = ORIG_COMFY_PARITY ? (payload.scheduler || ORIG_COMFY_SDXL_RENDER.scheduler) : undefined;
+      const parityDenoise = ORIG_COMFY_PARITY
+        ? (Number.isFinite(Number(payload.denoise)) ? Number(payload.denoise) : (route.defaultDenoise ?? ORIG_COMFY_SDXL_RENDER.denoise))
+        : route.defaultDenoise;
+      const parityGrowMaskBy = isMaskedEdit
+        ? (Number.isInteger(Number(payload.grow_mask_by)) ? Number(payload.grow_mask_by) : ORIG_COMFY_SDXL_RENDER.grow_mask_by)
+        : null;
+      const parityInpaintMode = (ORIG_COMFY_PARITY && isMaskedEdit)
+        ? (String(payload.inpaint_mode || payload.render?.inpaint_mode || "").trim() || "latent_noise_mask")
+        : null;
+      const initW = sdxlCanvas?.width || srcDims?.width || (runVideoRoute ? width : FIXED_TXT2IMG_CANVAS.width);
+      const initH = sdxlCanvas?.height || srcDims?.height || (runVideoRoute ? height : FIXED_TXT2IMG_CANVAS.height);
+      const sourceMetaBase = {
+        backend: initModel,
+        mode: route.mode || (runVideoRoute ? "interior_restyle" : "reference_conditioned_txt2img"),
+        source_count: resolvedSources.length,
+        source_dimensions: srcDims,
+        ...(ORIG_COMFY_PARITY ? {
+          orig_comfy_parity: true,
+          checkpoint: COMFYUI_CHECKPOINT,
+          steps: paritySteps,
+          cfg: parityCfg,
+          sampler_name: paritySampler,
+          scheduler: parityScheduler,
+          denoise: parityDenoise,
+          grow_mask_by: parityGrowMaskBy,
+          inpaint_mode: parityInpaintMode,
+          width: initW,
+          height: initH,
+        } : {}),
+        ...beforeMeta,
       };
-      const videoAuth = { authenticated: true, bypassTrialBudget: true };
+      chargeMemberPointsOnce();
+      startUsageCost("vgpumcp", initModel);
+      const initWorkflow = runVideoRoute ? route.workflowVersion : "vgpumcp-img2img-synthesis-v1";
+      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), parityPrompts?.negativePrompt ?? negativePrompt, initWorkflow, ORIG_COMFY_PARITY ? COMFYUI_CHECKPOINT : initModel, seed, initW, initH, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, resolvedSources.length, payload.output_type || "perspective_draft", JSON.stringify(operation));
+      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+        .run("vgpumcp", initModel, JSON.stringify(sourceMetaBase), effectiveUserIdVgpu, aiTaskId);
 
       void (async () => {
+        const persistVideoResult = ({ backendUsed, workflowUsed, rendered }) => {
+          const { createdRender, renderStat, imgOut } = rendered;
+          const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
+          writeFileSync(finalPath, imgOut.bytes);
+          const actualSha = createHash("sha256").update(imgOut.bytes).digest("hex");
+          const outDims = imageDimensions(imgOut.bytes, imgOut.contentType);
+          const outW = outDims?.width || createdRender.normalization?.canvas?.width || initW;
+          const outH = outDims?.height || createdRender.normalization?.canvas?.height || initH;
+          const qualityReport = inspectGeneratedImage({ bytes: imgOut.bytes, contentType: imgOut.contentType, expectedWidth: outW, expectedHeight: outH, outputType: payload.output_type || "perspective_draft" });
+          const extracted = extractVideoRenderMeta(renderStat, createdRender);
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(
+              createdRender.videomcp_job_id || createdRender.render_id,
+              workflowUsed,
+              backendUsed,
+              outW,
+              outH,
+              finalPath,
+              imgOut.contentType,
+              actualSha,
+              JSON.stringify(qualityReport),
+              JSON.stringify({
+                ...sourceMetaBase,
+                backend: backendUsed,
+                render_id: createdRender.render_id,
+                job_id: createdRender.videomcp_job_id,
+                account: extracted.account,
+                account_label: extracted.account_label,
+                supplied_accounts: extracted.supplied_accounts,
+                rotation: extracted.rotation,
+                ...(extracted.gpu_hardware ? { gpu_hardware: extracted.gpu_hardware } : {}),
+                width: outW,
+                height: outH,
+                bytes: imgOut.bytes.length,
+                sha256: actualSha,
+              }),
+              now(),
+              aiTaskId
+            );
+          finishUsageCost({
+            status: "completed",
+            provider: "vgpumcp",
+            modelName: backendUsed,
+            colabAccount: extracted.account_label,
+            receipt: { compute_units: renderStat.actual_cost_units, ...(renderStat.backend?.data?.result || {}) },
+            imageCount: 1,
+          });
+        };
+
         const synthViaTxt2Img = async (reasonNote) => {
           let traitSummary = "";
           try {
@@ -3016,25 +3604,26 @@ async function createImageTask(payload, ctx) {
             onSlotAcquired: () => db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId),
           });
           const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: payload.output_type || "perspective_draft" });
+          const txtBackend = generated.backend || VGPUMCP_TXT2IMG_BACKEND;
           db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(
               generated.jobId,
               "vgpumcp-img2img-synthesis-v1",
-              VGPUMCP_TXT2IMG_BACKEND,
+              txtBackend,
               FIXED_TXT2IMG_CANVAS.width,
               FIXED_TXT2IMG_CANVAS.height,
               generated.outputPath,
               generated.mimeType,
               generated.sha256,
               JSON.stringify(qualityReport),
-              JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, mode: "reference_conditioned_txt2img", fallback_note: reasonNote || null, job_id: generated.jobId, account: generated.account, account_id: generated.accountId, bytes: generated.bytesLength, sha256: generated.sha256 }),
+              JSON.stringify({ ...sourceMetaBase, backend: txtBackend, mode: "reference_conditioned_txt2img", fallback_note: reasonNote || null, job_id: generated.jobId, account: generated.account, account_id: generated.accountId, supplied_accounts: generated.suppliedAccounts || null, rotation: generated.rotation || null, gpu_hardware: formatGpuHardware(generated.rotation?.gpu_hardware), bytes: generated.bytesLength, sha256: generated.sha256 }),
               now(),
               aiTaskId
             );
           finishUsageCost({
             status: "completed",
             provider: "vgpumcp",
-            modelName: VGPUMCP_TXT2IMG_BACKEND,
+            modelName: txtBackend,
             colabAccount: generated.account || null,
             receipt: generated.receipt,
             imageCount: 1,
@@ -3042,87 +3631,92 @@ async function createImageTask(payload, ctx) {
         };
 
         try {
-          if (useRestyle) {
-            let createdRender = null;
+          if (runVideoRoute) {
+            const legacyPhotoPolicy = (!ORIG_COMFY_PARITY && !isMaskedEdit && creativeMode)
+              ? photoDesignPolicy(creativeMode, space)
+              : null;
+            const stylePrompt = parityPrompts
+              ? parityPrompts.prompt
+              : (legacyPhotoPolicy ? `${legacyPhotoPolicy.prompt} ${payload.prompt.trim()}` : payload.prompt.trim());
+            const neg = parityPrompts
+              ? parityPrompts.negativePrompt
+              : (legacyPhotoPolicy?.negative ? `${negativePrompt}, ${legacyPhotoPolicy.negative}` : negativePrompt);
+            const parityRenderSpec = ORIG_COMFY_PARITY
+              ? {
+                steps: paritySteps,
+                cfg: parityCfg,
+                sampler_name: paritySampler,
+                scheduler: parityScheduler,
+                ...(isMaskedEdit ? { grow_mask_by: parityGrowMaskBy, ...(parityInpaintMode ? { inpaint_mode: parityInpaintMode } : {}) } : { width: initW, height: initH }),
+                ...(route.mode === "sdxl_ipadapter" && Number.isFinite(Number(operation.ipadapter_weight)) ? { ipadapter_weight: Number(operation.ipadapter_weight) } : {}),
+                ...(route.mode === "sdxl_ipadapter" && Number.isFinite(Number(operation.ipadapter_end_at)) ? { ipadapter_end_at: Number(operation.ipadapter_end_at) } : {}),
+              }
+              : undefined;
+            const createPayload = {
+              reference_image: primarySource.dataUrl,
+              ...(ORIG_COMFY_PARITY ? { target_width: initW, target_height: initH } : {}),
+              ...(route.mode === "sdxl_ipadapter" ? {
+                extra_reference_images: resolvedSources.slice(1, 4).map((entry) => entry.dataUrl),
+                ...(Number.isFinite(Number(operation.ipadapter_weight)) ? { ipadapter_weight: Number(operation.ipadapter_weight) } : {}),
+                ...(Number.isFinite(Number(operation.ipadapter_end_at)) ? { ipadapter_end_at: Number(operation.ipadapter_end_at) } : {}),
+              } : {}),
+              ...(isMaskedEdit ? { mask_image: maskSource.dataUrl, grow_mask_by: parityGrowMaskBy || 12, ...(parityInpaintMode ? { inpaint_mode: parityInpaintMode } : {}) } : {}),
+              ...(route.mode ? { mode: route.mode } : {}),
+              ...(route.rawPrompt ? { raw_prompt: true } : {}),
+              ...(parityDenoise != null ? { denoise: parityDenoise } : {}),
+              ...(paritySteps !== undefined ? { steps: paritySteps } : {}),
+              ...(parityCfg !== undefined ? { cfg: parityCfg } : {}),
+              ...(paritySampler ? { sampler_name: paritySampler } : {}),
+              ...(parityScheduler ? { scheduler: parityScheduler } : {}),
+              ...(parityRenderSpec ? { render: parityRenderSpec } : {}),
+              style_id: payload.style_id || "modern",
+              room: payload.room || operation.space || "客廳",
+              free_text: stylePrompt,
+              negative_prompt: neg,
+              seed: Number.isSafeInteger(payload.seed) ? payload.seed : undefined,
+              project_id: payload.stylematch_project_id || null,
+            };
             try {
-              const photoPolicy = operation.creative_mode ? photoDesignPolicy(operation.creative_mode, operation.space) : null;
-              const stylePrompt = photoPolicy ? `${photoPolicy.prompt} ${payload.prompt.trim()}` : payload.prompt.trim();
-              const neg = photoPolicy ? `${negativePrompt}, ${photoPolicy.negative}` : negativePrompt;
-              createdRender = await videoMcp.create({
-                reference_image: primarySource.dataUrl,
-                style_id: payload.style_id || "modern",
-                room: payload.room || operation.space || "客廳",
-                free_text: stylePrompt,
-                negative_prompt: neg,
-                seed: Number.isSafeInteger(payload.seed) ? payload.seed : undefined,
-                project_id: payload.stylematch_project_id || null,
-              }, videoCtx, videoAuth);
-              await videoMcp.authorizeAndRun(createdRender.render_id, videoCtx, videoAuth, { bypassDailyQuota: true, bypassTrialBudget: true });
-              db.prepare("UPDATE ai_image_tasks SET status='running',prompt_id=?,updated_at=? WHERE ai_task_id=? AND status='queued'").run(createdRender.videomcp_job_id || createdRender.render_id, now(), aiTaskId);
-
-              let renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
-              const pollDeadline = Date.now() + ((Number(payload.exec_timeout_seconds) || 600) * 1000);
-              while (!renderStat.final && ["running", "queued"].includes(renderStat.status) && Date.now() < pollDeadline) {
-                await new Promise((r) => setTimeout(r, 1500));
-                renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
-              }
-              if (renderStat.status === "completed") {
-                const imgOut = videoMcp.readImage(createdRender.render_id, videoCtx, "after", videoAuth);
-                const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
-                writeFileSync(finalPath, imgOut.bytes);
-                const actualSha = createHash("sha256").update(imgOut.bytes).digest("hex");
-                const outDims = imageDimensions(imgOut.bytes, imgOut.contentType);
-                const outW = outDims?.width || createdRender.normalization?.canvas?.width || initW;
-                const outH = outDims?.height || createdRender.normalization?.canvas?.height || initH;
-                const qualityReport = inspectGeneratedImage({ bytes: imgOut.bytes, contentType: imgOut.contentType, expectedWidth: outW, expectedHeight: outH, outputType: payload.output_type || "perspective_draft" });
-                db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
-                  .run(
-                    createdRender.videomcp_job_id || createdRender.render_id,
-                    "vgpumcp-interior-restyle-colab-v1",
-                    VIDEOMCP_BACKEND_NAME,
-                    outW,
-                    outH,
-                    finalPath,
-                    imgOut.contentType,
-                    actualSha,
-                    JSON.stringify(qualityReport),
-                    JSON.stringify({ backend: VIDEOMCP_BACKEND_NAME, render_id: createdRender.render_id, job_id: createdRender.videomcp_job_id, account: renderStat.account, bytes: imgOut.bytes.length, sha256: actualSha }),
-                    now(),
-                    aiTaskId
-                  );
-                finishUsageCost({
-                  status: "completed",
-                  provider: "vgpumcp",
-                  modelName: VIDEOMCP_BACKEND_NAME,
-                  colabAccount: createdRender.client_account || renderStat.account || null,
-                  receipt: { compute_units: renderStat.actual_cost_units, ...(renderStat.backend?.data?.result || {}) },
-                  imageCount: 1,
-                });
+              const primaryRes = await runVideoMcpImageRender({
+                createPayload,
+                videoCtx,
+                videoAuth,
+                aiTaskId,
+                execTimeoutSeconds: payload.exec_timeout_seconds,
+              });
+              if (primaryRes.ok) {
+                persistVideoResult({ backendUsed: route.backend, workflowUsed: route.workflowVersion, rendered: primaryRes });
                 return;
               }
-              if (renderStat.status === "low_change" && txt2imgReady) {
-                await synthViaTxt2Img("interior-restyle-colab returned low_change; synthesized reference-conditioned draft");
+              if (primaryRes.lowChange) {
+                if (!ORIG_COMFY_PARITY) {
+                  // For interior-restyle-colab low_change, retry on clean sdxl-img2img-colab (preserving the user's source image) before text-only fallback.
+                  if (route.backend === VIDEOMCP_BACKEND_NAME) {
+                    const img2imgRetry = await runVideoMcpImageRender({
+                      createPayload: { ...createPayload, mode: "sdxl_img2img", raw_prompt: true, denoise: 0.78 },
+                      videoCtx,
+                      videoAuth,
+                      aiTaskId,
+                      execTimeoutSeconds: payload.exec_timeout_seconds,
+                    });
+                    if (img2imgRetry.ok) {
+                      persistVideoResult({ backendUsed: SDXL_IMG2IMG_BACKEND, workflowUsed: "vgpumcp-sdxl-img2img-colab-v1", rendered: img2imgRetry });
+                      return;
+                    }
+                  }
+                  if (!isMaskedEdit && txt2imgReady) {
+                    await synthViaTxt2Img(`${route.backend} returned low_change; synthesized reference-conditioned draft`);
+                    return;
+                  }
+                }
+                throw Object.assign(new Error(`${route.backend} 局部或畫面變化幅度過小，請嘗試調整提示詞後再試。`), { code: "VGPUMCP_LOW_CHANGE", details: { job_id: primaryRes.createdRender?.videomcp_job_id } });
+              }
+            } catch (videoErr) {
+              if (!ORIG_COMFY_PARITY && !isMaskedEdit && txt2imgReady && VGPUMCP_PRE_S1_FALLBACK_CODES.has(videoErr?.code) && videoErr?.details?.outcome_class !== "indeterminate") {
+                await synthViaTxt2Img(`fallback_from_${videoErr.code}`);
                 return;
               }
-              throw Object.assign(new Error(renderStat.message || `vgpumcp img2img status=${renderStat.status}`), { code: renderStat.receipt_code || "VGPUMCP_IMG2IMG_FAILED", details: { job_id: createdRender.videomcp_job_id, outcome_class: renderStat.status } });
-            } catch (restyleErr) {
-              const preS1Codes = new Set([
-                "VIDEO_RUN_DISABLED",
-                "VIDEOMCP_UNAVAILABLE",
-                "VGPU_ACCOUNT_BLOCKED",
-                "VIDEOMCP_REFUSED",
-                "VMCP_ACCOUNT_COOLDOWN_ACTIVE",
-                "VMCP_ACCOUNT_COOLDOWN",
-                "VMCP_QUOTA_EXCEEDED",
-                "VMCP_INSUFFICIENT_CREDITS",
-                "VMCP_ACCOUNT_INVALID",
-                "VIDEOMCP_PRE_S1_EXHAUSTED",
-              ]);
-              if (txt2imgReady && preS1Codes.has(restyleErr?.code) && (!createdRender || restyleErr?.details?.outcome_class !== "indeterminate")) {
-                await synthViaTxt2Img(`fallback_from_${restyleErr.code}`);
-                return;
-              }
-              throw restyleErr;
+              throw videoErr;
             }
           } else {
             await synthViaTxt2Img("txt2img_synthesis");
@@ -3130,7 +3724,7 @@ async function createImageTask(payload, ctx) {
         } catch (error) {
           const safeMessage = formatUserErrorMessage(error);
           db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
-            .run(safeMessage, JSON.stringify({ backend: initModel, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", job_id: error?.details?.job_id || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
+            .run(safeMessage, JSON.stringify({ ...sourceMetaBase, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", job_id: error?.details?.job_id || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
           const refundRes = refundMemberPointsOnFailure(safeMessage || "參考圖生成失敗自動退回點數");
           finishUsageCost({
             status: refundRes?.refunded ? "refunded" : "failed",
@@ -3148,14 +3742,43 @@ async function createImageTask(payload, ctx) {
       };
     }
 
+    const txtCanvas = ORIG_COMFY_PARITY
+      ? resolveSdxlCanvasDimensions({ requestedWidth: payload.width, requestedHeight: payload.height })
+      : FIXED_TXT2IMG_CANVAS;
+    const txtSteps = ORIG_COMFY_PARITY
+      ? (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : ORIG_COMFY_SDXL_RENDER.steps)
+      : payload.steps;
+    const txtCfg = ORIG_COMFY_PARITY
+      ? (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : ORIG_COMFY_SDXL_RENDER.cfg)
+      : payload.cfg;
+    const txtSampler = ORIG_COMFY_PARITY ? (payload.sampler_name || ORIG_COMFY_SDXL_RENDER.sampler_name) : undefined;
+    const txtScheduler = ORIG_COMFY_PARITY ? (payload.scheduler || ORIG_COMFY_SDXL_RENDER.scheduler) : undefined;
+    const txtDenoise = ORIG_COMFY_PARITY ? 1.0 : undefined;
+    const txtWorkflow = ORIG_COMFY_PARITY ? "vgpumcp-sdxl-txt2img-colab-v1" : "vgpumcp-txt2img-sdxl-colab-v1";
+    const txtMetaBase = {
+      backend: VGPUMCP_TXT2IMG_BACKEND,
+      gpu_shape: "L4",
+      canvas: txtCanvas,
+      ...(ORIG_COMFY_PARITY ? {
+        orig_comfy_parity: true,
+        checkpoint: COMFYUI_CHECKPOINT,
+        steps: txtSteps,
+        cfg: txtCfg,
+        sampler_name: txtSampler,
+        scheduler: txtScheduler,
+        denoise: txtDenoise,
+        width: txtCanvas.width,
+        height: txtCanvas.height,
+      } : {}),
+    };
     chargeMemberPointsOnce();
     startUsageCost("vgpumcp", VGPUMCP_TXT2IMG_BACKEND);
-    const fixedWidth = FIXED_TXT2IMG_CANVAS.width;
-    const fixedHeight = FIXED_TXT2IMG_CANVAS.height;
+    const fixedWidth = txtCanvas.width;
+    const fixedHeight = txtCanvas.height;
     db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, "vgpumcp-txt2img-sdxl-colab-v1", VGPUMCP_TXT2IMG_BACKEND, seed, fixedWidth, fixedHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, 0, payload.output_type || "perspective_draft", JSON.stringify(operation));
+      .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, txtWorkflow, ORIG_COMFY_PARITY ? COMFYUI_CHECKPOINT : VGPUMCP_TXT2IMG_BACKEND, seed, fixedWidth, fixedHeight, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, 0, payload.output_type || "perspective_draft", JSON.stringify(operation));
     db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
-      .run("vgpumcp", VGPUMCP_TXT2IMG_BACKEND, JSON.stringify({ backend: VGPUMCP_TXT2IMG_BACKEND, gpu_shape: "L4", canvas: FIXED_TXT2IMG_CANVAS }), effectiveUserIdVgpu, aiTaskId);
+      .run("vgpumcp", VGPUMCP_TXT2IMG_BACKEND, JSON.stringify(txtMetaBase), effectiveUserIdVgpu, aiTaskId);
     void (async () => {
       try {
         const generated = await vgpuTxt2ImgProvider.generate({
@@ -3163,8 +3786,16 @@ async function createImageTask(payload, ctx) {
           prompt: payload.prompt.trim(),
           negativePrompt,
           seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
-          steps: payload.steps,
-          cfg: payload.cfg,
+          steps: txtSteps,
+          cfg: txtCfg,
+          ...(ORIG_COMFY_PARITY ? {
+            backend: VGPUMCP_TXT2IMG_BACKEND,
+            width: fixedWidth,
+            height: fixedHeight,
+            sampler_name: txtSampler,
+            scheduler: txtScheduler,
+            denoise: txtDenoise,
+          } : {}),
           execTimeoutSeconds: payload.exec_timeout_seconds,
           outputDir: vgpuOutputDir,
           // Internal only (background StyleTest queue): never read from the HTTP payload.
@@ -3173,25 +3804,36 @@ async function createImageTask(payload, ctx) {
             db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId);
           },
         });
+        const actualW = generated.width || fixedWidth;
+        const actualH = generated.height || fixedHeight;
         const qualityReport = inspectGeneratedImage({
           bytes: generated.bytes,
           contentType: generated.mimeType,
-          expectedWidth: fixedWidth,
-          expectedHeight: fixedHeight,
+          expectedWidth: actualW,
+          expectedHeight: actualH,
           outputType: payload.output_type || "perspective_draft",
         });
-        db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+        const gpuHardware = formatGpuHardware(generated.rotation?.gpu_hardware);
+        db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
           .run(
             generated.jobId,
+            actualW,
+            actualH,
             generated.outputPath,
             generated.mimeType,
             generated.sha256,
             JSON.stringify(qualityReport),
             JSON.stringify({
-              backend: VGPUMCP_TXT2IMG_BACKEND,
+              ...txtMetaBase,
+              backend: generated.backend || VGPUMCP_TXT2IMG_BACKEND,
               job_id: generated.jobId,
               account: generated.account,
               account_id: generated.accountId,
+              supplied_accounts: generated.suppliedAccounts || null,
+              rotation: generated.rotation || null,
+              ...(gpuHardware ? { gpu_hardware: gpuHardware } : {}),
+              width: actualW,
+              height: actualH,
               bytes: generated.bytesLength,
               sha256: generated.sha256,
             }),
@@ -3201,7 +3843,7 @@ async function createImageTask(payload, ctx) {
         finishUsageCost({
           status: "completed",
           provider: "vgpumcp",
-          modelName: VGPUMCP_TXT2IMG_BACKEND,
+          modelName: generated.backend || VGPUMCP_TXT2IMG_BACKEND,
           colabAccount: generated.account || null,
           receipt: generated.receipt,
           imageCount: 1,
@@ -3212,10 +3854,11 @@ async function createImageTask(payload, ctx) {
           .run(
             safeMessage,
             JSON.stringify({
-              backend: VGPUMCP_TXT2IMG_BACKEND,
+              ...txtMetaBase,
               error_code: error?.code || "VGPUMCP_FAILED",
               job_id: error?.details?.job_id || null,
               account: error?.details?.account || null,
+              supplied_accounts: error?.details?.supplied_accounts || null,
               outcome_class: error?.details?.outcome_class || null,
               teardown_code: error?.details?.teardown_code || null,
             }),
@@ -4736,7 +5379,7 @@ function listR9GovernanceObjects(id, ctx) {
 
 function corsHeaders(req) {
   const origin = req.headers.origin;
-  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key, X-Support-Token, X-Ai-Task-Token, X-Render-Capability, X-Capability-Token", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" };
+  return { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": ALLOWED_ORIGINS.has(origin) ? origin : "http://127.0.0.1:4173", "Vary": "Origin", "Access-Control-Allow-Headers": "Content-Type, Authorization, If-None-Match, X-Tenant-Id, X-Organization-Id, X-User-Id, X-Member-Tier, X-Certified-Member-Type, X-Case-Role, X-Server-Role, X-Case-Authorization, X-Purpose, X-Consent-Ref, X-Trace-Id, Idempotency-Key, X-Support-Token, X-Ai-Task-Token, X-Render-Capability, X-Capability-Token", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS" };
 }
 function send(req, res, status, value) { res.writeHead(status, corsHeaders(req)); res.end(JSON.stringify(value, null, 2)); }
 async function readBody(req) { const chunks = []; for await (const chunk of req) chunks.push(chunk); if (!chunks.length) return {}; try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { fail("Request body must be valid JSON.", "INVALID_JSON"); } }
@@ -4792,9 +5435,51 @@ const server = createServer(async (req, res) => {
       let comfyui = "offline";
       try { const response = await fetch(`${COMFYUI_URL}/system_stats`); if (response.ok) comfyui = "online"; } catch { /* Report offline below. */ }
       const vgpuHealth = vgpuTxt2ImgProvider.health();
+      const videoCaps = videoMcp.capabilities();
       const panoramaProvider = AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp" : AI_IMAGE_PROVIDER === "google_gemini" ? "google_gemini" : "comfyui";
-      const img2imgProvider = AI_IMAGE_PROVIDER === "vgpumcp" ? (videoMcp.capabilities().run_enabled ? "vgpumcp_restyle" : "vgpumcp_txt2img") : AI_IMAGE_PROVIDER;
-      return send(req, res, 200, { status: "ok", adapter: AI_IMAGE_PROVIDER, default_provider: AI_IMAGE_PROVIDER, img2img_provider: img2imgProvider, vgpumcp: vgpuHealth, cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] }, local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true }, workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-sdxl-v1" : "stylematch-sdxl-v1", panorama_workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-panorama-erp-v1" : PANORAMA_WORKFLOW_VERSION, panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1", panorama_provider: panoramaProvider });
+      const img2imgProvider = AI_IMAGE_PROVIDER === "vgpumcp"
+        ? (videoCaps.run_enabled ? (ORIG_COMFY_PARITY ? "vgpumcp_sdxl_parity" : "vgpumcp_restyle_and_sdxl") : "vgpumcp_txt2img")
+        : AI_IMAGE_PROVIDER;
+      const floorplanRoute = resolveFloorplanProvider();
+      const geminiFpCfg = geminiFloorplanConfig();
+      const vertexFpCfg = vertexGeminiConfig();
+      return send(req, res, 200, {
+        status: "ok",
+        adapter: AI_IMAGE_PROVIDER,
+        default_provider: AI_IMAGE_PROVIDER,
+        img2img_provider: img2imgProvider,
+        orig_comfy_parity: ORIG_COMFY_PARITY,
+        comfy_parity_backends: {
+          inpaint: SDXL_INPAINT_BACKEND,
+          img2img: SDXL_IMG2IMG_BACKEND,
+          txt2img: VGPUMCP_TXT2IMG_BACKEND,
+        },
+        vgpumcp: {
+          ...vgpuHealth,
+          orig_comfy_parity: ORIG_COMFY_PARITY,
+          txt2img_backend: VGPUMCP_TXT2IMG_BACKEND,
+          sdxl_img2img_backend: videoCaps.sdxl_img2img_backend,
+          sdxl_inpaint_backend: videoCaps.sdxl_inpaint_backend,
+          sdxl_ipadapter_backend: videoCaps.sdxl_ipadapter_backend,
+          restyle_backend: videoCaps.backend,
+          staging_backend: videoCaps.staging_backend,
+          run_enabled: Boolean(videoCaps.run_enabled),
+        },
+        floorplan_image: {
+          configured: Boolean(floorplanRoute.provider),
+          mode: floorplanRoute.mode,
+          active_provider: floorplanRoute.provider,
+          gemini_api: { configured: isGeminiFloorplanConfigured(), model: geminiFpCfg.model },
+          vertex: { configured: isVertexGeminiConfigured(), model: vertexFpCfg.model, location: vertexFpCfg.location },
+        },
+        cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] },
+        local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true },
+        workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-sdxl-v1" : "stylematch-sdxl-v1",
+        panorama_workflow_version: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp-panorama-erp-v1" : PANORAMA_WORKFLOW_VERSION,
+        panorama_input: "front_right_back_left",
+        panorama_projection: "equirectangular_2_1",
+        panorama_provider: panoramaProvider,
+      });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ai/style-vision/health") {
       let models = [];
@@ -5056,6 +5741,12 @@ const server = createServer(async (req, res) => {
         signup_bonus_points: pointsLedger.signupBonusPoints,
         first_login_bonus: pointsLedger.getFirstLoginBonusConfig(),
         pricing: pointsLedger.getPricingCatalog(),
+        single_proposal: {
+          plan_id: "single",
+          price_twd: SINGLE_PROPOSAL_PRICE_TWD,
+          list_price_twd: SINGLE_PROPOSAL_LIST_PRICE_TWD,
+          promo_active: SINGLE_PROPOSAL_PRICE_TWD < SINGLE_PROPOSAL_LIST_PRICE_TWD,
+        },
       });
     }
 
@@ -5191,6 +5882,51 @@ const server = createServer(async (req, res) => {
       const flaggedOnly = url.searchParams.get("flagged_only") || "";
       const ip = url.searchParams.get("ip") || "";
       return send(req, res, 200, pointsLedger.listAdminIpAudit({ limit, flaggedOnly, ip }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/admin/outputs") {
+      assertAdminUser(req);
+      return send(req, res, 200, adminOutputs.list(Object.fromEntries(url.searchParams)));
+    }
+
+    const adminOutputImageMatch = url.pathname.match(/^\/api\/v1\/admin\/outputs\/(image_task|render)\/([^/]+)\/(image|before|thumb)$/);
+    if (req.method === "GET" && adminOutputImageMatch) {
+      assertAdminUser(req);
+      const kind = adminOutputImageMatch[1];
+      const id = decodeURIComponent(adminOutputImageMatch[2]);
+      const variant = adminOutputImageMatch[3];
+      if (variant === "thumb") {
+        const thumb = await adminOutputs.readThumb(kind, id);
+        const headers = {
+          "Content-Type": thumb.contentType || "image/webp",
+          "Cache-Control": "private, max-age=86400, immutable",
+          ETag: thumb.etag,
+          "X-StyleMatch-Thumb": thumb.thumbStatus,
+          "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"],
+          "Access-Control-Expose-Headers": "ETag, X-StyleMatch-Thumb",
+        };
+        const ifNoneMatch = String(req.headers["if-none-match"] || "").trim();
+        const etagBare = String(thumb.etag || "").replace(/^W\//, "");
+        const matched = ifNoneMatch === "*"
+          || ifNoneMatch.split(",").some((part) => {
+            const candidate = part.trim();
+            return candidate === thumb.etag || candidate.replace(/^W\//, "") === etagBare;
+          });
+        if (matched && thumb.etag) {
+          res.writeHead(304, headers);
+          return res.end();
+        }
+        res.writeHead(200, { ...headers, "Content-Length": thumb.bytes.length });
+        return res.end(thumb.bytes);
+      }
+      const output = await adminOutputs.readImage(kind, id, variant);
+      res.writeHead(200, {
+        "Content-Type": output.contentType || "image/png",
+        "Content-Length": output.bytes.length,
+        "Cache-Control": "private, no-store",
+        "Access-Control-Allow-Origin": corsHeaders(req)["Access-Control-Allow-Origin"],
+      });
+      return res.end(output.bytes);
     }
 
     if (req.method === "GET" && url.pathname === "/api/v1/auth/me") {
@@ -6220,7 +6956,7 @@ const server = createServer(async (req, res) => {
           pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
           provider: "vgpumcp",
           modelName: VIDEOMCP_BACKEND_NAME,
-          colabAccount: renderJobRow?.client_account || statusPayload.account || renderJobRow?.account_id || null,
+          colabAccount: statusPayload.account_label || renderJobRow?.client_account || statusPayload.account || renderJobRow?.account_id || null,
           gpuSeconds,
           computeUnits,
           imageCount: statusPayload.status === "completed" ? 1 : 0,

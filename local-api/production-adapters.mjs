@@ -117,7 +117,10 @@ export function createProductionAdapters(db, config = {}) {
   function receiptFor(id) { const row = db.prepare("SELECT * FROM twcid_handoff_receipts WHERE match_request_id=?").get(id); return row ? { ...json(row.payload), receipt_id: row.receipt_id, checksum: row.checksum } : null; }
 
   async function createPayment(projectId, payload, ctx) {
-    const planId = payload.plan_id || "ai_proposal"; const amount = Number(payload.amount || 299000); const currency = String(payload.currency || "twd").toLowerCase();
+    const planId = payload.plan_id || "ai_proposal"; const currency = String(payload.currency || "twd").toLowerCase();
+    // The single proposal amount is server-authoritative (config.singleProposalPriceTwd, minor units = TWD x 100).
+    const singlePriceTwd = Number.isInteger(config.singleProposalPriceTwd) && config.singleProposalPriceTwd > 0 ? config.singleProposalPriceTwd : 999;
+    const amount = planId === "single" && currency === "twd" ? singlePriceTwd * 100 : Number(payload.amount || 299000);
     if (!Number.isInteger(amount) || amount < 1) bad("A positive payment amount is required.");
     const orderId = uid("pay"); const at = now(); let provider = "local_test"; let providerSessionId = null; let checkoutUrl = null; let status = "requires_configuration";
     if (config.stripeSecretKey) {

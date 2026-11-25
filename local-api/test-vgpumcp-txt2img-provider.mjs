@@ -92,6 +92,7 @@ test("account priority order and miatlab.api exclusion", () => {
     "bigdatadog",
     "fraworm",
     "jewery-101",
+    "buyao2014",
     "raw.sob.com.tw",
     "yeatsluo",
   ]);
@@ -181,7 +182,8 @@ test("enforces >= 30s polling interval in default config and tries accounts in p
     assert.equal(existsSync(out.outputPath), true);
     assert.equal(readFileSync(out.outputPath).equals(SAMPLE_PNG), true);
     assert.deepEqual(observedSleeps, [30_000, 30_000]);
-    assert.equal(calls[0].args.account_pin, sha256Hex(Buffer.from("kinmencabin")));
+    // WO 2026-11-24: unpinned multi-account jobs never send account_pin.
+    assert.equal(Object.hasOwn(calls[0].args, "account_pin"), false);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -826,6 +828,8 @@ test("discovers gcloud/application_default_credentials.json, resolves canonical 
       sleep: async () => {},
       fetch: mockFetch,
       nowSec: () => fakeNowSec,
+      // One account per group keeps this test on its single-account OAuth cache semantics.
+      maxAccountsPerJob: 1,
       executor: {
         async callTool(name, args, opts) {
           if (name === "video_job_create") {
@@ -870,7 +874,7 @@ test("discovers gcloud/application_default_credentials.json, resolves canonical 
     assert.equal(oauthFetchCalls, 1);
     assert.equal(out1.account, "kinmencabin");
     assert.equal(out1.accountId, DEFAULT_CANONICAL_ACCOUNT_IDS.kinmencabin);
-    assert.equal(seenAccountPins[0], DEFAULT_CANONICAL_ACCOUNT_IDS.kinmencabin);
+    assert.equal(seenAccountPins[0], undefined, "unpinned: no account_pin");
     assert.equal(seenCredentials[0][0].account_id, DEFAULT_CANONICAL_ACCOUNT_IDS.kinmencabin);
     assert.equal(seenCredentials[0][0].access_token, "oauth_tok_1");
 

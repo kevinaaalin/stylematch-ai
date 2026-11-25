@@ -29,6 +29,11 @@ export function normalizeFloorPlanFile(file) {
   });
 }
 
+// FloorPlanVisualizer Vertex route: images and PDFs (server renders PDF page 1 to PNG), deduplicated.
+export function normalizeFloorPlanSourceMediaUrls(urls) {
+  return [...new Set((Array.isArray(urls) ? urls : []).filter((url) => typeof url === "string" && url.trim()))];
+}
+
 export function normalizeImageSourceMediaUrls(urls) {
   return [...new Set((Array.isArray(urls) ? urls : []).filter((url) => Boolean(url) && !isPdfMediaUrl(url)))];
 }

@@ -20,7 +20,7 @@ import ProposalContextEditor from "@/components/ai/ProposalContextEditor";
 import RecentRevisionLauncher from "@/components/ai/RecentRevisionLauncher";
 import { useRevisionHandoff } from "@/components/ai/useRevisionHandoff";
 import { localStore } from "@/lib/localStore";
-import { isBusinessPlan, PLAN_CHANGE_EVENT, readActivePlan } from "@/lib/planAccess";
+import { isBusinessPlan, PLAN_CHANGE_EVENT, readActivePlan, singleProposalListPriceLabel, singleProposalPriceLabel } from "@/lib/planAccess";
 import { useAuth } from "@/lib/authContext";
 import { createPageUrl } from "@/utils";
 import { completionRooms, completeProposalImages } from '@/lib/proposalImageCompletion';
@@ -32,7 +32,9 @@ const PROPOSAL_COST = 30;
 const REVISION_COST = 10;
 
 export default function ReferenceCanvas() {
-  const { isAuthenticated, pointsBalance, pointsPricing, refreshPoints, openAuthModal } = useAuth();
+  const { isAuthenticated, pointsBalance, pointsPricing, singleProposalPricing, refreshPoints, openAuthModal } = useAuth();
+  const singlePriceLabel = singleProposalPriceLabel(singleProposalPricing);
+  const singleListPriceLabel = singleProposalListPriceLabel(singleProposalPricing);
   const [searchParams, setSearchParams] = useSearchParams();
   const [database, setDatabase] = useState(() => localStore.getAll());
   const projects = database.projects || [];
@@ -66,7 +68,7 @@ export default function ReferenceCanvas() {
   const singleProposal = hasLocalSingleProposal(project);
   const canGenerateProposal = includedDelivery || (!singleProposal && (isAuthenticated || isBusinessPlan(planId)));
   const rooms = useMemo(() => completionRooms(project), [project]);
-  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 5;
+  const txt2imgCost = pointsPricing?.ai_txt2img?.cost ?? 10;
   const img2imgCost = pointsPricing?.ai_img2img?.cost ?? REVISION_COST;
   const proposalCost = pointsPricing?.proposal_draft?.cost ?? PROPOSAL_COST;
   const missingCompletionCost = useMemo(
@@ -432,7 +434,7 @@ export default function ReferenceCanvas() {
               <h2 className="text-xl font-bold text-stone-900">選擇設計提案生成方式</h2>
               <p className="text-sm text-stone-600">
                 {singleProposal
-                  ? "此專案已啟用 NT$2,999 單次購買方案，可直接使用方案內含提案額度。"
+                  ? "此專案已啟用單次購買方案，可直接使用方案內含提案額度。"
                   : `商業會員可使用帳號點數建立草稿，或選擇單次購買完整提案方案；候選圖片改版為 ${img2imgCost} 點／次。`}
               </p>
             </div>
@@ -511,7 +513,7 @@ export default function ReferenceCanvas() {
               </CardContent>
             </Card>
 
-            {/* Option 2: 一次性完整提案（單次購買方案 NT$2,999） */}
+            {/* Option 2: 一次性完整提案（單次購買方案，價格來自 server single_proposal） */}
             <Card className={`flex flex-col border-stone-200 bg-white shadow-sm ${singleProposal ? "border-emerald-300 bg-emerald-50/30" : "ring-2 ring-amber-400"}`}>
               <CardHeader>
                 <div className="flex items-center justify-between gap-2">
@@ -522,14 +524,14 @@ export default function ReferenceCanvas() {
                     <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">已購買／已開通</Badge>
                   )}
                 </div>
-                <CardTitle className="text-lg">一次性完整提案（單次購買方案 NT$2,999）</CardTitle>
-                <p className="text-2xl font-bold text-amber-700">NT$ 2,999</p>
+                <CardTitle className="text-lg">一次性完整提案（單次購買方案）</CardTitle>
+                <p className="text-2xl font-bold text-amber-700">{singleListPriceLabel && <span className="mr-2 text-base font-normal text-stone-400 line-through">原價 {singleListPriceLabel}</span>}{singleListPriceLabel ? "優惠 " : ""}{singlePriceLabel}</p>
               </CardHeader>
               <CardContent className="flex flex-1 flex-col justify-between space-y-4">
                 <ul className="space-y-2 text-sm text-stone-700">
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                    <span>最多 10 個空間、每空間至少 4 張參考圖（含陽台規定不扣商業點數）</span>
+                    <span>最多 10 個空間，包含約定圖片與完整提案，不另扣商業點數</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -546,7 +548,7 @@ export default function ReferenceCanvas() {
                   <Button asChild className="w-full bg-amber-500 text-white hover:bg-amber-600">
                     <Link to={`${createPageUrl("PricingPlans")}?checkout=single&project=${encodeURIComponent(project.project_id)}`}>
                       <CreditCard className="mr-2 h-4 w-4" />
-                      選擇單次購買方案（NT$ 2,999）
+                      選擇單次購買方案（{singlePriceLabel}）
                     </Link>
                   </Button>
                 )}

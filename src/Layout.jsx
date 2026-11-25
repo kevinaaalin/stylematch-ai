@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Coins,
   Home,
+  Inbox,
   Layers3,
   LogIn,
   LogOut,
@@ -34,11 +35,15 @@ import KnowledgeChat from "@/components/knowledge/KnowledgeChat";
 import { useAuth } from "@/lib/authContext";
 
 const generalNavigation = [
-  { title: "首頁", url: createPageUrl("Home"), icon: Home },
   { title: "風格測驗", url: createPageUrl("StyleTest"), icon: Sparkles },
   { title: "AI室內設計提案", url: createPageUrl("AIProposal"), icon: PenTool },
   { title: "我的專案", url: createPageUrl("MyProjects"), icon: BriefcaseBusiness },
   { title: "方案價格", url: createPageUrl("PricingPlans"), icon: BadgeDollarSign },
+];
+
+const mobileNavigation = [
+  { title: "首頁", url: createPageUrl("Home"), icon: Home },
+  ...generalNavigation,
 ];
 
 const businessNavigation = [
@@ -47,6 +52,25 @@ const businessNavigation = [
   { title: "空間與 360°", url: createPageUrl("AIGenerate"), icon: Camera },
   { title: "提案圖確認", url: createPageUrl("ReferenceCanvas"), icon: Palette },
 ];
+
+function FloatingTooltip({ label, align = "center", hideWhenOpen = false }) {
+  const positionClass = align === "left" ? "left-0" : "left-1/2 -translate-x-1/2";
+  const arrowClass = align === "left" ? "left-4" : "left-1/2 -translate-x-1/2";
+  return (
+    <span
+      role="tooltip"
+      className={`pointer-events-none absolute top-full ${positionClass} z-50 mt-2 hidden whitespace-nowrap rounded-md bg-stone-900 px-2.5 py-1 text-xs font-medium text-white shadow-lg ring-1 ring-black/10 opacity-0 translate-y-1 transition-all duration-150 md:block group-hover:translate-y-0 group-hover:opacity-100 group-focus-visible:translate-y-0 group-focus-visible:opacity-100 ${
+        hideWhenOpen ? "group-data-[state=open]:opacity-0" : ""
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`absolute -top-1 ${arrowClass} h-2 w-2 rotate-45 bg-stone-900`}
+      />
+      {label}
+    </span>
+  );
+}
 
 export default function Layout({ children }) {
   const location = useLocation();
@@ -74,22 +98,70 @@ export default function Layout({ children }) {
 
   const navLinkClass = (url) => `flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition ${location.pathname === url ? "bg-amber-100 text-amber-900" : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"}`;
 
+  const desktopIconButtonClass = (active) =>
+    `group relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+      active
+        ? "bg-amber-100 text-amber-900 ring-1 ring-amber-300/80 shadow-xs"
+        : "text-stone-600 hover:bg-stone-100 hover:text-stone-950"
+    }`;
+
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
       <header className="sticky top-0 z-50 border-b border-stone-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-          <Link to={createPageUrl("Home")} className="flex items-center gap-3" aria-label="StyleMatch AI 首頁">
-            <div className="flex h-10 w-10 items-center justify-center rounded-md bg-stone-900 text-sm font-bold text-white">SM</div>
-            <div><span className="block text-lg font-semibold leading-tight">StyleMatch AI</span><span className="block text-xs text-stone-500">裝修前 AI 規劃</span></div>
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+          <Link
+            to={createPageUrl("Home")}
+            aria-label="首頁"
+            className="group relative flex shrink-0 items-center gap-2.5 rounded-lg py-1 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-md bg-stone-900 text-sm font-bold text-white transition group-hover:bg-stone-800">
+              SM
+            </div>
+            <div>
+              <span className="block text-base font-semibold leading-tight text-stone-900 sm:text-lg">StyleMatch AI</span>
+              <span className="hidden text-[11px] text-stone-500 sm:block">裝修前 AI 規劃</span>
+            </div>
+            <FloatingTooltip label="首頁" align="left" />
           </Link>
 
-          <div className="hidden items-center gap-3 lg:flex">
-            <nav className="flex items-center gap-1" aria-label="網站主選單">
-              {generalNavigation.map((item) => <Link key={item.title} to={item.url} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
+          <div className="hidden items-center gap-2.5 md:flex lg:gap-3">
+            <nav className="flex items-center gap-1.5" aria-label="網站主選單">
+              {generalNavigation.map((item) => (
+                <Link
+                  key={item.title}
+                  to={item.url}
+                  aria-label={item.title}
+                  className={desktopIconButtonClass(location.pathname === item.url)}
+                >
+                  <item.icon className="h-[18px] w-[18px]" />
+                  <FloatingTooltip label={item.title} />
+                </Link>
+              ))}
               {hasBusinessAccess && (
                 <DropdownMenu>
-                  <DropdownMenuTrigger asChild><Button variant="ghost" className={isBusinessPage ? "bg-amber-100 text-amber-900" : "text-stone-600"}><Layers3 className="mr-2 h-4 w-4" />商業工具<ChevronDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-56"><DropdownMenuLabel>商業方案專用</DropdownMenuLabel><DropdownMenuSeparator />{businessNavigation.map((item) => <DropdownMenuItem key={item.title} asChild><Link to={item.url} className="flex cursor-pointer items-center gap-2"><item.icon className="h-4 w-4" />{item.title}</Link></DropdownMenuItem>)}</DropdownMenuContent>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="商業工具"
+                      className={desktopIconButtonClass(isBusinessPage)}
+                    >
+                      <Layers3 className="h-[18px] w-[18px]" />
+                      <FloatingTooltip label="商業工具" hideWhenOpen />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    <DropdownMenuLabel>商業方案專用</DropdownMenuLabel>
+                    <DropdownMenuSeparator />
+                    {businessNavigation.map((item) => (
+                      <DropdownMenuItem key={item.title} asChild>
+                        <Link to={item.url} className="flex cursor-pointer items-center gap-2">
+                          <item.icon className="h-4 w-4" />
+                          {item.title}
+                        </Link>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
                 </DropdownMenu>
               )}
             </nav>
@@ -99,26 +171,42 @@ export default function Layout({ children }) {
             {isAuthenticated && user && (
               <Link
                 to="/Profile?tab=points"
-                className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
-                title="檢視我的點數錢包與消費紀錄"
+                aria-label={`點數錢包：${pointsBalance} 點`}
+                className="group relative inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
               >
                 <Coins className="h-3.5 w-3.5 text-amber-600" />
-                <span>點數: {pointsBalance} 點</span>
+                <span>{pointsBalance} 點</span>
+                <FloatingTooltip label="檢視我的點數錢包" />
               </Link>
             )}
 
             {isAuthenticated && isAdmin && (
-              <Link
-                to={createPageUrl("AdminPoints")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
-                  location.pathname === createPageUrl("AdminPoints")
-                    ? "bg-stone-900 text-amber-300"
-                    : "border border-stone-300 bg-white text-stone-800 hover:bg-stone-100"
-                }`}
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
-                <span>點數後台</span>
-              </Link>
+              <div className="flex items-center gap-1.5">
+                <Link
+                  to={createPageUrl("AdminPoints")}
+                  aria-label="點數後台"
+                  className={`group relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                    location.pathname === createPageUrl("AdminPoints")
+                      ? "bg-stone-900 text-amber-300 shadow-xs"
+                      : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 hover:text-stone-950"
+                  }`}
+                >
+                  <ShieldCheck className="h-4 w-4 text-amber-600" />
+                  <FloatingTooltip label="點數後台" />
+                </Link>
+                <Link
+                  to={createPageUrl("AdminOutputs")}
+                  aria-label="產出預覽"
+                  className={`group relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                    location.pathname === createPageUrl("AdminOutputs")
+                      ? "bg-stone-900 text-amber-300 shadow-xs"
+                      : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 hover:text-stone-950"
+                  }`}
+                >
+                  <Inbox className="h-4 w-4 text-amber-600" />
+                  <FloatingTooltip label="產出預覽" />
+                </Link>
+              </div>
             )}
 
             {/* Member status / Auth buttons */}
@@ -179,6 +267,14 @@ export default function Layout({ children }) {
                       </Link>
                     </DropdownMenuItem>
                   )}
+                  {isAdmin && (
+                    <DropdownMenuItem asChild>
+                      <Link to={createPageUrl("AdminOutputs")} className="flex cursor-pointer items-center gap-2 font-medium text-amber-900">
+                        <Inbox className="h-4 w-4 text-amber-600" />
+                        <span>客戶產出預覽區</span>
+                      </Link>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem asChild>
                     <Link to="/Profile" className="flex cursor-pointer items-center gap-2">
                       <User className="h-4 w-4 text-stone-500" />
@@ -216,11 +312,11 @@ export default function Layout({ children }) {
             )}
           </div>
 
-          <Button variant="ghost" size="sm" className="lg:hidden" aria-label={isMobileMenuOpen ? "關閉導覽" : "開啟導覽"} onClick={() => setIsMobileMenuOpen((open) => !open)}>{isMobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}</Button>
+          <Button variant="ghost" size="sm" className="md:hidden" aria-label={isMobileMenuOpen ? "關閉導覽" : "開啟導覽"} onClick={() => setIsMobileMenuOpen((open) => !open)}>{isMobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}</Button>
         </div>
 
         {isMobileMenuOpen && (
-          <nav className="border-t border-stone-200 bg-white px-4 py-3 lg:hidden" aria-label="行動版選單">
+          <nav className="border-t border-stone-200 bg-white px-4 py-3 md:hidden" aria-label="行動版選單">
             <div className="mx-auto grid max-w-7xl gap-1">
               {isAuthenticated && user && (
                 <div className="mb-2 rounded-lg bg-stone-50 p-2.5 flex items-center justify-between gap-2">
@@ -242,10 +338,15 @@ export default function Layout({ children }) {
                         點數後台
                       </Link>
                     )}
+                    {isAdmin && (
+                      <Link to={createPageUrl("AdminOutputs")} onClick={() => setIsMobileMenuOpen(false)} className="rounded bg-stone-900 px-2 py-1 text-xs font-semibold text-amber-300">
+                        產出預覽
+                      </Link>
+                    )}
                   </div>
                 </div>
               )}
-              {generalNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
+              {mobileNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" /><span>{item.title}</span></Link>)}
               {hasBusinessAccess && <><div className="my-2 border-t border-stone-200" /><p className="px-3 py-1 text-xs font-semibold text-stone-500">商業方案工具</p>{businessNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" />{item.title}</Link>)}</>}
               <div className="my-2 border-t border-stone-200" />
               {isAuthenticated && user ? (

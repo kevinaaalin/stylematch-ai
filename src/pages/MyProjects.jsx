@@ -15,9 +15,9 @@ import { useAuth } from "@/lib/authContext";
 
 const plans = [
   { id: "free", name: "免費體驗", price: "免費", limit: "1 個專案", features: ["風格測驗", "基礎需求保存"] },
-  { id: "single", name: "單次購買方案", price: "NT$ 2,999", limit: "1 份固定範圍提案", features: ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"] },
-  { id: "pro", name: "商業方案 Pro", price: "NT$ 499 / 月", limit: "無限專案", features: ["扣點功能資格", "AI 圖片生成", "高解析度下載"] },
-  { id: "business", name: "商業方案 Team", price: "NT$ 1,999 / 月", limit: "5 位成員", features: ["扣點功能資格", "團隊權限", "API 與企業整合"] },
+  { id: "single", name: "單次購買方案", price: "NT$ 999／次（原價 NT$ 1,999）", limit: "1 份固定範圍提案", features: ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"] },
+  { id: "pro", name: "商業方案 Pro", price: "NT$ 999 / 月", limit: "無限專案", features: ["扣點功能資格", "AI 圖片生成", "高解析度下載"] },
+  { id: "business", name: "商業方案 Team", price: "NT$ 2,999 / 月", limit: "5 位成員", features: ["扣點功能資格", "團隊權限", "API 與企業整合"] },
 ];
 
 const ROLE_SCOPES = {

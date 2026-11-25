@@ -4,10 +4,26 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import https from "node:https";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEFAULT_CANONICAL_ACCOUNT_IDS,
+  DEFAULT_VGPU_ACCOUNT_PRIORITY,
+  normalizeAccountPriority,
+  pickRotationInfo,
+  resolveMaxAccountsPerJob,
+} from "./vgpu-account-selection.mjs";
+import {
+  ORIG_COMFY_TXT2IMG_BACKEND,
+  SDXL_ALLOWED_SAMPLERS,
+  SDXL_ALLOWED_SCHEDULERS,
+  isOrigComfyParityEnabled,
+  isValidSdxlCanvas,
+  resolveTxt2ImgBackend,
+} from "./comfy-parity.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-export const VGPUMCP_TXT2IMG_BACKEND = "txt2img-sdxl-colab";
+export const VGPUMCP_TXT2IMG_BACKEND = resolveTxt2ImgBackend(process.env);
+export { ORIG_COMFY_TXT2IMG_BACKEND, resolveTxt2ImgBackend };
 export const VGPUMCP_TXT2IMG_GPU_SHAPE = "L4";
 export const FIXED_TXT2IMG_CANVAS = Object.freeze({ width: 1024, height: 1024 });
 export const MIN_EXEC_TIMEOUT_SECONDS = 600;
@@ -18,27 +34,12 @@ export const DEFAULT_BUSY_RETRY_SECONDS = 15;
 export const MAX_BUSY_RETRIES = 3;
 export const MAX_BUSY_BACKOFF_MS = 60_000;
 
-export const DEFAULT_TXT2IMG_ACCOUNT_PRIORITY = Object.freeze([
-  "kinmencabin",
-  "braworm",
-  "bigdatadog",
-  "fraworm",
-  "jewery-101",
-  "raw.sob.com.tw",
-  "yeatsluo",
-]);
+// Shared with the videomcp stdio adapter (vgpu-account-selection.mjs); includes buyao2014 (WO 2026-11-24).
+export const DEFAULT_TXT2IMG_ACCOUNT_PRIORITY = DEFAULT_VGPU_ACCOUNT_PRIORITY;
 
 export const BLOCKED_ACCOUNTS = new Set(["miatlab.api"]);
 
-export const DEFAULT_CANONICAL_ACCOUNT_IDS = Object.freeze({
-  kinmencabin: "8046c41ea0829fe5e26333c7f8bbc163d27cdfd12827a1799d7fa7e2e284b1f3",
-  braworm: "680d5a072d270f80751e6b5f6ac2808450b0b6b6f05c0dadf355d8dad32cb0d0",
-  bigdatadog: "bafdc89819d5cf708be3718bdbc85f3d06817ca138cb4bc5dc2a717dd2c7d007",
-  fraworm: "9c95f43294ffed5b7beba4dc01b6b7cb9d20e0d3cf5e8203a7f147dec4dfda1d",
-  "jewery-101": "a1ff530baf44b87bd632c5aea57a1663e784389e36de6d0b991cd3e4f75e3a82",
-  "raw.sob.com.tw": "40a197a403266eacc410040cc8c48fb433c199a17f445e57489ea2db736e0534",
-  yeatsluo: "766ca0e6704451857e856cd6e09dfdb92a66449831179d0ee16dc44cb0de1cbf",
-});
+export { DEFAULT_CANONICAL_ACCOUNT_IDS };
 
 const CREDENTIAL_INVALIDATION_CODES = new Set([
   "VMCP_CREDENTIALS_EXPIRED",
@@ -77,20 +78,21 @@ export function providerError(message, code = "VGPUMCP_ERROR", status = 502, det
   return err;
 }
 
-export function parseAccountPriority(raw = process.env.VGPU_TXT2IMG_ACCOUNT_PRIORITY) {
-  const input = typeof raw === "string" && raw.trim()
-    ? raw.split(",").map((s) => s.trim()).filter(Boolean)
-    : [...DEFAULT_TXT2IMG_ACCOUNT_PRIORITY];
-  const seen = new Set();
-  const out = [];
-  for (const name of input) {
-    const normalized = name.toLowerCase();
-    if (BLOCKED_ACCOUNTS.has(normalized)) continue;
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    out.push(name);
-  }
-  return out;
+export function parseAccountPriority(raw = process.env.VGPU_TXT2IMG_ACCOUNT_PRIORITY || process.env.VGPU_CLIENT_ACCOUNT_PRIORITY) {
+  return normalizeAccountPriority(typeof raw === "string" ? raw : undefined, DEFAULT_TXT2IMG_ACCOUNT_PRIORITY)
+    .filter((name) => !BLOCKED_ACCOUNTS.has(name.toLowerCase()));
+}
+
+const GOOGLE_ISSUER = "https://accounts.google.com";
+const GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+
+/** Builds the unpinned multi-account credential header array (x-vmcp-colab-credentials); never logged. */
+export function buildCredentialsHeader(group) {
+  return group.map((entry) => ({
+    account_id: entry.credential.account_id,
+    access_token: entry.credential.access_token,
+    expires_at: entry.credential.expires_at,
+  }));
 }
 
 /**
@@ -104,13 +106,29 @@ export function buildTxt2ImgJobCreateArgs({
   seed,
   steps,
   cfg,
+  sampler_name,
+  samplerName,
+  scheduler,
+  denoise,
+  width,
+  height,
+  backend,
   execTimeoutSeconds,
   accountPin,
   clips,
 } = {}) {
+  let defaultClipDenoise = 1.0;
+  if (denoise !== undefined && denoise !== null) {
+    const parsedDenoise = Number(denoise);
+    if (!Number.isFinite(parsedDenoise) || parsedDenoise < 0.1 || parsedDenoise > 1.0) {
+      throw providerError("denoise must be a number between 0.1 and 1.0.", "VGPUMCP_INVALID_RENDER_PARAMS", 422);
+    }
+    defaultClipDenoise = parsedDenoise;
+  }
+
   const rawClips = Array.isArray(clips) && clips.length
     ? clips
-    : [{ prompt, negative_prompt: negativePrompt, seed }];
+    : [{ prompt, negative_prompt: negativePrompt, seed, denoise: defaultClipDenoise }];
   if (rawClips.length < 1 || rawClips.length > 8) {
     throw providerError("clips must contain between 1 and 8 items.", "VGPUMCP_INVALID_CLIPS", 422);
   }
@@ -127,9 +145,14 @@ export function buildTxt2ImgJobCreateArgs({
     if (!text) {
       throw providerError("Text-to-image prompt is required.", "VGPUMCP_PROMPT_REQUIRED", 422);
     }
+    const rawItemDenoise = item.denoise !== undefined && item.denoise !== null ? item.denoise : defaultClipDenoise;
+    const clipDenoise = Number(rawItemDenoise);
+    if (!Number.isFinite(clipDenoise) || clipDenoise < 0.1 || clipDenoise > 1.0) {
+      throw providerError(`clips[${idx}].denoise must be a number between 0.1 and 1.0.`, "VGPUMCP_INVALID_CLIPS", 422);
+    }
     const clip = {
       prompt: text,
-      denoise: 1.0,
+      denoise: clipDenoise,
     };
     const neg = typeof item.negative_prompt === "string" ? item.negative_prompt.trim() : "";
     if (neg) clip.negative_prompt = neg;
@@ -144,6 +167,20 @@ export function buildTxt2ImgJobCreateArgs({
   });
 
   const render = {};
+  const hasW = width !== undefined && width !== null && Number(width) > 0;
+  const hasH = height !== undefined && height !== null && Number(height) > 0;
+  if (hasW !== hasH) {
+    throw providerError("Both render.width and render.height must be provided together.", "VMCP_CANVAS_UNSUPPORTED", 422);
+  }
+  if (hasW && hasH) {
+    const parsedW = Number(width);
+    const parsedH = Number(height);
+    if (!isValidSdxlCanvas(parsedW, parsedH)) {
+      throw providerError("render width/height must be multiples of 64 within 512..2048 and 262144..2097152 pixels.", "VMCP_CANVAS_UNSUPPORTED", 422);
+    }
+    render.width = parsedW;
+    render.height = parsedH;
+  }
   if (steps !== undefined && steps !== null) {
     const parsedSteps = Number(steps);
     if (!Number.isInteger(parsedSteps) || parsedSteps < 10 || parsedSteps > 60) {
@@ -158,6 +195,22 @@ export function buildTxt2ImgJobCreateArgs({
     }
     render.cfg = parsedCfg;
   }
+  const rawSampler = sampler_name ?? samplerName;
+  if (rawSampler !== undefined && rawSampler !== null && String(rawSampler).trim() !== "") {
+    const parsedSampler = String(rawSampler).trim();
+    if (!SDXL_ALLOWED_SAMPLERS.includes(parsedSampler)) {
+      throw providerError(`Unsupported sampler_name: ${parsedSampler}`, "VGPUMCP_INVALID_RENDER_PARAMS", 422);
+    }
+    render.sampler_name = parsedSampler;
+  }
+  if (scheduler !== undefined && scheduler !== null && String(scheduler).trim() !== "") {
+    const parsedScheduler = String(scheduler).trim();
+    if (!SDXL_ALLOWED_SCHEDULERS.includes(parsedScheduler)) {
+      throw providerError(`Unsupported scheduler: ${parsedScheduler}`, "VGPUMCP_INVALID_RENDER_PARAMS", 422);
+    }
+    render.scheduler = parsedScheduler;
+  }
+  // vgpumcp rejects `render.denoise` (VMCP_RENDER_PARAM_OUT_OF_RANGE); denoise belongs exclusively on `clips[].denoise`.
 
   const rawTimeout = Number(execTimeoutSeconds);
   const timeout = Number.isFinite(rawTimeout)
@@ -165,7 +218,7 @@ export function buildTxt2ImgJobCreateArgs({
     : DEFAULT_EXEC_TIMEOUT_SECONDS;
 
   return {
-    backend: VGPUMCP_TXT2IMG_BACKEND,
+    backend: String(backend || "").trim() || VGPUMCP_TXT2IMG_BACKEND,
     gpu_shape: VGPUMCP_TXT2IMG_GPU_SHAPE,
     reference_images: [],
     exec_timeout_seconds: timeout,
@@ -768,6 +821,54 @@ export function createVgpuTxt2ImgProvider(options = {}) {
   const nowSecFn = options.nowSec || (() => Math.floor(Date.now() / 1000));
   const tokenCache = options.tokenCache instanceof Map ? options.tokenCache : new Map();
   const accountIdsOverride = options.accountIds ?? process.env.VGPU_TXT2IMG_ACCOUNT_IDS_JSON;
+  // WO 2026-11-24: up to N accounts per job, unpinned, so the server may rotate after GPU capacity failure.
+  const maxAccountsPerJob = Number.isInteger(options.maxAccountsPerJob) && options.maxAccountsPerJob >= 1
+    ? Math.min(16, options.maxAccountsPerJob)
+    : resolveMaxAccountsPerJob();
+  const logFn = options.log || ((line) => console.warn(line));
+  const defaultBackend = options.backend || resolveTxt2ImgBackend(options.env || process.env);
+  const provenIdCache = new Map();
+
+  function hasMappedAccountId(accountName) {
+    return resolveCanonicalAccountId(accountName, null, accountIdsOverride) !== accountIdFallback(accountName);
+  }
+
+  // An account without a recorded canonical id (e.g. buyao2014) is proven the documented way:
+  // sha256("https://accounts.google.com\n" + userinfo.sub) (vgpumcp src/client/token-source.ts:55,143-152).
+  // A wrong id would make the server refuse the whole multi-account header, so an unprovable account is dropped.
+  async function proveAccountId(accountName, credential) {
+    if (provenIdCache.has(accountName)) return provenIdCache.get(accountName);
+    const explicit = typeof credential?.account_id === "string" ? credential.account_id.trim().toLowerCase() : "";
+    if (hasMappedAccountId(accountName) || (HEX64_RE.test(explicit) && explicit !== accountIdFallback(accountName))) {
+      provenIdCache.set(accountName, explicit || resolveCanonicalAccountId(accountName, null, accountIdsOverride));
+      return provenIdCache.get(accountName);
+    }
+    let info = null;
+    try {
+      const reply = await fetchImpl(GOOGLE_USERINFO_URL, { headers: { authorization: `Bearer ${credential.access_token}` } });
+      info = reply.ok ? await reply.json().catch(() => null) : null;
+    } catch {
+      info = null;
+    }
+    const subject = info?.sub;
+    if (typeof subject !== "string" || !/^[0-9]{1,255}$/.test(subject)) {
+      throw providerError(`account ${accountName}: userinfo returned no Google subject`, "VGPU_CLIENT_IDENTITY_FAILED", 502, { account: accountName, pre_s1: true });
+    }
+    const id = createHash("sha256").update(`${GOOGLE_ISSUER}\n${subject}`).digest("hex");
+    provenIdCache.set(accountName, id);
+    return id;
+  }
+
+  async function loadGroupEntry(accountName) {
+    const credentials = await loadCredentialsForAccount(accountName);
+    if (!credentials || !credentials.length) return null;
+    const credential = credentials[0];
+    // A caller-supplied loader owns its account_id; only disk/env ADC without a recorded id is proven via userinfo.
+    const accountId = options.loadAccountCredentials
+      ? String(credential.account_id).toLowerCase()
+      : await proveAccountId(accountName, credential);
+    return { label: accountName, credential: { ...credential, account_id: accountId } };
+  }
 
   let queueTail = Promise.resolve();
   let bunRunner = null;
@@ -882,25 +983,43 @@ export function createVgpuTxt2ImgProvider(options = {}) {
     }
   }
 
-  async function runAttemptForAccount({ accountName, credentials, client, params }) {
-    let activeCredentials = credentials;
-    const canonicalAccountId = String(activeCredentials?.[0]?.account_id || resolveCanonicalAccountId(accountName, null, accountIdsOverride)).toLowerCase();
-    const accountPin = canonicalAccountId || accountName;
+  /**
+   * One job over an unpinned account group: every request carries the group's credentials in priority order
+   * (x-vmcp-colab-credentials); no account_pin is sent, so the server may rotate within the group after GPU
+   * capacity failure. `accountName` is the group's first label (attribution fallback only).
+   */
+  async function runAttemptForAccount({ group, client, params }) {
+    const accountName = group[0].label;
+    const groupLabels = group.map((entry) => entry.label);
+    const canonicalAccountId = String(group[0].credential.account_id || "").toLowerCase();
+    let activeGroup = group;
+    const labelForId = (id) => {
+      const normalized = String(id || "").toLowerCase();
+      return activeGroup.find((entry) => String(entry.credential.account_id).toLowerCase() === normalized)?.label || null;
+    };
 
     function invalidateIfCredentialError(code) {
-      if (CREDENTIAL_INVALIDATION_CODES.has(String(code || "")) && canonicalAccountId) {
-        tokenCache.delete(canonicalAccountId);
+      if (CREDENTIAL_INVALIDATION_CODES.has(String(code || ""))) {
+        for (const entry of activeGroup) tokenCache.delete(String(entry.credential.account_id).toLowerCase());
       }
     }
 
     async function getCallOpts() {
-      const exp = Number(activeCredentials?.[0]?.expires_at || 0);
-      if (exp > 0 && exp <= nowSecFn() + 120) {
-        if (canonicalAccountId) tokenCache.delete(canonicalAccountId);
-        const refreshed = await loadCredentialsForAccount(accountName).catch(() => null);
-        if (refreshed?.length) activeCredentials = refreshed;
+      const next = [];
+      for (const entry of activeGroup) {
+        const exp = Number(entry.credential.expires_at || 0);
+        if (exp > 0 && exp <= nowSecFn() + 120) {
+          tokenCache.delete(String(entry.credential.account_id).toLowerCase());
+          const refreshed = await loadCredentialsForAccount(entry.label).catch(() => null);
+          if (refreshed?.length) {
+            next.push({ label: entry.label, credential: { ...refreshed[0], account_id: entry.credential.account_id } });
+            continue;
+          }
+        }
+        next.push(entry);
       }
-      return { account: accountName, credentials: activeCredentials };
+      activeGroup = next;
+      return { account: accountName, accounts: groupLabels, credentials: buildCredentialsHeader(activeGroup) };
     }
 
     const createArgs = buildTxt2ImgJobCreateArgs({
@@ -909,8 +1028,13 @@ export function createVgpuTxt2ImgProvider(options = {}) {
       seed: params.seed,
       steps: params.steps,
       cfg: params.cfg,
+      sampler_name: params.sampler_name ?? params.samplerName,
+      scheduler: params.scheduler,
+      denoise: params.denoise,
+      width: params.width,
+      height: params.height,
+      backend: params.backend || defaultBackend,
       execTimeoutSeconds: params.execTimeoutSeconds,
-      accountPin,
     });
 
     const acceptedRef = { accepted: false };
@@ -939,6 +1063,7 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         status: createRes?.status,
         charged,
         pre_s1: isPreS1AccountRejection(createCode, createRes?.status, charged),
+        refused_account: labelForId(createRes?.data?.account_id) || accountName,
       });
       throw err;
     }
@@ -964,6 +1089,7 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         status: consentRes?.status,
         charged,
         pre_s1: isPreS1AccountRejection(consentCode, consentRes?.status, charged),
+        refused_account: labelForId(consentRes?.data?.account_id) || accountName,
       });
     }
     let consentToken = consentRes.data.token;
@@ -1034,6 +1160,7 @@ export function createVgpuTxt2ImgProvider(options = {}) {
           status: runStatus,
           charged: runCharged === true,
           pre_s1: runStatus === "not-run" && runCharged === false ? isPreS1AccountRejection(runCode, runStatus, false) : isPreS1AccountRejection(runCode, runStatus, runCharged),
+          refused_account: labelForId(runRes?.data?.account_id) || labelForId(consentRes?.data?.account_id) || accountName,
         }
       );
     }
@@ -1148,34 +1275,49 @@ export function createVgpuTxt2ImgProvider(options = {}) {
     const outputPath = join(outputDir, `${params.taskId || jobId}.png`);
     writeFileSync(outputPath, verified.bytes, { mode: 0o600 });
 
+    // Attribute the account that actually ran: the final status/receipt may name a rotated account.
+    const rotation = pickRotationInfo(
+      statusRes?.data,
+      typeof rawResult === "object" ? rawResult?.data : null,
+      typeof rawResult === "object" ? rawResult : null,
+      resultJson,
+    );
+    const ranAccountId = rotation?.charged_account_id || rotation?.account_id || consentRes.data.account_id || canonicalAccountId || null;
+    const ranAccount = labelForId(ranAccountId) || labelForId(consentRes.data.account_id) || accountName;
     return {
       provider: "vgpumcp",
-      backend: VGPUMCP_TXT2IMG_BACKEND,
+      backend: createArgs.backend,
       jobId,
-      account: accountName,
-      accountId: consentRes.data.account_id || credentials?.[0]?.account_id || null,
+      account: ranAccount,
+      accountId: ranAccountId,
+      suppliedAccounts: groupLabels,
+      rotated: ranAccount !== labelForId(consentRes.data.account_id) && Boolean(labelForId(consentRes.data.account_id)),
+      rotation,
       outputPath,
       mimeType: "image/png",
       bytes: verified.bytes,
       bytesLength: verified.bytesLength,
       sha256: verified.sha256,
-      width: FIXED_TXT2IMG_CANVAS.width,
-      height: FIXED_TXT2IMG_CANVAS.height,
+      width: createArgs.render?.width || FIXED_TXT2IMG_CANVAS.width,
+      height: createArgs.render?.height || FIXED_TXT2IMG_CANVAS.height,
       receipt: resultJson || rawResult,
     };
   }
 
   return {
     provider: "vgpumcp",
-    backend: VGPUMCP_TXT2IMG_BACKEND,
+    backend: defaultBackend,
     accountPriority,
     isConfigured,
     health() {
       return {
         provider: "vgpumcp",
-        backend: VGPUMCP_TXT2IMG_BACKEND,
+        backend: defaultBackend,
+        orig_comfy_parity: isOrigComfyParityEnabled(options.env || process.env),
         canvas: FIXED_TXT2IMG_CANVAS,
         account_priority: accountPriority,
+        max_accounts_per_job: maxAccountsPerJob,
+        account_pinning: "unpinned",
         server_url: serverUrl,
         service_id: serviceId,
         runner: runnerPreference,
@@ -1194,35 +1336,54 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         const orderedAccounts = startAfter >= 0
           ? [...accountPriority.slice(startAfter + 1), ...accountPriority.slice(0, startAfter + 1)]
           : accountPriority;
-        for (const accountName of orderedAccounts) {
-          if (BLOCKED_ACCOUNTS.has(accountName.toLowerCase())) continue;
-          let credentials;
-          try {
-            credentials = await loadCredentialsForAccount(accountName);
-          } catch (err) {
-            if (CREDENTIAL_INVALIDATION_CODES.has(err?.code) || err?.details?.pre_s1 === true) {
-              const acctId = resolveCanonicalAccountId(accountName, null, accountIdsOverride);
-              if (acctId) tokenCache.delete(acctId);
-              attemptErrors.push({ account: accountName, code: err.code || "VMCP_CREDENTIALS_EXPIRED" });
-              continue;
+        // Unpinned group = the first maxAccountsPerJob usable accounts in priority order that are not excluded. Only a
+        // pre-S1 refusal (nothing ran) excludes the refusing account and forms the next group; accepted/indeterminate
+        // outcomes never move on. Accounts with unusable credentials are dropped and logged, never silently.
+        const excluded = new Set();
+        const loaded = new Map();
+        for (;;) {
+          const group = [];
+          for (const accountName of orderedAccounts) {
+            if (group.length >= maxAccountsPerJob) break;
+            if (excluded.has(accountName) || BLOCKED_ACCOUNTS.has(accountName.toLowerCase())) continue;
+            if (loaded.has(accountName)) { group.push(loaded.get(accountName)); continue; }
+            try {
+              const entry = await loadGroupEntry(accountName);
+              if (!entry) {
+                excluded.add(accountName);
+                attemptErrors.push({ account: accountName, code: "CREDENTIALS_MISSING" });
+                logFn(`[vgpumcp] account ${accountName} dropped from job group: CREDENTIALS_MISSING`);
+                continue;
+              }
+              loaded.set(accountName, entry);
+              group.push(entry);
+            } catch (err) {
+              if (CREDENTIAL_INVALIDATION_CODES.has(err?.code) || err?.details?.pre_s1 === true) {
+                excluded.add(accountName);
+                const acctId = resolveCanonicalAccountId(accountName, null, accountIdsOverride);
+                if (acctId) tokenCache.delete(acctId);
+                attemptErrors.push({ account: accountName, code: err.code || "VMCP_CREDENTIALS_EXPIRED" });
+                logFn(`[vgpumcp] account ${accountName} dropped from job group: ${err.code || "VMCP_CREDENTIALS_EXPIRED"}`);
+                continue;
+              }
+              throw err;
             }
-            throw err;
           }
-          if (!credentials || !credentials.length) {
-            attemptErrors.push({ account: accountName, code: "CREDENTIALS_MISSING" });
-            continue;
-          }
+          if (!group.length) break;
           try {
-            return await runAttemptForAccount({ accountName, credentials, client, params });
+            return await runAttemptForAccount({ group, client, params });
           } catch (err) {
             if (CREDENTIAL_INVALIDATION_CODES.has(err?.code)) {
-              const acctId = String(credentials?.[0]?.account_id || resolveCanonicalAccountId(accountName, null, accountIdsOverride)).toLowerCase();
-              if (acctId) tokenCache.delete(acctId);
+              for (const entry of group) tokenCache.delete(String(entry.credential.account_id).toLowerCase());
             }
             if (err?.details?.pre_s1 === true) {
-              attemptErrors.push({ account: accountName, code: err.code || "PRE_S1_REFUSED" });
+              const refused = err.details.refused_account || group[0].label;
+              excluded.add(refused);
+              loaded.delete(refused);
+              attemptErrors.push({ account: refused, supplied_accounts: group.map((entry) => entry.label), code: err.code || "PRE_S1_REFUSED" });
               continue;
             }
+            if (err?.details && !err.details.supplied_accounts) err.details.supplied_accounts = group.map((entry) => entry.label);
             throw err;
           }
         }

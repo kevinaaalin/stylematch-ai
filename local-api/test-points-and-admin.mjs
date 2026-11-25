@@ -151,6 +151,18 @@ test("points-ledger unit: wallet creation, signup_bonus, last-admin guard, spend
   assert.equal(ref2.already_refunded, true);
   assert.equal(ledger.getBalance("usr_mem1"), 25);
 
+  // Pricing 2026-11-24: ai_direction_fill bills 10 pts per generated direction (units), idempotent + refundable
+  const dir2 = ledger.spendForFeature({ userId: "usr_mem1", featureKey: "ai_direction_fill", referenceId: "task_dir", units: 2 });
+  assert.equal(dir2.charged, 20);
+  assert.equal(dir2.balance_after, 5);
+  const dir2Dup = ledger.spendForFeature({ userId: "usr_mem1", featureKey: "ai_direction_fill", referenceId: "task_dir", units: 2 });
+  assert.equal(dir2Dup.already_charged, true);
+  assert.equal(dir2Dup.charged, 20);
+  assert.equal(ledger.getBalance("usr_mem1"), 5);
+  assert.throws(() => ledger.spendForFeature({ userId: "usr_mem1", featureKey: "ai_direction_fill", referenceId: "task_dir4", units: 4 }), (err) => err.code === "INSUFFICIENT_POINTS" && err.details.required_points === 40);
+  assert.equal(ledger.refundFeature({ userId: "usr_mem1", referenceId: "task_dir", reason: "GPU failure" }).amount, 20);
+  assert.equal(ledger.getBalance("usr_mem1"), 25);
+
   // EOY promo unit tests: expired promo -> inactive; active promo -> granted once & never sets is_admin
   const expiredLedger = createPointsLedger(unitDb, {
     env: {
@@ -523,12 +535,17 @@ rl.on("line", (line) => {
     const pricingBody = await pricingRes.json();
     assert.equal(pricingBody.enforced, true);
     assert.equal(pricingBody.signup_bonus_points, 15);
-    assert.equal(pricingBody.pricing.ai_txt2img.cost, 5);
+    assert.equal(pricingBody.pricing.ai_txt2img.cost, 10);
     assert.equal(pricingBody.pricing.ai_img2img.cost, 10);
     assert.equal(pricingBody.pricing.ai_restyle.cost, 10);
     assert.equal(pricingBody.pricing.ai_staging.cost, 10);
-    assert.equal(pricingBody.pricing.ai_panorama_360.cost, 20);
+    assert.equal(pricingBody.pricing.ai_direction_fill.cost, 10);
+    assert.equal(pricingBody.pricing.ai_direction_fill.per_image, true);
+    assert.equal(pricingBody.pricing.ai_panorama_360.cost, 15);
     assert.equal(pricingBody.pricing.proposal_draft.cost, 30);
+    assert.equal(pricingBody.single_proposal.price_twd, 999);
+    assert.equal(pricingBody.single_proposal.list_price_twd, 1999);
+    assert.equal(pricingBody.single_proposal.promo_active, true);
 
     // 2. Register & verify normal member + second member + env admin
     async function registerAndVerify(email, name) {
@@ -666,16 +683,17 @@ rl.on("line", (line) => {
     assert.equal(adminTxBody.transactions[0].operator_email, "envadmin@example.com");
 
     // 5. Insufficient points rejection (402 INSUFFICIENT_POINTS) WITHOUT calling provider!
-    // member2 has 15 signup points -> cannot run ai_panorama_360 (20 pts)!
+    // member2 has 15 signup points -> cannot run zero-photo direction fill (4 directions x 10 = 40 pts)!
     const pano402Res = await fetch(`${origin}/api/v1/ai/image-tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${member2.token}`, "Idempotency-Key": "m2-pano-402" },
-      body: JSON.stringify({ prompt: "Warm living room", output_type: "equirectangular_2_1", width: 1536, height: 768 }),
+      body: JSON.stringify({ prompt: "Warm living room", output_type: "equirectangular_2_1", width: 1536, height: 768, operation: { direction_completion: true }, source_content: { panorama_capture: { input_mode: "concept_direction_completion", concept_only_confirmed: true, shared_center_confirmed: true, horizontal_fov_degrees: 100, ordered_sources: [] } } }),
     });
     assert.equal(pano402Res.status, 402);
     const pano402Data = await pano402Res.json();
     assert.equal(pano402Data.code, "INSUFFICIENT_POINTS");
-    assert.equal(pano402Data.details.required_points, 20);
+    assert.equal(pano402Data.details.feature_key, "ai_direction_fill");
+    assert.equal(pano402Data.details.required_points, 40);
     assert.equal(pano402Data.details.balance, 15);
     assert.equal(vgpuTxtSubmitCount, 0);
 
@@ -706,7 +724,7 @@ rl.on("line", (line) => {
     assert.equal((await vmRun402.json()).code, "INSUFFICIENT_POINTS");
     assert.equal(Number(readFileSync(vmcpCountFile, "utf8").trim()), 0);
 
-    // 6. Successful txt2img (5 pts) + explicit unlock-with-points (20 pts)
+    // 6. Successful txt2img (10 pts) + explicit unlock-with-points (15 pts)
     // member1 currently has 130 points
     const txtRes = await fetch(`${origin}/api/v1/ai/image-tasks`, {
       method: "POST",
@@ -715,8 +733,8 @@ rl.on("line", (line) => {
     });
     assert.equal(txtRes.status, 202);
     const txtCreated = await txtRes.json();
-    assert.equal(txtCreated.points_charged, 5);
-    assert.equal(txtCreated.points_balance_after, 125);
+    assert.equal(txtCreated.points_charged, 10);
+    assert.equal(txtCreated.points_balance_after, 120);
     let txtTask = txtCreated.task;
     for (let i = 0; i < 200 && ["queued", "running"].includes(txtTask.status); i += 1) {
       await new Promise((r) => setTimeout(r, 250));
@@ -726,7 +744,7 @@ rl.on("line", (line) => {
     }
     assert.equal(txtTask.status, "completed");
 
-    // Explicit unlock-with-points spends 20 pts -> balance 105, unlocks /download
+    // Explicit unlock-with-points spends 15 pts -> balance 105, unlocks /download
     const unlockRes = await fetch(`${origin}/api/v1/ai/image-tasks/${txtTask.ai_task_id}/unlock-with-points`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${member1.token}` },
@@ -734,7 +752,7 @@ rl.on("line", (line) => {
     });
     assert.equal(unlockRes.status, 200);
     const unlockData = await unlockRes.json();
-    assert.equal(unlockData.points_charged, 20);
+    assert.equal(unlockData.points_charged, 15);
     assert.equal(unlockData.points_balance_after, 105);
     assert.equal(unlockData.entitlement.download_unlocked, true);
 
@@ -744,7 +762,7 @@ rl.on("line", (line) => {
     assert.equal(dlRes.status, 200);
     assert.equal((await dlRes.arrayBuffer()).byteLength > 100, true);
 
-    // 7. 360° Panorama (20 pts): auto-unlocks download, unlock-with-points does NOT double-charge!
+    // 7. 360° Panorama stitch (15 pts): auto-unlocks download, unlock-with-points does NOT double-charge!
     const panoRes = await fetch(`${origin}/api/v1/ai/image-tasks`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${member1.token}`, "Idempotency-Key": "m1-pano-1" },
@@ -752,8 +770,9 @@ rl.on("line", (line) => {
     });
     assert.equal(panoRes.status, 202);
     const panoCreated = await panoRes.json();
-    assert.equal(panoCreated.points_charged, 20);
-    assert.equal(panoCreated.points_balance_after, 85);
+    assert.equal(panoCreated.feature_key, "ai_panorama_360");
+    assert.equal(panoCreated.points_charged, 15);
+    assert.equal(panoCreated.points_balance_after, 90);
     assert.equal(panoCreated.unlocked_by_points, true);
     let panoTask = panoCreated.task;
     for (let i = 0; i < 200 && ["queued", "running"].includes(panoTask.status); i += 1) {
@@ -777,7 +796,7 @@ rl.on("line", (line) => {
     })).json();
     assert.equal(noDoubleUnlock.already_unlocked, true);
     assert.equal(noDoubleUnlock.points_charged, 0);
-    assert.equal(noDoubleUnlock.points_balance_after, 85);
+    assert.equal(noDoubleUnlock.points_balance_after, 90);
 
     // 8. Automatic refund on vgpumcp image-task failure (pre-S1 error -> task status 'failed' + balance restored!)
     vgpuTxtMode = "fail_pres1";
@@ -788,7 +807,7 @@ rl.on("line", (line) => {
     });
     assert.equal(failTxtRes.status, 202);
     const failTxtCreated = await failTxtRes.json();
-    assert.equal(failTxtCreated.points_charged, 5);
+    assert.equal(failTxtCreated.points_charged, 10);
     assert.equal(failTxtCreated.points_balance_after, 80);
     let failTask = failTxtCreated.task;
     for (let i = 0; i < 60 && ["queued", "running"].includes(failTask.status); i += 1) {
@@ -801,10 +820,10 @@ rl.on("line", (line) => {
     const afterFailPts = await (await fetch(`${origin}/api/v1/user/points`, {
       headers: { Authorization: `Bearer ${member1.token}` },
     })).json();
-    assert.equal(afterFailPts.wallet.balance, 85);
-    assert.ok(afterFailPts.transactions.some((tx) => tx.tx_type === "feature_refund" && tx.reference_id === failTask.ai_task_id && tx.delta === 5));
+    assert.equal(afterFailPts.wallet.balance, 90);
+    assert.ok(afterFailPts.transactions.some((tx) => tx.tx_type === "feature_refund" && tx.reference_id === failTask.ai_task_id && tx.delta === 10));
 
-    // 9. videomcp restyle: 10 pts charged on /run -> success keeps -10 (balance 75); failure restores +10 idempotently!
+    // 9. videomcp restyle: 10 pts charged on /run -> success keeps -10 (balance 80); failure restores +10 idempotently!
     const vmOkCreate = await (await fetch(`${origin}/api/v1/stylematch/videomcp/renders`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${member1.token}` },
@@ -823,7 +842,7 @@ rl.on("line", (line) => {
     assert.equal(vmOkRun.status, 202);
     const vmOkRunData = await vmOkRun.json();
     assert.equal(vmOkRunData.points_charged, 10);
-    assert.equal(vmOkRunData.points_balance_after, 75);
+    assert.equal(vmOkRunData.points_balance_after, 80);
 
     const vmOkStatus = await (await fetch(`${origin}/api/v1/stylematch/videomcp/renders/${vmOkCreate.render_id}`, {
       headers: { Authorization: `Bearer ${member1.token}` },
@@ -847,7 +866,7 @@ rl.on("line", (line) => {
       body: JSON.stringify({}),
     });
     assert.equal(vmFailRun.status, 202);
-    assert.equal((await vmFailRun.json()).points_balance_after, 65);
+    assert.equal((await vmFailRun.json()).points_balance_after, 70);
 
     writeFileSync(vmcpModeFile, "job_failed", "utf8");
     const vmFailPoll1 = await (await fetch(`${origin}/api/v1/stylematch/videomcp/renders/${vmFailCreate.render_id}`, {
@@ -855,7 +874,7 @@ rl.on("line", (line) => {
     })).json();
     assert.equal(vmFailPoll1.status, "failed");
     assert.equal(vmFailPoll1.points_refunded, 10);
-    assert.equal(vmFailPoll1.points_balance_after, 75);
+    assert.equal(vmFailPoll1.points_balance_after, 80);
 
     // Repeat poll -> NO double refund!
     const vmFailPoll2 = await (await fetch(`${origin}/api/v1/stylematch/videomcp/renders/${vmFailCreate.render_id}`, {
@@ -867,7 +886,7 @@ rl.on("line", (line) => {
     const finalPts = await (await fetch(`${origin}/api/v1/user/points`, {
       headers: { Authorization: `Bearer ${member1.token}` },
     })).json();
-    assert.equal(finalPts.wallet.balance, 75);
+    assert.equal(finalPts.wallet.balance, 80);
 
     // 10. POST /api/v1/user/points/spend (proposal_draft = 30 pts, idempotent, 400 invalid key, 402 insufficient)
     const badFeatureRes = await fetch(`${origin}/api/v1/user/points/spend`, {
@@ -888,7 +907,7 @@ rl.on("line", (line) => {
     assert.equal(spendDraftBody.ok, true);
     assert.equal(spendDraftBody.feature_key, "proposal_draft");
     assert.equal(spendDraftBody.cost, 30);
-    assert.equal(spendDraftBody.points_balance, 45);
+    assert.equal(spendDraftBody.points_balance, 50);
     assert.equal(spendDraftBody.transaction.tx_type, "spend");
 
     // Idempotent retry on same reference_id -> does NOT double charge!
@@ -899,7 +918,7 @@ rl.on("line", (line) => {
     });
     assert.equal(spendDraftRetry.status, 200);
     const spendDraftRetryBody = await spendDraftRetry.json();
-    assert.equal(spendDraftRetryBody.points_balance, 45);
+    assert.equal(spendDraftRetryBody.points_balance, 50);
     assert.equal(spendDraftRetryBody.already_charged, true);
 
     // member2 has 5 pts (< 30) -> 402 INSUFFICIENT_POINTS

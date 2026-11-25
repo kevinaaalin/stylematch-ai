@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CANVAS_POLICY, DAILY_RENDER_LIMIT, assertRenderIdentity, classifyStatus, createDailyQuotaStore, createStdioMcpClient,
   createVideoMcpAdapter, filterLightingTerms, normalizeReferenceImage, normalizedCanvas, resolveVideoMcpCommand,
   resolveVgpuClientBin, resolveVideoMcpAccountPriority,
-  LOW_CHANGE_MESSAGE, STAGING_REFUSAL_MESSAGES, resolveDenoiseList,
+  LOW_CHANGE_MESSAGE, SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD, STAGING_REFUSAL_MESSAGES, resolveDenoiseList,
 } from "./videomcp-adapter.mjs";
 import {
   DEFAULT_NEGATIVE_PROMPT, DENOISE_BOUNDS, RENDER_STRENGTH, buildRenderPrompt, measureChangeRmse, normalizeRoomKey,
@@ -695,7 +695,7 @@ test("VGPU_CLIENT_BIN override, VGPU_CLIENT_ACCOUNT_PRIORITY ordering, and miatl
   assert.equal(resolveVgpuClientBin({}), "/usr/local/bin/vgpumcp-client");
   assert.equal(resolveVgpuClientBin({ VGPU_CLIENT_BIN: "/opt/stylematch-main/bin/vgpumcp-client" }), "/opt/stylematch-main/bin/vgpumcp-client");
 
-  assert.deepEqual(resolveVideoMcpAccountPriority({}), ["raw.sob.com.tw"]);
+  assert.deepEqual(resolveVideoMcpAccountPriority({}), ["kinmencabin", "braworm", "bigdatadog", "fraworm", "jewery-101", "buyao2014", "raw.sob.com.tw", "yeatsluo"]);
   assert.deepEqual(resolveVideoMcpAccountPriority({ VGPU_CLIENT_ACCOUNT: "braworm" }), ["braworm"]);
   assert.throws(() => resolveVideoMcpAccountPriority({ VGPU_CLIENT_ACCOUNT: "miatlab.api" }), { code: "VGPU_ACCOUNT_BLOCKED" });
 
@@ -729,6 +729,7 @@ test("VGPU_CLIENT_BIN override, VGPU_CLIENT_ACCOUNT_PRIORITY ordering, and miatl
     "--server", "https://192.168.100.141:8100/mcp",
     "--dav-socket", "/run/stylematch-main/dav.sock",
     "--account", "kinmencabin",
+    "--account", "braworm",
   ]);
 });
 
@@ -743,6 +744,7 @@ test("videomcp pre-S1 account failover across create() and authorizeAndRun(), wi
     runEnabled: true,
     davSocketPath: null,
     accountPriority: ["kinmencabin", "miatlab.api", "braworm", "bigdatadog", "raw.sob.com.tw", "yeatsluo"],
+    maxAccountsPerJob: 1,
     callTool: async (name, body, meta) => {
       const acct = meta?.account;
       events.push({ acct, name, body });
@@ -791,6 +793,7 @@ test("videomcp pre-S1 account failover across create() and authorizeAndRun(), wi
     runEnabled: true,
     davSocketPath: null,
     accountPriority: ["kinmencabin", "braworm"],
+    maxAccountsPerJob: 1,
     callTool: async (name, _body, meta) => {
       indetCalls.push({ acct: meta?.account, name });
       if (name === "video_job_create") return { status: "ok", data: { job_id: `job_${meta.account}` } };
@@ -813,4 +816,82 @@ test("videomcp pre-S1 account failover across create() and authorizeAndRun(), wi
   assert.equal(adapterIndet.trialBudget.inspect().reserved_units, 5, "budget reservation held on unknown");
   const row2 = db2.prepare("SELECT status FROM stylematch_video_render_jobs WHERE render_id=?").get(c2.render_id);
   assert.equal(row2.status, "unknown");
+});
+
+test("low-change guard: sdxl_img2img uses 0.02 threshold (0.1168 passes, 0.01 fails) while interior-restyle keeps 0.12", async () => {
+  assert.equal(SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD, 0.02);
+  const runCase = async ({ mode, reportedRmse }) => {
+    const db = await openDb();
+    const dir = mkdtempSync(join(scratchRoot, "sdxl-thresh-"));
+    const dataDir = join(dir, "data");
+    const exportDir = join(dir, "export");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(exportDir, { recursive: true });
+    const compareCmd = join(dir, "mock-compare.sh");
+    writeFileSync(compareCmd, `#!/bin/sh\necho "12345 (${reportedRmse})" >&2\nexit 1\n`, "utf8");
+    chmodSync(compareCmd, 0o755);
+
+    const outBytes = spawnSync("convert", ["-size", "1280x768", "xc:teal", "PNG:-"]).stdout;
+    const outPath = join(exportDir, "job-sdxl_clip_1.png");
+    writeFileSync(outPath, outBytes);
+    const outSha = createHash("sha256").update(outBytes).digest("hex");
+
+    const callTool = async (name) => {
+      if (name === "video_job_create") return { status: "ok", data: { job_id: "job-sdxl" } };
+      if (name === "video_consent_request") return { status: "ok", data: { request_id: "req-sdxl", disclosure: { account_id: "acct-a" } } };
+      if (name === "video_consent_grant") return { status: "ok", data: { token: "t-sdxl" } };
+      if (name === "video_job_run") return { status: "ok", data: { final: false } };
+      if (name === "video_job_status") {
+        return {
+          status: "ok",
+          data: {
+            final: true,
+            result: {
+              status: "ok",
+              code: "VMCP_OK",
+              data: {
+                clips: [{ index: 1, status: "ok", path: outPath, sha256: outSha }],
+                spend: { status: "ok", data: { spent_units: 0.5 } },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected tool: ${name}`);
+    };
+
+    const adapter = createVideoMcpAdapter(db, {
+      dataDir,
+      exportDir,
+      runEnabled: true,
+      davSocketPath: null,
+      compareCommand: compareCmd,
+      callTool,
+      quota: {},
+    });
+    const image = `data:image/png;base64,${spawnSync("convert", ["-size", "1280x768", "gradient:gray-white", "PNG:-"]).stdout.toString("base64")}`;
+    const render = await adapter.create({ reference_image: image, style_id: "modern", room: "客廳", mode }, member, { authenticated: true });
+    await adapter.authorizeAndRun(render.render_id, member, { authenticated: true });
+    const status = await adapter.status(render.render_id, member, { authenticated: true });
+    const settled = JSON.parse(db.prepare("SELECT detail FROM stylematch_video_audit_log WHERE action='video.job.settled'").get().detail);
+    rmSync(dir, { recursive: true, force: true });
+    return { status, settled };
+  };
+
+  const img2imgPass = await runCase({ mode: "sdxl_img2img", reportedRmse: 0.1168 });
+  assert.equal(img2imgPass.status.status, "completed");
+  assert.equal(img2imgPass.settled.change.low_change, false);
+  assert.equal(img2imgPass.settled.change.threshold, 0.02);
+
+  const img2imgLow = await runCase({ mode: "sdxl_img2img", reportedRmse: 0.01 });
+  assert.equal(img2imgLow.status.status, "low_change");
+  assert.equal(img2imgLow.status.receipt_code, "STYLEMATCH_LOW_CHANGE");
+  assert.equal(img2imgLow.settled.change.low_change, true);
+  assert.equal(img2imgLow.settled.change.threshold, 0.02);
+
+  const restyleLow = await runCase({ mode: "restyle", reportedRmse: 0.1168 });
+  assert.equal(restyleLow.status.status, "low_change");
+  assert.equal(restyleLow.status.receipt_code, "STYLEMATCH_LOW_CHANGE");
+  assert.equal(restyleLow.settled.change.low_change, true);
+  assert.equal(restyleLow.settled.change.threshold, 0.12);
 });

@@ -7,13 +7,17 @@ const TOKEN_KEY = "stylematch_token";
 const USER_KEY = "stylematch_user";
 
 const DEFAULT_POINTS_PRICING = {
-  ai_txt2img: { key: "ai_txt2img", cost: 5, label: "純文字文生圖 / StyleMix / 參考圖產生", unit: "點 / 次" },
+  ai_txt2img: { key: "ai_txt2img", cost: 10, label: "純文字文生圖 / StyleMix / 參考圖產生", unit: "點 / 次" },
   ai_img2img: { key: "ai_img2img", cost: 10, label: "參考圖生圖 / 平面圖視覺化", unit: "點 / 次" },
   ai_restyle: { key: "ai_restyle", cost: 10, label: "實景照片改風格 (Interior Restyle)", unit: "點 / 次" },
   ai_staging: { key: "ai_staging", cost: 10, label: "空屋虛擬佈置 (Virtual Staging)", unit: "點 / 次" },
-  ai_panorama_360: { key: "ai_panorama_360", cost: 20, label: "360° 全景生圖與高解析解鎖", unit: "點 / 次" },
+  ai_direction_fill: { key: "ai_direction_fill", cost: 10, label: "補生成四方向參考圖（依生成方向張數計）", unit: "點 / 張", per_image: true },
+  ai_panorama_360: { key: "ai_panorama_360", cost: 15, label: "360° 環景草案拼接與高解析解鎖", unit: "點 / 次" },
   proposal_draft: { key: "proposal_draft", cost: 30, label: "設計提案草稿", unit: "點 / 次" },
 };
+
+// Fallback only; the server /api/v1/points/pricing `single_proposal` payload is authoritative.
+const DEFAULT_SINGLE_PROPOSAL_PRICING = { plan_id: "single", price_twd: 999, list_price_twd: 1999, promo_active: true };
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || "");
@@ -27,6 +31,7 @@ export function AuthProvider({ children }) {
   });
   const [loading, setLoading] = useState(true);
   const [pointsPricing, setPointsPricing] = useState(DEFAULT_POINTS_PRICING);
+  const [singleProposalPricing, setSingleProposalPricing] = useState(DEFAULT_SINGLE_PROPOSAL_PRICING);
   const [pointsEnforced, setPointsEnforced] = useState(true);
   const [firstLoginBonusInfo, setFirstLoginBonusInfo] = useState(null);
   const [expiringPoints, setExpiringPoints] = useState([]);
@@ -142,6 +147,7 @@ export function AuthProvider({ children }) {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.pricing) setPointsPricing(data.pricing);
+        if (data?.single_proposal?.price_twd) setSingleProposalPricing(data.single_proposal);
         if (data?.enforced !== undefined) setPointsEnforced(Boolean(data.enforced));
         if (data?.first_login_bonus) setFirstLoginBonusInfo(data.first_login_bonus);
       })
@@ -396,6 +402,7 @@ export function AuthProvider({ children }) {
         isAdmin: Boolean(user?.is_admin),
         pointsBalance: Number(user?.points_balance ?? 0),
         pointsPricing,
+        singleProposalPricing,
         pointsEnforced,
         firstLoginBonusInfo,
         expiringPoints: token && user ? expiringPoints : [],

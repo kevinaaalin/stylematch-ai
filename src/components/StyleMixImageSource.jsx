@@ -23,7 +23,7 @@ export default function StyleMixImageSource({ label, source, onChange, onBusy })
       });
       setPreview(image);
       const result = await analyzeStyleMixImage(image);
-      onChange({ ...result, original_dimensions: structuredClone(result.dimensions), human_confirmed: false });
+      onChange({ ...result, preview_data_url: image, original_dimensions: structuredClone(result.dimensions), human_confirmed: false });
     } catch (failure) { setError(failure.message); }
     finally { onBusy(false); }
   }

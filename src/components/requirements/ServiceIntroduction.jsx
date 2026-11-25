@@ -10,7 +10,7 @@ const serviceOptions = [
     icon: Sparkles,
     title: "AI 裝修規劃設計提案",
     description: "依格局、照片、風格與預算，產生個人化空間規劃、參考圖、材料及預算摘要。",
-    price: "NT$ 2,999",
+    price: "原價 NT$ 1,999｜優惠 NT$ 999／次",
     highlights: ["AI 需求與風格分析", "3 至 5 組空間方向", "材料與配色建議", "預算配置摘要"],
     action: "選擇 AI 設計提案",
     recommended: true,

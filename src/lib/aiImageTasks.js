@@ -61,8 +61,12 @@ export async function createAndWaitForImageTask({
   seed,
   sourcePage,
   taskScope,
+  // Opt-in for FloorPlanVisualizer only: the server converts PDF page 1 to PNG for the Vertex floor-plan route.
+  allowPdfSource = false,
 }) {
-  const filteredSourceMediaUrls = normalizeImageSourceMediaUrls(sourceMediaUrls);
+  const filteredSourceMediaUrls = allowPdfSource
+    ? [...new Set((Array.isArray(sourceMediaUrls) ? sourceMediaUrls : []).filter(Boolean))]
+    : normalizeImageSourceMediaUrls(sourceMediaUrls);
   const idempotencyKey = suppliedKey || `${outputType}-${project?.project_id || "local"}-${crypto.randomUUID()}`;
   const headers = aiTaskHeaders({ idempotencyKey, purpose, caseCode: project?.case_code || "*" });
   const created = await readResponse(await fetch(`${API_BASE}/ai/image-tasks`, {

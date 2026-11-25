@@ -66,6 +66,7 @@ const Knowledge = lazy(() => import('./pages/Knowledge'));
 const StyleMix = lazy(() => import('./pages/StyleMix'));
 const UserProfile = lazy(() => import('./pages/UserProfile'));
 const AdminPoints = lazy(() => import('./pages/AdminPoints'));
+const AdminOutputs = lazy(() => import('./pages/AdminOutputs'));
 import __Layout from './Layout.jsx';
 
 
@@ -90,6 +91,7 @@ export const PAGES = {
     "Profile": UserProfile,
     "UserProfile": UserProfile,
     "AdminPoints": AdminPoints,
+    "AdminOutputs": AdminOutputs,
 }
 
 export const pagesConfig = {

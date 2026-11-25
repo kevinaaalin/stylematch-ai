@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 const DEFAULT_PRICING = Object.freeze({
   ai_txt2img: {
     key: "ai_txt2img",
-    cost: 5,
+    cost: 10,
     label: "純文字文生圖 / StyleMix / 參考圖產生",
     unit: "點 / 次",
   },
@@ -25,10 +25,17 @@ const DEFAULT_PRICING = Object.freeze({
     label: "空屋虛擬佈置 (Virtual Staging)",
     unit: "點 / 次",
   },
+  ai_direction_fill: {
+    key: "ai_direction_fill",
+    cost: 10,
+    label: "補生成四方向參考圖（依生成方向張數計）",
+    unit: "點 / 張",
+    per_image: true,
+  },
   ai_panorama_360: {
     key: "ai_panorama_360",
-    cost: 20,
-    label: "360° 全景生圖與高解析解鎖",
+    cost: 15,
+    label: "360° 環景草案拼接與高解析解鎖",
     unit: "點 / 次",
   },
   proposal_draft: {
@@ -44,6 +51,7 @@ const PRICING_ENV_KEYS = Object.freeze({
   ai_img2img: "STYLEMATCH_PRICE_AI_IMG2IMG",
   ai_restyle: "STYLEMATCH_PRICE_AI_RESTYLE",
   ai_staging: "STYLEMATCH_PRICE_AI_STAGING",
+  ai_direction_fill: "STYLEMATCH_PRICE_AI_DIRECTION_FILL",
   ai_panorama_360: "STYLEMATCH_PRICE_AI_PANORAMA_360",
   proposal_draft: "STYLEMATCH_POINTS_COST_PROPOSAL_DRAFT",
 });
@@ -481,12 +489,13 @@ export function createPointsLedger(db, options = {}) {
     return topupOrAdjust({ targetUserId: target.user_id, amount, note, operatorUserId });
   }
 
-  function spendForFeature({ userId, featureKey, referenceId, note = "" }) {
+  function spendForFeature({ userId, featureKey, referenceId, note = "", units = 1 }) {
     const spec = pricing[featureKey];
     if (!spec) {
       throw ledgerError(`未知的點數計費項目: ${featureKey}`, "UNKNOWN_POINT_FEATURE", 400);
     }
-    const cost = spec.cost;
+    const quantity = Number.isInteger(units) && units >= 1 ? units : 1;
+    const cost = spec.cost * quantity;
     const cleanNote = String(note || "").trim().slice(0, 240) || spec.label;
 
     return runImmediateTx(() => {

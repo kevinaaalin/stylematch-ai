@@ -123,9 +123,9 @@ const styleCards = [
 
 const pricing = [
   ["免費風格測試", "免費", ["限 1 次", "主要與次要風格分析", "基礎裝修方向建議"]],
-  ["單次購買方案", "NT$ 2,999", ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"]],
-  ["商業方案 Pro", "NT$499/月", ["點數扣點制 AI 設計生成（5～30 點／次）", "高解析度下載", "無限專案管理"]],
-  ["商業方案", "NT$1,999/月", ["團隊協作（5人）", "API 接口", "專屬客服"]],
+  ["單次完整設計提案", "優惠 NT$ 999／次（原價 NT$ 1,999）", ["最多 10 個空間", "包含約定圖片與完整提案", "不另扣商業點數"]],
+  ["商業方案 Pro", "NT$999/月", ["每月配發 1,000 點（測試期尚未開放自動配發）", "點數扣點制 AI 設計生成（10～30 點／次）", "高解析度下載"]],
+  ["商業方案 Team", "NT$2,999/月", ["每月 3,000＋加贈 3,000＝6,000 點", "最多 5 位成員共用", "團隊點數共享尚未開放"]],
 ];
 
 const testimonials = [
@@ -190,18 +190,18 @@ export default function Home() {
 
   return (
     <div className="overflow-hidden">
-      <section className="relative min-h-[680px] bg-stone-950 text-white">
+      <section className="relative min-h-[560px] bg-stone-950 text-white lg:min-h-[620px]">
         <img src="https://images.unsplash.com/photo-1600210492493-0946911123ea?auto=format&fit=crop&w=2000&q=85" alt="現代室內設計客廳" className="absolute inset-0 h-full w-full object-cover" />
-        <div className="absolute inset-0 bg-stone-950/70" />
-        <div className="relative mx-auto flex min-h-[680px] max-w-7xl items-center px-4 py-16 sm:px-6 lg:px-8">
+        <div className="absolute inset-0 bg-gradient-to-r from-stone-950/85 via-stone-950/65 to-stone-950/35" />
+        <div className="relative mx-auto flex min-h-[560px] max-w-7xl items-center px-4 py-14 sm:px-6 lg:min-h-[620px] lg:px-8">
           <div className="max-w-3xl">
             <div className="mb-5 inline-flex w-fit items-center gap-2 rounded-md bg-white/10 px-4 py-2 text-sm font-medium text-amber-300 backdrop-blur">
               <Sparkles className="h-4 w-4" />
               由20年經驗的專業設計師與工程師團隊打造
             </div>
-            <h1 className="text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">
+            <h1 className="text-4xl font-bold leading-tight tracking-tight sm:text-5xl lg:text-6xl">
               裝修前，
-              <span className="block text-amber-600">先做AI規劃。</span>
+              <span className="mt-1 block text-amber-400">先做AI規劃。</span>
             </h1>
             <p className="mt-6 max-w-2xl text-lg leading-relaxed text-stone-200">
               避免預算失控、設計錯誤與工程風險。StyleMatch AI 為您分析最適合的裝修策略與設計方向。
@@ -218,12 +218,12 @@ export default function Home() {
               </Link>
             </div>
             <div className="mt-7 flex flex-wrap gap-3 text-sm text-stone-200">
-              <span className="inline-flex items-center gap-2 rounded-md border border-white/30 bg-stone-950/40 px-3 py-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span className="inline-flex items-center gap-2 rounded-md border border-white/25 bg-stone-950/50 px-3 py-2 backdrop-blur-xs">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                 AI預算分析
               </span>
-              <span className="inline-flex items-center gap-2 rounded-md border border-white/30 bg-stone-950/40 px-3 py-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span className="inline-flex items-center gap-2 rounded-md border border-white/25 bg-stone-950/50 px-3 py-2 backdrop-blur-xs">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                 可銜接 TWCID / iSAFE
               </span>
             </div>
@@ -239,7 +239,7 @@ export default function Home() {
           </div>
           <div className="grid gap-5 md:grid-cols-3">
             {painPoints.map((item) => (
-              <Card key={item.title} className="border-stone-200 shadow-sm">
+              <Card key={item.title} className="h-full border-stone-200 shadow-sm">
                 <CardContent className="p-6">
                   <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
                     <item.icon className="h-6 w-6" />
@@ -261,11 +261,13 @@ export default function Home() {
               從風格分析到設計師媒合，提供全方位裝修前規劃支持，讓每一分預算都花在刀口上。
             </p>
           </div>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
             {features.map(([title, description, Icon]) => (
-              <Card key={title} className="border-stone-200 shadow-sm">
-                <CardContent className="p-5">
-                  <Icon className="mb-4 h-7 w-7 text-amber-600" />
+              <Card key={title} className="h-full border-stone-200 shadow-sm">
+                <CardContent className="p-6">
+                  <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                    <Icon className="h-6 w-6" />
+                  </div>
                   <h3 className="font-semibold text-stone-950">{title}</h3>
                   <p className="mt-2 text-sm leading-relaxed text-stone-600">{description}</p>
                 </CardContent>
@@ -275,7 +277,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="bg-white py-16 lg:py-20">
+      <section className="border-t border-stone-200/70 bg-stone-50/70 py-16 lg:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="mb-10 text-center">
             <h2 className="text-3xl font-bold text-stone-950">探索設計風格</h2>
@@ -368,6 +370,9 @@ export default function Home() {
                   <li>• 空間設計預算抓 50%，再依客廳、廚房、主臥、收納與其他空間的使用頻率分配。</li>
                   <li>• 後續 AI 分析會依屋況、坪數、屋齡與照片判斷兩組比例是否需要上修或下修。</li>
                 </ul>
+                <p className="mt-auto border-t border-white/10 pt-5 text-xs text-stone-400">
+                  示範條件：中古屋・25 坪・3 房 2 廳・預算級距 200 萬
+                </p>
               </CardContent>
             </Card>
           </div>
@@ -476,9 +481,9 @@ export default function Home() {
             <h2 className="text-3xl font-bold text-stone-950">選擇適合您的裝修規劃方案</h2>
             <p className="mt-3 text-lg text-stone-600">從免費基礎分析到完整設計媒合，依您的需求選擇最合適的服務方案。</p>
           </div>
-          <div className="mx-auto grid max-w-4xl gap-5 md:grid-cols-2">
+          <div className="mx-auto grid max-w-4xl gap-6 md:grid-cols-2">
             {pricing.slice(0, 2).map(([title, price, items], index) => (
-              <Card key={title} className={`border-stone-200 shadow-sm ${index === 1 ? "ring-2 ring-amber-400" : ""}`}>
+              <Card key={title} className={`flex flex-col border-stone-200 shadow-sm ${index === 1 ? "ring-2 ring-amber-400" : ""}`}>
                 <CardHeader>
                   {index === 1 && (
                     <span className="mb-2 w-fit rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
@@ -488,11 +493,11 @@ export default function Home() {
                   <CardTitle>{title}</CardTitle>
                   <p className="text-2xl font-bold text-amber-600">{price}</p>
                 </CardHeader>
-                <CardContent>
-                  <ul className="space-y-2 text-sm text-stone-600">
+                <CardContent className="flex flex-1 flex-col justify-between">
+                  <ul className="space-y-2.5 text-sm text-stone-600">
                     {items.map((item) => (
                       <li key={item} className="flex items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
                         {item}
                       </li>
                     ))}
@@ -544,7 +549,7 @@ export default function Home() {
             ["AI分析準確嗎？", "它適合做前期決策與方向整理，實際工程報價仍需依現場條件確認。"],
             ["是否可以推薦設計公司？", "可以，需求整理後可銜接 TWCID 設計媒合或招標流程。"],
           ].map(([question, answer]) => (
-            <details key={question} className="mb-3 rounded-lg border border-stone-200 bg-stone-50 p-5">
+            <details key={question} className="mb-3 rounded-lg border border-stone-200 bg-stone-50 p-5 transition hover:border-stone-300 open:bg-white open:shadow-sm">
               <summary className="cursor-pointer font-semibold text-stone-900">{question}</summary>
               <p className="mt-3 text-stone-600">{answer}</p>
             </details>

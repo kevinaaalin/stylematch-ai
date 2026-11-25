@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 // Mask-based virtual staging (vgpumcp interior-staging-colab, graph_kind image_inpaint).
 // The suggested mask is a CPU heuristic: a "lower room" band below the detected floor/wall boundary. No model, no GPU.
@@ -10,6 +10,7 @@ export const STAGING_BACKEND = "interior-staging-colab";
 export const STAGING_ENABLED_ENV = "STYLEMATCH_STAGING_ENABLED";
 // vgpumcp contract (proposal rev 2): white (>=128) = repaint, coverage 1-90 %, same canvas as the normalized reference.
 export const MASK_COVERAGE_BOUNDS = Object.freeze({ min: 0.01, max: 0.9 });
+export const SDXL_INPAINT_MASK_COVERAGE_BOUNDS = Object.freeze({ min: 0.01, max: 0.99 });
 export const MASK_WHITE_LEVEL = 128;
 // Detection works on a reduced copy; the band is where a floor/wall boundary sits in an eye-level room photo.
 const ANALYSIS_WIDTH = 160;
@@ -162,6 +163,85 @@ export function canonicalizeMask({ sourcePath, outputPath, expectedWidth, expect
     throw maskError("Mask coverage must be between 1 % and 90 % of the photo.", "VIDEO_MASK_COVERAGE_OUT_OF_RANGE", 422, { coverage, bounds: MASK_COVERAGE_BOUNDS });
   }
   return { width: size.width, height: size.height, coverage: Math.round(coverage * 10000) / 10000, sha256: createHash("sha256").update(readFileSync(outputPath)).digest("hex") };
+}
+
+/**
+ * Re-encode a mask (either opaque 8-bit greyscale/RGB or a transparent browser brush overlay such as FloorPlanVisualizer's
+ * red stroke canvas) as a binary non-interlaced 8-bit greyscale PNG (colour type 0, white=255 repaint, black=0 preserve)
+ * matching the normalized target dimensions, enforcing `coverageBounds` (default 1-99 % for `sdxl-inpaint-colab`).
+ */
+export function canonicalizeInpaintMask({
+  sourcePath,
+  outputPath,
+  expectedWidth,
+  expectedHeight,
+  allowResize = true,
+  coverageBounds = SDXL_INPAINT_MASK_COVERAGE_BOUNDS,
+  convertCommand = "convert",
+  identifyCommand = "identify",
+}) {
+  const size = imageSize(sourcePath, identifyCommand);
+  if (!size) throw maskError("Mask image could not be read.", "VIDEO_MASK_UNREADABLE");
+  const needsResize = size.width !== expectedWidth || size.height !== expectedHeight;
+  if (needsResize && !allowResize) {
+    throw maskError("Mask size must equal the normalized reference canvas.", "VIDEO_MASK_CANVAS_MISMATCH", 422, { mask: size, canvas: { width: expectedWidth, height: expectedHeight } });
+  }
+  const rgbaArgs = [
+    `${sourcePath}[0]`,
+    "-auto-orient",
+    "-alpha", "on",
+    "-colorspace", "sRGB",
+    ...(needsResize ? ["-filter", "Point", "-resize", `${expectedWidth}x${expectedHeight}!`] : []),
+    "-depth", "8",
+    "rgba:-",
+  ];
+  const rgbaRes = run(convertCommand, rgbaArgs);
+  const pixelCount = expectedWidth * expectedHeight;
+  if (rgbaRes.error || rgbaRes.status !== 0 || !rgbaRes.stdout || rgbaRes.stdout.length !== pixelCount * 4) {
+    throw maskError("Mask image could not be decoded.", "VIDEO_MASK_UNREADABLE", 422, {
+      stderr: String(rgbaRes.stderr || rgbaRes.error?.message || "").slice(0, 300),
+    });
+  }
+  const rgba = rgbaRes.stdout;
+  let hasTransparent = false;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] < 250) {
+      hasTransparent = true;
+      break;
+    }
+  }
+  const raw = Buffer.alloc(pixelCount, 0);
+  if (hasTransparent) {
+    // Browser brush canvas overlay (e.g. rgba(220,38,38,.58) on transparent background): painted pixels carry alpha >= 24.
+    for (let i = 0; i < pixelCount; i += 1) {
+      const o = i * 4;
+      const a = rgba[o + 3];
+      if (a >= 24) raw[i] = 255;
+    }
+  } else {
+    for (let i = 0; i < pixelCount; i += 1) {
+      const o = i * 4;
+      const luma = 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+      if (luma >= MASK_WHITE_LEVEL) raw[i] = 255;
+    }
+  }
+  const coverage = maskCoverage(raw);
+  if (coverage < coverageBounds.min || coverage > coverageBounds.max) {
+    const minPct = Math.round(coverageBounds.min * 100);
+    const maxPct = Math.round(coverageBounds.max * 100);
+    throw maskError(`Mask coverage must be between ${minPct} % and ${maxPct} % of the photo.`, "VIDEO_MASK_COVERAGE_OUT_OF_RANGE", 422, {
+      coverage,
+      bounds: coverageBounds,
+    });
+  }
+  const png = encodeGreyPng(raw, expectedWidth, expectedHeight, { convertCommand });
+  writeFileSync(outputPath, png, { mode: 0o600 });
+  return {
+    width: expectedWidth,
+    height: expectedHeight,
+    coverage: Math.round(coverage * 10000) / 10000,
+    sha256: createHash("sha256").update(png).digest("hex"),
+  };
 }
 
 /** Normalized RMSE (0..1, RGB) over the mask's white pixels only; output resized to the mask canvas. Null when unmeasurable. */

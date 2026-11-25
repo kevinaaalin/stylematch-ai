@@ -51,8 +51,10 @@ import { useAuth } from "@/lib/authContext";
 import { projectClaimSnapshot, unlockAiTaskWithPoints } from "@/lib/structuredSpaceApi";
 const API_BASE = `${API_ORIGIN}/api/v1`;
 const AI_TASK_SESSION_KEY = "stylematch_ai_current_task_v1";
+// Fallbacks only; button labels read the server /api/v1/points/pricing payload via useAuth().pointsPricing.
 const IMAGE_GENERATION_COST = 10;
-const PANORAMA_GENERATION_COST = 20;
+const PANORAMA_GENERATION_COST = 15;
+const DIRECTION_FILL_COST_PER_IMAGE = 10;
 const stylePresets = STYLE_CATALOG.map(({ name }) => name);
 const roomPresets = ["客廳", "餐廳", "客餐廳（開放式）", "主臥室", "次臥室", "書房", "廚房", "衛浴", "辦公室", "商業空間", "接待／門市", "其他"];
 const inputTypeOptions = ["空間實景照片", "3D 設計圖／場景", "手繪草圖", "平面配置圖", "無圖片，純文字生成"];
@@ -259,6 +261,7 @@ export default function AIGenerate() {
       return null;
     }
   });
+  const busy = Boolean(task && ["queued", "running"].includes(task.status));
   const [health, setHealth] = useState(null);
   const [error, setError] = useState("");
   const [entitlement, setEntitlement] = useState(null);
@@ -300,6 +303,12 @@ export default function AIGenerate() {
 
   const filledPanoramaCount = Object.values(panoramaSources).filter(Boolean).length;
   const hasAnyPanoramaSource = filledPanoramaCount > 0;
+  const img2imgCost = pointsPricing?.ai_img2img?.cost ?? IMAGE_GENERATION_COST;
+  const panoramaStitchCost = pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST;
+  const directionFillPerImage = pointsPricing?.ai_direction_fill?.cost ?? DIRECTION_FILL_COST_PER_IMAGE;
+  // Server bills ai_direction_fill × number of AI-generated (missing) directions; 0 photos = 4 directions.
+  const directionFillCount = Math.max(1, 4 - Math.min(4, filledPanoramaCount));
+  const directionFillCost = directionFillPerImage * directionFillCount;
   const uniqueSpacePhotoUrls = useMemo(
     () => getUniqueSpacePhotoUrls(spacePhotoInputs, typeof window !== "undefined" ? window.location.origin : ""),
     [spacePhotoInputs]
@@ -948,7 +957,7 @@ export default function AIGenerate() {
           paidByMemberPoints: isAuthenticated,
           serverCost:
             currentTrialRender.mode === "txt2img"
-              ? (pointsPricing?.ai_txt2img?.cost ?? 5)
+              ? (pointsPricing?.ai_txt2img?.cost ?? 10)
               : currentTrialRender.staging
                 ? (pointsPricing?.ai_staging?.cost ?? 10)
                 : (pointsPricing?.ai_restyle?.cost ?? 10),
@@ -1120,7 +1129,6 @@ export default function AIGenerate() {
     }
   };
 
-  const busy = task && ["queued", "running"].includes(task.status);
   const loadDirectionReferences = async () => {
     setDirectionSetBusy(true);
     setError("");
@@ -1162,9 +1170,9 @@ export default function AIGenerate() {
       space: task.operation?.space || space,
     }, {
       type: panorama ? "space_panorama_generation" : "space_image_generation",
-      cost: isAuthenticated ? 0 : (panorama ? PANORAMA_GENERATION_COST : IMAGE_GENERATION_COST),
+      cost: isAuthenticated ? 0 : (panorama ? panoramaStitchCost : img2imgCost),
       paidByMemberPoints: isAuthenticated,
-      serverCost: panorama ? PANORAMA_GENERATION_COST : IMAGE_GENERATION_COST,
+      serverCost: panorama ? (task.operation?.direction_completion ? directionFillCost : panoramaStitchCost) : img2imgCost,
       idempotencyKey: `ai-task-${task.ai_task_id}`,
     }).catch((saveError) => setError(saveError.message)).finally(() => { savingTask.current = null; });
   }, [generatedImage, selectedProject, space, task]);
@@ -1267,7 +1275,7 @@ export default function AIGenerate() {
           <span className={`rounded-md px-3 py-1.5 font-medium ${(isAuthenticated || isBusinessPlan(planId)) ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700"}`}>
             {isAuthenticated ? `已登入點數：${pointsBalance} 點` : isBusinessPlan(planId) ? "商業方案已啟用" : "需登入或升級商業方案"}
           </span>
-          <span className="text-stone-600"><Coins className="mr-1 inline h-4 w-4" />文生圖 {pointsPricing?.ai_txt2img?.cost ?? 5} 點／空間彩現 {IMAGE_GENERATION_COST} 點／360° 環景 {PANORAMA_GENERATION_COST} 點</span>
+          <span className="text-stone-600"><Coins className="mr-1 inline h-4 w-4" />文生圖 {pointsPricing?.ai_txt2img?.cost ?? 10} 點／空間彩現 {img2imgCost} 點／補生成方向圖 {directionFillPerImage} 點／張／360° 環景拼接 {panoramaStitchCost} 點</span>
           {!isAuthenticated && !isBusinessPlan(planId) && <Button asChild size="sm" variant="outline"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />查看點數與方案</Link></Button>}
         </div>
 
@@ -1345,7 +1353,7 @@ export default function AIGenerate() {
                     </div>
                     <label className="mt-3 flex gap-2 text-sm"><input type="checkbox" checked={captureConfirmed} onChange={(event) => setCaptureConfirmed(event.target.checked)} />{Object.values(panoramaSources).some(Boolean) ? "已確認方向配置、同一空間與共同拍攝中心。未確認真實方位時，以前／右／後／左為準。" : "零照片：我接受依空間尺寸與設計需求產生四方向純概念圖，全部內容皆為 AI 推估，不代表現場重建。"}</label>
                     {!Object.values(panoramaSources).some(Boolean) && !conceptProviderVerified && <p className="mt-2 text-sm text-amber-900">零照片模式暫未開放：目前模型尚未通過真正 360° ERP 品質驗收。請先提供已知方向照片。</p>}
-                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={directionCompletionDisableReasons.length > 0} onClick={() => generate(true)}>補生成四方向參考圖（{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）</Button>
+                    <Button type="button" variant="outline" className="mt-3 w-full" disabled={directionCompletionDisableReasons.length > 0} onClick={() => generate(true)}>補生成四方向參考圖（AI 生成 {directionFillCount} 個方向 × {directionFillPerImage} 點 = {directionFillCost} 點）</Button>
                     {directionCompletionDisableReasons.length > 0 && (
                       <p className="mt-1.5 text-xs text-amber-800">無法點擊：{directionCompletionDisableReasons.join("；")}</p>
                     )}
@@ -1458,6 +1466,12 @@ export default function AIGenerate() {
                   <div><label className="mb-2 block text-sm font-medium">觀看點</label><Input value={viewpoint} onChange={(event) => setViewpoint(event.target.value)} /></div>
                 </TabsContent>
 
+                {mode === "image" && (
+                  <p className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="floorplan-guardrail">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>上傳的是 2D 平面圖？請改用<Link to={createPageUrl("FloorPlanVisualizer")} className="mx-0.5 font-semibold underline">〈平面圖轉 3D 彩現〉</Link></span>
+                  </p>
+                )}
                 {mode === "image" && (
                   <div className="space-y-2">
                     <div>
@@ -1589,7 +1603,7 @@ export default function AIGenerate() {
                           可用點數：{pointsBalance} 點
                         </span>
                         <span className="font-semibold text-stone-700">
-                          本次消耗：{isTextOnlyMode ? (pointsPricing?.ai_txt2img?.cost ?? 5) : stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點
+                          本次消耗：{isTextOnlyMode ? (pointsPricing?.ai_txt2img?.cost ?? 10) : stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點
                         </span>
                       </div>
                     )}
@@ -1608,7 +1622,7 @@ export default function AIGenerate() {
                       {trialBusy
                         ? (isTextOnlyMode ? "SDXL 純文字文生圖運算中..." : "L4 GPU 空間重構中...")
                         : (isTextOnlyMode
-                          ? `啟動純文字文生圖 (${isAuthenticated ? `${pointsPricing?.ai_txt2img?.cost ?? 5} 點` : "SDXL 1024×1024"})`
+                          ? `啟動純文字文生圖 (${isAuthenticated ? `${pointsPricing?.ai_txt2img?.cost ?? 10} 點` : "SDXL 1024×1024"})`
                           : `啟動空間創意彩現 (${isAuthenticated ? `${stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點` : "L4 GPU"})`)}
                     </Button>
                     {!isTextOnlyMode && !isAuthenticated && trialCapabilities?.quota && (
@@ -1618,7 +1632,7 @@ export default function AIGenerate() {
                     )}
                     {isTextOnlyMode && !isAuthenticated && (
                       <p className="text-center text-xs text-stone-500">
-                        純文字文生圖模式（<button type="button" onClick={() => openAuthModal("login")} className="underline text-amber-700 font-medium">請先登入並驗證 Email</button>，每次 {pointsPricing?.ai_txt2img?.cost ?? 5} 點）
+                        純文字文生圖模式（<button type="button" onClick={() => openAuthModal("login")} className="underline text-amber-700 font-medium">請先登入並驗證 Email</button>，每次 {pointsPricing?.ai_txt2img?.cost ?? 10} 點）
                       </p>
                     )}
                     {trialError && (
@@ -1641,13 +1655,13 @@ export default function AIGenerate() {
                           可用點數：{pointsBalance} 點
                         </span>
                         <span className="font-semibold text-stone-700">
-                          360° 全景消耗：{pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點
+                          360° 環景拼接消耗：{panoramaStitchCost} 點
                         </span>
                       </div>
                     )}
                     <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={panoramaGenerateDisableReasons.length > 0} onClick={() => generate(false)}>
                       {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
-                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST} 點）`}
+                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${panoramaStitchCost} 點）`}
                     </Button>
                     {panoramaGenerateDisableReasons.length > 0 && (
                       <p className="mt-1.5 text-xs text-amber-800">無法點擊：{panoramaGenerateDisableReasons.join("；")}</p>
@@ -1893,7 +1907,7 @@ export default function AIGenerate() {
                       <div className="mt-3 flex flex-wrap gap-2">
                         {isAuthenticated && (
                           <Button type="button" size="sm" className="bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={unlockWithMemberPoints}>
-                            {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Coins className="mr-2 h-4 w-4" />}使用會員點數解鎖（{pointsPricing?.ai_panorama_360?.cost ?? 20} 點）
+                            {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Coins className="mr-2 h-4 w-4" />}使用會員點數解鎖（{panoramaStitchCost} 點）
                           </Button>
                         )}
                         <Button type="button" size="sm" variant={isAuthenticated ? "outline" : "default"} className={isAuthenticated ? "" : "bg-amber-600 text-white hover:bg-amber-700"} disabled={paymentBusy} onClick={() => openPayment(false)}>
