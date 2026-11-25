@@ -1,0 +1,156 @@
+# Handoff: architecture_idef0-modularization
+
+## Execution Contract
+
+- Execute **Phase 1 (Backend Core)** strictly in Strangler-Fig order (`Slice 0` → `Slice 1` → `Slice 2` → `Slice 3` → `Slice 4`) against `/home/pkcs12/products/twcid/stylematchai/local-api/`.
+- Every slice MUST pass: (1) slice-specific unit/integration tests, (2) full existing offline test suite (`local-api/test-*.mjs` + `npm test`), and (3) `local-api/test-architecture-boundaries.mjs` (`0 fail`, 0 DAG/transport violations) before starting the next slice.
+- Done is defined by: `local-api/server.mjs < 500` lines, single unified `A4` VGPU gateway (`local-api/modules/vgpu-gateway/`), pluggable `A5` pipelines (`local-api/modules/pipelines/`) under `job-runner.mjs` (`S0`–`S7`), single-table `A6` output projection (`ai_image_tasks`), `0` architecture boundary violations, green offline suite, and 1 clean 5-mode live verification on 4h warm VM at Slice 4.
+
+## Required Reads
+
+- `AGENTS.md` (StyleMatch AI UI & repo conventions)
+- `plans/architecture_idef0-modularization/proposal.md`
+- `plans/architecture_idef0-modularization/design.md`
+- `plans/architecture_idef0-modularization/idef0.json`
+- `plans/architecture_idef0-modularization/grafcet.json`
+- `plans/architecture_idef0-modularization/errors.md`
+- `plans/architecture_idef0-modularization/data-schema.json`
+- `plans/architecture_idef0-modularization/tasks.md`
+
+## Stop Gates In Force
+
+- **Gate 1 (`beta` isolation)**: NEVER modify or deploy to `beta` during Phase 1 modularization.
+- **Gate 2 (Manifest & Wallet freeze)**: NEVER alter `src/data/styleTestImageManifest.js` or wallet/expiry arithmetic in `local-api/points-ledger.mjs`.
+- **Gate 3 (No live GPU burn-in before Slice 4)**: Do NOT run live Colab/vgpumcp GPU tests during Slices 0–3; use offline mock transport/harness tests until Slice 4 unified 5-mode verification.
+- **Gate 4 (Phase 2 boundary)**: Do NOT start refactoring `src/pages/{AIGenerate,AdminPoints,AdminOutputs}.jsx` until Slice 4 completes green.
+
+## Execution-Ready Checklist
+
+- [x] Full-platform IDEF0 (`A0`, `A4`, `A5`) and GRAFCET (`S0`–`S7`, `G4`, `G5`) validated via `specbase_diagram_validate` and rendered to `.svg`.
+- [x] Acyclic Dependency Matrix (DAG) and target folder layout under `local-api/modules/` specified in `design.md`.
+- [x] Outcome codomain and error catalogue defined in `errors.md`.
+- [x] Strangler-Fig Slices 0–4 broken down into verifiable checklist items in `tasks.md`.
+- [x] Slice 0 `local-api/test-architecture-boundaries.mjs` created and baseline offline tests verified before touching runtime code.
+
+## Slice 0 Baseline Report (2026-11-26)
+
+### 1. Immutable Pre-Refactor Checksums & LOC Baseline
+
+| File | SHA-256 | Lines (`wc -l`) |
+| --- | --- | --- |
+| `local-api/points-ledger.mjs` | `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` | `1732` |
+| `src/data/styleTestImageManifest.js` | `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` | — |
+| `local-api/server.mjs` | `fddd2444cb2c3f85f65ebf67575933c4b6b552576f61a1f1d6d2cf248c5332db` | `8213` |
+| `local-api/videomcp-adapter.mjs` | — | `2154` |
+| `local-api/vgpumcp-txt2img-provider.mjs` | — | `1685` |
+
+### 2. Architecture Boundary Guard (`local-api/test-architecture-boundaries.mjs`)
+
+Executed via `/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test local-api/test-architecture-boundaries.mjs`:
+- **Result**: `7` tests, `7` pass, `0` fail.
+- **Telemetry**: `server.mjs=8213 LOC`, `modules=0`, `edges=46`, `hasRoutesDir=false`, `strictFinal=false`.
+- **Checks verified**: Real-repo scan (0 violations), positive DAG self-test (`A1->A2/A3->A5->A6` + `A4->A5`), negative self-tests for circular dependency (`A5->A4->A5`), `ARCH_VGPU_TRANSPORT_LEAK` (`dav.sock` / `videomcp-adapter.mjs` / `video_warm_renew`), `ARCH_LEDGER_MUTATION_LEAK`, `ARCH_LOC_CEILING_EXCEEDED` (`>500` facade / `>1000` leaf / `>=500` final `server.mjs`), and forbidden layer imports (`A4->A1`, `A5->vgpu-gateway` internal).
+
+### 3. Offline Characterization Suite (`local-api/test-*.mjs`, 47 files total)
+
+Runtime: Node 24 (`/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test`).
+
+#### Passing `node:test` Suites (33 files, 243 tests, 243 pass, 0 fail)
+
+| File | Pass / Total | Notes |
+| --- | --- | --- |
+| `local-api/test-admin-outputs-ui.mjs` | 11 / 11 | — |
+| `local-api/test-admin-outputs.mjs` | 4 / 4 | — |
+| `local-api/test-ai-quality.mjs` | 2 / 2 | — |
+| `local-api/test-anonymous-trial-vgpumcp.test.mjs` | 5 / 5 | — |
+| `local-api/test-architecture-boundaries.mjs` | 7 / 7 | Added in Task 0.1 |
+| `local-api/test-auto-layout-candidates.mjs` | 1 / 1 | — |
+| `local-api/test-email-templates.mjs` | 13 / 13 | — |
+| `local-api/test-floorplan-comfy-lock-route.mjs` | 4 / 4 | — |
+| `local-api/test-floorplan-gemini-api-route.mjs` | 3 / 3 | — |
+| `local-api/test-floorplan-object-lock-harness.mjs` | 4 / 4 | — |
+| `local-api/test-floorplan-vertex-route.mjs` | 2 / 2 | — |
+| `local-api/test-gemini-image-provider.mjs` | 7 / 7 | — |
+| `local-api/test-google-id-token.mjs` | 13 / 13 | — |
+| `local-api/test-identity-and-user-space.mjs` | 15 / 15 | Passed with Node 24 prepended to `PATH` (spawns `"node"` for `node:sqlite`) |
+| `local-api/test-material-catalog.mjs` | 2 / 2 | — |
+| `local-api/test-orig-comfy-parity.mjs` | 3 / 3 | — |
+| `local-api/test-pano360-cubemap-polar.mjs` | 2 / 2 | — |
+| `local-api/test-point-grant-expiry.mjs` | 2 / 2 | — |
+| `local-api/test-points-and-admin.mjs` | 3 / 3 | — |
+| `local-api/test-production-adapters.mjs` | 5 / 5 | — |
+| `local-api/test-retention-purge.mjs` | 5 / 5 | — |
+| `local-api/test-staging-mask.mjs` | 9 / 9 | — |
+| `local-api/test-style-test-delivery-queue.mjs` | 12 / 12 | — |
+| `local-api/test-support-chat.mjs` | 9 / 9 | — |
+| `local-api/test-verified-member-gate.mjs` | 17 / 17 | — |
+| `local-api/test-vertex-gemini-image-provider.mjs` | 6 / 6 | — |
+| `local-api/test-vgpu-account-selection.mjs` | 7 / 7 | — |
+| `local-api/test-vgpu-warm-policy.mjs` | 6 / 6 | — |
+| `local-api/test-vgpumcp-txt2img-provider.mjs` | 17 / 17 | — |
+| `local-api/test-videomcp-adapter.mjs` | 36 / 36 | — |
+| `local-api/test-viewset-consistency.mjs` | 1 / 1 | — |
+| `local-api/test-visual-editing.mjs` | 4 / 4 | — |
+| `local-api/test-wave2-full-open.mjs` | 6 / 6 | — |
+
+#### Pre-Existing Failing `node:test` Suites (7 files, recorded unchanged)
+
+| File | Pass / Total | Pre-Existing Failure Cause |
+| --- | --- | --- |
+| `local-api/test-field-evidence.mjs` | 0 / 1 | `401 !== 201` (uses legacy `Bearer local-dev-headquarter` header rejected after auth hardening) |
+| `local-api/test-r5.2.mjs` | 0 / 1 | `401 !== 201` (uses legacy `Bearer local-dev-headquarter` header) |
+| `local-api/test-r9-governance.mjs` | 0 / 1 | `401 !== 201` (uses legacy `Bearer local-dev-headquarter` header) |
+| `local-api/test-smart-supervision.mjs` | 0 / 1 | `401 !== 201` (uses legacy `Bearer local-dev-headquarter` header) |
+| `local-api/test-structured-space.mjs` | 0 / 1 | `401 !== 201` (uses legacy `Bearer local-dev-headquarter` header) |
+| `local-api/test-remaining-gaps.mjs` | 4 / 5 | Line 424: `health.img2img_provider` expected `'vgpumcp_restyle'`, actual `'vgpumcp_restyle_and_sdxl'` |
+| `local-api/test-sdxl-colab-routes.test.mjs` | 3 / 4 | Line 172: `sdxl-inpaint-colab` threw `VMCP_ACCOUNT_COOLDOWN_ACTIVE` instead of failing over |
+
+#### Standalone Offline Scripts (3 files, non-`node:test`)
+
+| File | Result | Notes |
+| --- | --- | --- |
+| `local-api/test-direction-completion.mjs` | PASS (`rc=0`) | Run with `COMFYUI_PYTHON=python3` |
+| `local-api/test-panorama-projection.mjs` | PASS (`rc=0`) | Run with `COMFYUI_PYTHON=python3` |
+| `local-api/test-direction-api.mjs` | FAIL (`rc=1`) | `401 !== 400` (uses legacy `Bearer local-dev-headquarter` header) |
+
+#### Excluded Live-Only Tests (4 files)
+
+| File | Exclusion Reason |
+| --- | --- |
+| `local-api/test-comfyui-e2e.mjs` | Live ComfyUI server required (`http://127.0.0.1:8188`) |
+| `local-api/test-direction-real.mjs` | Live ComfyUI queue (`http://127.0.0.1:8188/queue`) + GPU generation required |
+| `local-api/test-full-sample-proposal-live.mjs` | Live ComfyUI GPU proposal completion required |
+| `local-api/test-proposal-completion-live.mjs` | Live ComfyUI GPU proposal completion required |
+
+#### Root `npm test` (`node scripts/validate-local-suite.mjs`)
+
+- Passed: `runtime-identity`, `deployment-config`, `style-catalog`, `style-analysis`, `image-style-fallback`.
+- Failed at `style-test-images`: `Error: Missing approved Taiwan-25 mapping: french -> european_classic` against frozen `src/data/styleTestImageManifest.js` (not modified per Gate 2).
+
+## Slice 1 Report: A4 Unified VGPU Compute Gateway (2026-11-26)
+
+### 1. Extracted `local-api/modules/vgpu-gateway/` Modules & Compatibility Shims
+
+| File | Role | LOC | Ceiling / Baseline |
+| --- | --- | --- | --- |
+| `local-api/modules/vgpu-gateway/index.mjs` | A4 Gateway Facade | 169 | `<= 500` (facade) |
+| `local-api/modules/vgpu-gateway/account-token-pool.mjs` | A41 Single OAuth `tokenCache` (`900s`/`1500s`) + up-to-16 unpinned selection + `miatlab.api` blocklist | 567 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/unified-transport.mjs` | A42 HTTPS/Bun runner, stdio MCP bridge, FIFO slot queue, pre-S1 failover | 732 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/webdav-staging.mjs` | A42 WebDAV `dav.sock` client, workspace 507 rotation & cleanup | 297 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/warm-lease-manager.mjs` | A43 1h–4h `Asia/Taipei` diurnal TTL policy + `warmRenew`/`warmStop` + `VMCP_WARM_NOT_FOUND` purge | 714 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/receipt-normalizer.mjs` | A44 `unwrapWarmToolEnvelope`, canonical `ComputeResultReceipt`, 5-way outcome classifier | 602 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/compute-executor.mjs` | Shared txt2img & WebDAV Colab job execution loops | 812 | `<= 1000` (leaf) |
+| `local-api/vgpumcp-txt2img-provider.mjs` | Thin Strangler-Fig re-export shim | 40 | down from 1,685 LOC |
+| `local-api/vgpu-warm-policy.mjs` | Thin Strangler-Fig re-export shim | 21 | down from 689 LOC |
+| `local-api/vgpu-account-selection.mjs` | Thin Strangler-Fig re-export shim | 29 | down from 306 LOC |
+| `local-api/videomcp-adapter.mjs` | Compatibility shim delegating all VGPU token/transport/WebDAV/warm/receipt logic to `A4` (retains Slice-1 `stylematch_video_render_jobs` DB & prompt/mask prep until Slices 2–3) | 1388 | down from 2,154 LOC |
+
+### 2. Verification Gate (Node 24)
+
+- `local-api/test-architecture-boundaries.mjs`: `7/7` pass (`0 fail`), `modules=7, edges=69, server.mjs=8213 LOC`.
+- `local-api/test-vgpu-gateway.mjs`: `4/4` pass (`0 fail`) — shared OAuth `tokenCache` (`900s` job vs `1500s` `warmRenew`), `warmRenew`/`warmStop` parity across gateway + both shims + dead-lease purge, `unwrapWarmToolEnvelope` + 5-way outcome classification, and 16-account failover + `indeterminate` no-retry guard.
+- **All 34 offline suites** (all 33 Slice-0 baseline-green `local-api/test-*.mjs` suites + `test-vgpu-gateway.mjs`): `34/34` suites passed, `247/247` tests passed, `0 fail`.
+- **Immutable SHA-256 verification**:
+  - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
+  - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
+  - `local-api/server.mjs`: `fddd2444cb2c3f85f65ebf67575933c4b6b552576f61a1f1d6d2cf248c5332db` (unchanged)

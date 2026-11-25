@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="868" height="940" viewBox="14.00 0.00 43.41 47.00" role="img">
+<style>
+.step{fill:#fff;stroke:#111;stroke-width:.14}.step-inner{fill:none;stroke:#111;stroke-width:.08}
+.action{fill:#fff;stroke:#111;stroke-width:.14}.action-inner{fill:none;stroke:#111;stroke-width:.08}.gate{stroke:#111;stroke-width:.16}
+.edge{fill:none;stroke:#111;stroke-width:.05;stroke-linecap:round;stroke-linejoin:round}.edge-arrow{marker-end:url(#arrow)}
+.flyover-mask{stroke:#fff;stroke-width:.12;stroke-linecap:round}
+.flyover{fill:none;stroke:#111;stroke-width:.05;stroke-linecap:round}
+.junction{fill:#111;stroke:#111;stroke-width:0}.branch-junction{fill:#fff;stroke:#111;stroke-width:.08}
+.assoc{stroke:#111;stroke-width:.05}.label-leader{fill:none;stroke:#111;stroke-width:.03;stroke-linecap:round}.label{font:bold .7px 'DFKai-SB', '標楷體', 'Noto Serif CJK TC', 'Noto Sans CJK TC', 'Times New Roman', serif;text-anchor:middle;dominant-baseline:middle}
+.action-label{font:.55px 'DFKai-SB', '標楷體', 'Noto Serif CJK TC', 'Noto Sans CJK TC', 'Times New Roman', serif;text-anchor:middle;dominant-baseline:middle}.gate-label{font:italic .55px 'DFKai-SB', '標楷體', 'Noto Serif CJK TC', 'Noto Sans CJK TC', 'Times New Roman', serif;text-anchor:start;dominant-baseline:middle}.gate-label-left{font:italic .55px 'DFKai-SB', '標楷體', 'Noto Serif CJK TC', 'Noto Sans CJK TC', 'Times New Roman', serif;text-anchor:end;dominant-baseline:middle}
+.gate-id{font:.36px Arial, Helvetica, sans-serif;fill:#555;text-anchor:start;dominant-baseline:middle}.gate-id-left{text-anchor:end}
+.flying-tag{font:italic .55px 'DFKai-SB', '標楷體', 'Noto Serif CJK TC', 'Noto Sans CJK TC', 'Times New Roman', serif;text-anchor:start;dominant-baseline:middle}.flying-tag-left{text-anchor:end}
+</style>
+<defs><marker id="arrow" markerWidth="0.4" markerHeight="0.4" refX="0.36" refY="0.2" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 0.4 0.2 L 0 0.4 z" fill="#111"/></marker></defs>
+<rect x="14.00" y="0.00" width="43.41" height="47.00" fill="white"/>
+<path class="edge edge-arrow" data-edge-id="edge:S50O1G1I1" data-segment-ids="S50O1G1I1:1S" d="M 20.00 7.00 L 20.00 9.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G1O1S51I1" data-segment-ids="G1O1S51I1:1S" d="M 20.00 9.00 L 20.00 13.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G1O2S54I1" data-segment-ids="G1O2S54I1:1S" d="M 32.14 9.00 L 32.14 13.00"/>
+<path class="edge" data-edge-id="edge:S51O1G4I1" data-segment-ids="S51O1G4I1:1S" d="M 20.00 16.00 L 20.00 20.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:S51O1G4I1:flying-target" data-segment-ids="S51O1G4I1:flying-target:1S" d="M 36.14 36.00 L 36.14 38.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G4O1S57I1" data-segment-ids="G4O1S57I1:1S" d="M 20.00 38.00 L 20.00 40.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:S52O1G3I1" data-segment-ids="S52O1G3I1:1S" d="M 32.14 25.00 L 32.14 29.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G3O1S55I1" data-segment-ids="G3O1S55I1:1S" d="M 32.14 29.00 L 32.14 31.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:S53O1G3I2" data-segment-ids="S53O1G3I2:1S" d="M 44.27 25.00 L 44.27 29.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:S54O1G2I1" data-segment-ids="S54O1G2I1:1S" d="M 32.14 16.00 L 32.14 18.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G2O1S52I1" data-segment-ids="G2O1S52I1:1S" d="M 32.14 18.00 L 32.14 22.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:G2O2S53I1" data-segment-ids="G2O2S53I1:1S" d="M 44.27 18.00 L 44.27 22.00"/>
+<path class="edge edge-arrow" data-edge-id="edge:S55O1G4I2" data-segment-ids="S55O1G4I2:1S" d="M 32.14 34.00 L 32.14 38.00"/>
+<rect class="step" x="18.00" y="4.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="17.55" y="4.45">*</text>
+<text class="label" x="20.00" y="5.50">50</text>
+<rect class="step" x="18.00" y="13.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="20.00" y="14.50">51</text>
+<rect class="step" x="30.14" y="22.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="32.14" y="23.50">52</text>
+<rect class="step" x="42.27" y="22.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="44.27" y="23.50">53</text>
+<rect class="step" x="30.14" y="13.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="32.14" y="14.50">54</text>
+<rect class="step" x="30.14" y="31.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="32.14" y="32.50">55</text>
+<rect class="step" x="18.00" y="40.00" width="4.00" height="3.00" rx="0.35" ry="0.35"/>
+<text class="label" x="20.00" y="41.50">57</text>
+<line class="assoc" x1="22.00" y1="5.50" x2="23.00" y2="5.50"/>
+<rect class="action" x="23.00" y="4.07" width="6.14" height="2.86"/>
+<text class="action-label" x="26.07" y="4.68"><tspan x="26.07" dy="0">G5.0 Inspect Mode</tspan><tspan x="26.07" dy="0.82">Post-Process</tspan><tspan x="26.07" dy="0.82">Requirement</tspan></text>
+<line class="assoc" x1="22.00" y1="14.50" x2="23.00" y2="14.50"/>
+<rect class="action" x="23.00" y="13.07" width="6.14" height="2.86"/>
+<text class="action-label" x="26.07" y="13.68"><tspan x="26.07" dy="0">G5.1 Verify 1:1 Object-</tspan><tspan x="26.07" dy="0.82">Lock Geometry &amp;</tspan><tspan x="26.07" dy="0.82">Render Overlay</tspan></text>
+<line class="assoc" x1="34.14" y1="23.50" x2="35.14" y2="23.50"/>
+<rect class="action" x="35.14" y="22.07" width="6.14" height="2.86"/>
+<text class="action-label" x="38.20" y="22.68"><tspan x="38.20" dy="0">G5.2 Run Polar Face</tspan><tspan x="38.20" dy="0.82">Inpaint &amp; Compose</tspan><tspan x="38.20" dy="0.82">Seamless ERP</tspan></text>
+<line class="assoc" x1="46.27" y1="23.50" x2="47.27" y2="23.50"/>
+<rect class="action" x="47.27" y="22.07" width="6.14" height="2.86"/>
+<text class="action-label" x="50.34" y="22.68"><tspan x="50.34" dy="0">G5.3 Run Quality</tspan><tspan x="50.34" dy="0.82">Inspection &amp;</tspan><tspan x="50.34" dy="0.82">Metadata Envelope</tspan></text>
+<line class="assoc" x1="34.14" y1="32.50" x2="35.14" y2="32.50"/>
+<rect class="action" x="35.14" y="31.07" width="6.14" height="2.86"/>
+<text class="action-label" x="38.20" y="32.09"><tspan x="38.20" dy="0">G5.4 Converge Non-</tspan><tspan x="38.20" dy="0.82">Lock Mode Output</tspan></text>
+<line class="assoc" x1="22.00" y1="41.50" x2="23.00" y2="41.50"/>
+<rect class="action" x="23.00" y="40.07" width="6.14" height="2.86"/>
+<text class="action-label" x="26.07" y="41.09"><tspan x="26.07" dy="0">G5.5 Finalize Mode</tspan><tspan x="26.07" dy="0.82">Output Envelope</tspan></text>
+<line class="gate" x1="18.00" y1="9.00" x2="34.14" y2="9.00"/>
+<line class="gate" x1="18.00" y1="38.00" x2="38.14" y2="38.00"/>
+<line class="gate" x1="30.14" y1="29.00" x2="46.27" y2="29.00"/>
+<line class="gate" x1="30.14" y1="18.00" x2="46.27" y2="18.00"/>
+<line class="gate" x1="19.00" y1="11.00" x2="21.00" y2="11.00" data-label-kind="condition-stub" data-edge-id="edge:G1O1S51I1" data-arrow-id="condition_stub:T1" data-transition-id="T1" data-condition-stub-id="condition_stub:T1"/>
+<text class="gate-label" x="21.40" y="11.00" data-label-kind="condition-stub" data-edge-id="edge:G1O1S51I1" data-arrow-id="condition_stub:T1" data-transition-id="T1" data-condition-stub-id="condition_stub:T1"><tspan x="21.40" dy="0">mode_floorplan_lock</tspan></text>
+<line class="gate" x1="31.14" y1="11.00" x2="33.14" y2="11.00" data-label-kind="condition-stub" data-edge-id="edge:G1O2S54I1" data-arrow-id="condition_stub:T2" data-transition-id="T2" data-condition-stub-id="condition_stub:T2"/>
+<text class="gate-label" x="33.54" y="11.00" data-label-kind="condition-stub" data-edge-id="edge:G1O2S54I1" data-arrow-id="condition_stub:T2" data-transition-id="T2" data-condition-stub-id="condition_stub:T2"><tspan x="33.54" dy="0">NOT mode_floorplan_lock</tspan></text>
+<line class="gate" x1="19.00" y1="18.00" x2="21.00" y2="18.00" data-label-kind="condition-stub" data-edge-id="edge:S51O1G4I1" data-arrow-id="condition_stub:T3" data-transition-id="T3" data-condition-stub-id="condition_stub:T3"/>
+<text class="gate-label" x="21.40" y="18.00" data-label-kind="condition-stub" data-edge-id="edge:S51O1G4I1" data-arrow-id="condition_stub:T3" data-transition-id="T3" data-condition-stub-id="condition_stub:T3"><tspan x="21.40" dy="0">lock_verified</tspan></text>
+<line class="gate" x1="31.14" y1="20.00" x2="33.14" y2="20.00" data-label-kind="condition-stub" data-edge-id="edge:G2O1S52I1" data-arrow-id="condition_stub:T6" data-transition-id="T6" data-condition-stub-id="condition_stub:T6"/>
+<text class="gate-label-left" x="30.74" y="20.00" data-label-kind="condition-stub" data-edge-id="edge:G2O1S52I1" data-arrow-id="condition_stub:T6" data-transition-id="T6" data-condition-stub-id="condition_stub:T6"><tspan x="30.74" dy="0">mode_pano360_cubemap</tspan></text>
+<line class="gate" x1="43.27" y1="20.00" x2="45.27" y2="20.00" data-label-kind="condition-stub" data-edge-id="edge:G2O2S53I1" data-arrow-id="condition_stub:T7" data-transition-id="T7" data-condition-stub-id="condition_stub:T7"/>
+<text class="gate-label" x="45.67" y="20.00" data-label-kind="condition-stub" data-edge-id="edge:G2O2S53I1" data-arrow-id="condition_stub:T7" data-transition-id="T7" data-condition-stub-id="condition_stub:T7"><tspan x="45.67" dy="0">NOT mode_pano360_cubemap</tspan></text>
+<line class="gate" x1="31.14" y1="27.00" x2="33.14" y2="27.00" data-label-kind="condition-stub" data-edge-id="edge:S52O1G3I1" data-arrow-id="condition_stub:T4" data-transition-id="T4" data-condition-stub-id="condition_stub:T4"/>
+<text class="gate-label-left" x="30.74" y="27.00" data-label-kind="condition-stub" data-edge-id="edge:S52O1G3I1" data-arrow-id="condition_stub:T4" data-transition-id="T4" data-condition-stub-id="condition_stub:T4"><tspan x="30.74" dy="0">cubemap_composed</tspan></text>
+<line class="gate" x1="43.27" y1="27.00" x2="45.27" y2="27.00" data-label-kind="condition-stub" data-edge-id="edge:S53O1G3I2" data-arrow-id="condition_stub:T5" data-transition-id="T5" data-condition-stub-id="condition_stub:T5"/>
+<text class="gate-label" x="45.67" y="27.00" data-label-kind="condition-stub" data-edge-id="edge:S53O1G3I2" data-arrow-id="condition_stub:T5" data-transition-id="T5" data-condition-stub-id="condition_stub:T5"><tspan x="45.67" dy="0">artifact_inspected</tspan></text>
+<line class="gate" x1="31.14" y1="36.00" x2="33.14" y2="36.00" data-label-kind="condition-stub" data-edge-id="edge:S55O1G4I2" data-arrow-id="condition_stub:T8" data-transition-id="T8" data-condition-stub-id="condition_stub:T8"/>
+<text class="gate-label" x="33.54" y="36.00" data-label-kind="condition-stub" data-edge-id="edge:S55O1G4I2" data-arrow-id="condition_stub:T8" data-transition-id="T8" data-condition-stub-id="condition_stub:T8"><tspan x="33.54" dy="0">=1</tspan></text>
+<text class="gate-id gate-id-left" x="17.80" y="9.00" data-label-kind="gate-id" data-gate-id="gate:G1" data-gate-id-side="left">G1</text>
+<text class="gate-id gate-id-left" x="17.80" y="38.00" data-label-kind="gate-id" data-gate-id="gate:G4" data-gate-id-side="left">G4</text>
+<text class="gate-id gate-id-left" x="29.94" y="29.00" data-label-kind="gate-id" data-gate-id="gate:G3" data-gate-id-side="left">G3</text>
+<text class="gate-id gate-id-left" x="29.94" y="18.00" data-label-kind="gate-id" data-gate-id="gate:G2" data-gate-id-side="left">G2</text>
+<text class="flying-tag" x="20.36" y="20.00" data-label-kind="flying-tag" data-edge-id="edge:S51O1G4I1" data-flying-end="source" data-flying-leg-id="S51O1G4I1"><tspan x="20.36" dy="0">51→G4</tspan></text>
+<text class="flying-tag" x="36.50" y="36.00" data-label-kind="flying-tag" data-edge-id="edge:S51O1G4I1:flying-target" data-flying-end="target" data-flying-leg-id="S51O1G4I1"><tspan x="36.50" dy="0">51→G4</tspan></text>
+</svg>

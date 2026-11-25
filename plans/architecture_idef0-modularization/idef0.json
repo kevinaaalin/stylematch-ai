@@ -1,0 +1,818 @@
+{
+  "diagram_title": "StyleMatch AI Platform Functional Architecture",
+  "node_reference": "A0",
+  "activities": [
+    {
+      "id": "A1",
+      "title": "Authorize Request Principal",
+      "description": "Authenticate HTTP requests, OIDC/Google tokens, member tiers, rate limits, and case-level ABAC scope.",
+      "decomposition": null,
+      "modules": [
+        {
+          "path": "local-api/modules/auth/auth-facade.mjs",
+          "responsibility": "Facade for member authentication, Google/OIDC token verification, and ABAC case authorization.",
+          "facade": true,
+          "max_lines": 400,
+          "exports": ["getAuthUser", "assertAdminUser", "assertCaseAuthorization", "requireVerifiedMember"]
+        },
+        {
+          "path": "local-api/modules/auth/identity-service.mjs",
+          "responsibility": "Credential hashing, JWT signing, Google ID token exchange, and phone/LINE identity binding.",
+          "max_lines": 600,
+          "exports": ["completeGoogleSignIn", "verifyUserToken", "signUserToken"]
+        }
+      ]
+    },
+    {
+      "id": "A2",
+      "title": "Settle Points Ledger",
+      "description": "Execute atomic SQLite point holds, feature billing, idempotent refunds, usage cost telemetry, and year-end grant expiry.",
+      "decomposition": null,
+      "modules": [
+        {
+          "path": "local-api/modules/ledger/ledger-facade.mjs",
+          "responsibility": "Domain facade preserving points-ledger.mjs wallet and point_grant_expiries invariants.",
+          "facade": true,
+          "max_lines": 400,
+          "depends_on": ["A1"],
+          "exports": ["holdFeaturePoints", "commitFeatureUsage", "refundHeldPoints", "getWalletSummary"]
+        },
+        {
+          "path": "local-api/modules/ledger/billing-settlement.mjs",
+          "responsibility": "Atomic BEGIN IMMEDIATE spend/refund transactions and usage_cost_records finalization.",
+          "max_lines": 600,
+          "depends_on": ["A1"],
+          "exports": ["spendForFeature", "refundFeature", "recordUsageCostStart", "finalizeUsageCost"]
+        }
+      ]
+    },
+    {
+      "id": "A3",
+      "title": "Ingest Design Media",
+      "description": "Resolve uploaded photos/PDFs, enforce 64px canvas multiples, bake EXIF orientation, and generate masks/projections.",
+      "decomposition": null,
+      "modules": [
+        {
+          "path": "local-api/modules/media/media-facade.mjs",
+          "responsibility": "Facade for source media validation, PDF-to-PNG rasterization, and before-image persistence.",
+          "facade": true,
+          "max_lines": 400,
+          "depends_on": ["A1"],
+          "exports": ["resolveSourceMediaEntry", "persistTaskBeforeSource", "normalizeReferenceCanvas"]
+        },
+        {
+          "path": "local-api/modules/media/source-media-resolver.mjs",
+          "responsibility": "Data URL / HTTP / local showcase image loading, MIME sniffing, and pdftoppm PDF conversion.",
+          "max_lines": 600,
+          "depends_on": ["A1"],
+          "exports": ["resolveSourceMediaEntry", "renderPdfFirstPageToPng"]
+        },
+        {
+          "path": "local-api/modules/media/canvas-normalizer.mjs",
+          "responsibility": "EXIF auto-orient stripping, SDXL 64px canvas bounds, and equirectangular 2:1 projection helpers.",
+          "max_lines": 500,
+          "depends_on": ["A1"],
+          "exports": ["normalizedCanvas", "ensurePanorama2to1Png", "compositeKnownPixelsOnEquirectangular"]
+        }
+      ]
+    },
+    {
+      "id": "A4",
+      "title": "Orchestrate Compute Gateway",
+      "description": "Unified VGPU compute gateway merging OAuth token pooling, MCP/HTTPS/WebDAV transport, 1h-4h warm lease policy, and receipt normalization.",
+      "modules": [
+        {
+          "path": "local-api/modules/vgpu-gateway/index.mjs",
+          "responsibility": "Single unified VGPU gateway facade replacing duplicated videomcp-adapter and vgpumcp-txt2img-provider.",
+          "facade": true,
+          "max_lines": 400,
+          "exports": ["createVgpuGateway", "executeComputeJob", "warmRenew", "warmStop", "health"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "Unified VGPU Compute Gateway",
+        "node_reference": "A4",
+        "activities": [
+          {
+            "id": "A41",
+            "title": "Manage Account Token Pool",
+            "description": "Maintain single OAuth token cache across 8 unpinned accounts with >=900s job margin and >=1500s warm-renew margin above vgpumcp 600s token_near_expiry.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/vgpu-gateway/account-token-pool.mjs",
+                "responsibility": "Single OAuth refresh pool, miatlab.api blocklist, and up-to-16-account unpinned group selector.",
+                "max_lines": 600,
+                "exports": ["createAccountTokenPool", "selectJobAccounts", "resolveCanonicalAccountId"]
+              }
+            ]
+          },
+          {
+            "id": "A42",
+            "title": "Execute Unified Compute Transport",
+            "description": "Dispatch compute jobs over HTTPS/Bun service runner or stdio/WebDAV staging with FIFO slot queue and startup failover.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/vgpu-gateway/unified-transport.mjs",
+                "responsibility": "Unified MCP/REST transport, WebDAV dav.sock staging, polling loop, and pre-S1 startup failover.",
+                "max_lines": 800,
+                "depends_on": ["A41", "A43"],
+                "exports": ["createUnifiedTransport", "submitAndPollJob", "stageWebDavAsset"]
+              }
+            ]
+          },
+          {
+            "id": "A43",
+            "title": "Govern Warm Lease Lifecycle",
+            "description": "Track active warm-VM leases, apply 1h-4h diurnal site-traffic TTL policy, and coordinate periodic warmRenew and idle warmStop.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/vgpu-gateway/warm-lease-manager.mjs",
+                "responsibility": "Dynamic 3600s-14400s TTL evaluation, 25m renew timer, and manual/auto warmStop orchestration.",
+                "max_lines": 700,
+                "depends_on": ["A41"],
+                "exports": ["createWarmLeaseManager", "createSiteTrafficTracker", "computeDynamicWarmTimeout"]
+              }
+            ]
+          },
+          {
+            "id": "A44",
+            "title": "Normalize Compute Spend Receipts",
+            "description": "Map heterogeneous backend statuses, rotation metadata, GPU hardware, and spent units into one canonical receipt contract.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/vgpu-gateway/receipt-normalizer.mjs",
+                "responsibility": "Canonical receipt normalization, indeterminate outcome detection, and user-safe error mapping.",
+                "max_lines": 500,
+                "depends_on": ["A42", "A43"],
+                "exports": ["normalizeComputeReceipt", "interpretJobStatus", "formatGatewayError"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A4_AR1",
+            "source": "EXTERNAL",
+            "target": "A41:input",
+            "type": "input",
+            "label": "Service Account Credential Files"
+          },
+          {
+            "id": "A4_AR2",
+            "source": "EXTERNAL",
+            "target": "A41:control",
+            "type": "control",
+            "label": "Account Priority And Traffic Policy"
+          },
+          {
+            "id": "A4_AR3",
+            "source": "EXTERNAL",
+            "target": "A41:mechanism",
+            "type": "mechanism",
+            "label": "OAuth Token Refresh Client"
+          },
+          {
+            "id": "A4_AR4",
+            "source": "A41:output",
+            "target": "A42:input",
+            "type": "input",
+            "label": "Refreshed Account Credentials Group"
+          },
+          {
+            "id": "A4_AR5",
+            "source": "A41:output",
+            "target": "A43:input",
+            "type": "input",
+            "label": "Refreshed Account Credentials Group"
+          },
+          {
+            "id": "A4_AR6",
+            "source": "EXTERNAL",
+            "target": "A43:input",
+            "type": "input",
+            "label": "Site Traffic And Idle Samples"
+          },
+          {
+            "id": "A4_AR7",
+            "source": "EXTERNAL",
+            "target": "A43:control",
+            "type": "control",
+            "label": "Account Priority And Traffic Policy"
+          },
+          {
+            "id": "A4_AR8",
+            "source": "EXTERNAL",
+            "target": "A43:mechanism",
+            "type": "mechanism",
+            "label": "Warm Renewal Scheduler"
+          },
+          {
+            "id": "A4_AR9",
+            "source": "A43:output",
+            "target": "A42:control",
+            "type": "control",
+            "label": "Active Warm Lease State"
+          },
+          {
+            "id": "A4_AR10",
+            "source": "A43:output",
+            "target": "A44:control",
+            "type": "control",
+            "label": "Active Warm Lease State"
+          },
+          {
+            "id": "A4_AR11",
+            "source": "EXTERNAL",
+            "target": "A42:input",
+            "type": "input",
+            "label": "Prepared Compute Job Spec"
+          },
+          {
+            "id": "A4_AR12",
+            "source": "EXTERNAL",
+            "target": "A42:mechanism",
+            "type": "mechanism",
+            "label": "Service Transport And Staging Socket"
+          },
+          {
+            "id": "A4_AR13",
+            "source": "A42:output",
+            "target": "A44:input",
+            "type": "input",
+            "label": "Raw Job Status And Output Bytes"
+          },
+          {
+            "id": "A4_AR14",
+            "source": "EXTERNAL",
+            "target": "A44:mechanism",
+            "type": "mechanism",
+            "label": "Canonical Outcome Classifier"
+          },
+          {
+            "id": "A4_AR15",
+            "source": "A44:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Compute Result And Spend Receipt"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A5",
+      "title": "Execute Generation Pipelines",
+      "description": "Orchestrate pluggable AI generation modes via unified GRAFCET job runner with deterministic hold, dispatch, post-process, and commit/refund.",
+      "modules": [
+        {
+          "path": "local-api/modules/pipelines/job-runner.mjs",
+          "responsibility": "Unified GRAFCET S0-S7 job orchestrator binding auth, ledger hold/refund, media prep, gateway dispatch, and pipeline plugins.",
+          "facade": true,
+          "max_lines": 500,
+          "depends_on": ["A1", "A2", "A3", "A4"],
+          "exports": ["runGenerationJob", "registerPipeline", "refreshTaskStatus"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "Pluggable AI Generation Pipelines",
+        "node_reference": "A5",
+        "activities": [
+          {
+            "id": "A51",
+            "title": "Run Text Generation Pipeline",
+            "description": "Execute pure text-to-image SDXL/ComfyUI parity generation without source images.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/txt2img-pipeline.mjs",
+                "responsibility": "Text-to-image prompt hydration, SDXL parity params, and single-pass execution.",
+                "max_lines": 500,
+                "exports": ["txt2imgPipeline"]
+              }
+            ]
+          },
+          {
+            "id": "A52",
+            "title": "Run Image Restyle Pipeline",
+            "description": "Execute reference-conditioned interior restyle and IP-Adapter img2img generation with low-change retry.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/img2img-pipeline.mjs",
+                "responsibility": "IMG2IMG restyle/IP-Adapter payload assembly, render.width/height injection, and fallback handling.",
+                "max_lines": 600,
+                "exports": ["img2imgPipeline"]
+              }
+            ]
+          },
+          {
+            "id": "A53",
+            "title": "Run Masked Inpaint Pipeline",
+            "description": "Execute masked regional inpainting ensuring allow_mask_resize=false and stripping forbidden render.width/height keys.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/inpaint-pipeline.mjs",
+                "responsibility": "Masked inpaint spec builder enforcing grow_mask_by, inpaint_mode, and no render dimensions.",
+                "max_lines": 600,
+                "exports": ["inpaintPipeline"]
+              }
+            ]
+          },
+          {
+            "id": "A54",
+            "title": "Enforce Floorplan Object Lock",
+            "description": "Run 2D floorplan 1:1 geometry extraction, multi-attempt ComfyUI object-lock verification, or Gemini/Vertex fallback.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/floorplan-lock-pipeline.mjs",
+                "responsibility": "Floorplan topdown/cutaway pipeline wrapping floorplan-object-lock-harness.mjs and Gemini/Vertex fallback.",
+                "max_lines": 700,
+                "exports": ["floorplanLockPipeline"]
+              }
+            ]
+          },
+          {
+            "id": "A55",
+            "title": "Compose Polar Panorama Cubemap",
+            "description": "Run 360 equirectangular horizontal roll stage-1 inpaint, staggered zenith/nadir polar face inpaint, and seamless cubemap compose.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/pano360-cubemap-pipeline.mjs",
+                "responsibility": "3-stage 360 cubemap polar panorama pipeline and direction completion lineage verification.",
+                "max_lines": 700,
+                "exports": ["pano360CubemapPipeline"]
+              }
+            ]
+          },
+          {
+            "id": "A56",
+            "title": "Deliver Style Test Proposals",
+            "description": "Orchestrate background 4-image StyleTest delivery queue, SMTP outbox attachment dispatch, and proposal draft generation.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "local-api/modules/pipelines/style-test-proposal-pipeline.mjs",
+                "responsibility": "Background StyleTest delivery queue, lead consent hygiene, and proposal snapshot orchestration.",
+                "max_lines": 700,
+                "exports": ["styleTestProposalPipeline"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A5_AR1",
+            "source": "EXTERNAL",
+            "target": "A51:input",
+            "type": "input",
+            "label": "Generation Prompt And Mode Parameters"
+          },
+          {
+            "id": "A5_AR2",
+            "source": "EXTERNAL",
+            "target": "A51:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR3",
+            "source": "EXTERNAL",
+            "target": "A51:control",
+            "type": "control",
+            "label": "Verified Principal Context"
+          },
+          {
+            "id": "A5_AR4",
+            "source": "EXTERNAL",
+            "target": "A51:control",
+            "type": "control",
+            "label": "Pipeline Parity And Lock Thresholds"
+          },
+          {
+            "id": "A5_AR5",
+            "source": "EXTERNAL",
+            "target": "A51:mechanism",
+            "type": "mechanism",
+            "label": "Text Pipeline Plugin Worker"
+          },
+          {
+            "id": "A5_AR6",
+            "source": "A51:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Text Generated Image Artifact"
+          },
+          {
+            "id": "A5_AR7",
+            "source": "EXTERNAL",
+            "target": "A52:input",
+            "type": "input",
+            "label": "Normalized Source Media And Masks"
+          },
+          {
+            "id": "A5_AR8",
+            "source": "EXTERNAL",
+            "target": "A52:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR9",
+            "source": "EXTERNAL",
+            "target": "A52:control",
+            "type": "control",
+            "label": "Pipeline Parity And Lock Thresholds"
+          },
+          {
+            "id": "A5_AR10",
+            "source": "EXTERNAL",
+            "target": "A52:mechanism",
+            "type": "mechanism",
+            "label": "Restyle Pipeline Plugin Worker"
+          },
+          {
+            "id": "A5_AR11",
+            "source": "A52:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Restyled Image Artifact"
+          },
+          {
+            "id": "A5_AR12",
+            "source": "EXTERNAL",
+            "target": "A53:input",
+            "type": "input",
+            "label": "Normalized Source Media And Masks"
+          },
+          {
+            "id": "A5_AR13",
+            "source": "EXTERNAL",
+            "target": "A53:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR14",
+            "source": "EXTERNAL",
+            "target": "A53:control",
+            "type": "control",
+            "label": "Pipeline Parity And Lock Thresholds"
+          },
+          {
+            "id": "A5_AR15",
+            "source": "EXTERNAL",
+            "target": "A53:mechanism",
+            "type": "mechanism",
+            "label": "Inpaint Pipeline Plugin Worker"
+          },
+          {
+            "id": "A5_AR16",
+            "source": "A53:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Inpainted Image Artifact"
+          },
+          {
+            "id": "A5_AR17",
+            "source": "EXTERNAL",
+            "target": "A54:input",
+            "type": "input",
+            "label": "Normalized Source Media And Masks"
+          },
+          {
+            "id": "A5_AR18",
+            "source": "EXTERNAL",
+            "target": "A54:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR19",
+            "source": "EXTERNAL",
+            "target": "A54:control",
+            "type": "control",
+            "label": "Pipeline Parity And Lock Thresholds"
+          },
+          {
+            "id": "A5_AR20",
+            "source": "EXTERNAL",
+            "target": "A54:mechanism",
+            "type": "mechanism",
+            "label": "Floorplan Lock Geometry Worker"
+          },
+          {
+            "id": "A5_AR21",
+            "source": "A54:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Object Locked Floorplan Artifact"
+          },
+          {
+            "id": "A5_AR22",
+            "source": "EXTERNAL",
+            "target": "A55:input",
+            "type": "input",
+            "label": "Normalized Source Media And Masks"
+          },
+          {
+            "id": "A5_AR23",
+            "source": "EXTERNAL",
+            "target": "A55:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR24",
+            "source": "EXTERNAL",
+            "target": "A55:control",
+            "type": "control",
+            "label": "Pipeline Parity And Lock Thresholds"
+          },
+          {
+            "id": "A5_AR25",
+            "source": "EXTERNAL",
+            "target": "A55:mechanism",
+            "type": "mechanism",
+            "label": "Cubemap Polar Projection Worker"
+          },
+          {
+            "id": "A5_AR26",
+            "source": "A55:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Equirectangular Panorama Artifact"
+          },
+          {
+            "id": "A5_AR27",
+            "source": "EXTERNAL",
+            "target": "A56:input",
+            "type": "input",
+            "label": "Generation Prompt And Mode Parameters"
+          },
+          {
+            "id": "A5_AR28",
+            "source": "EXTERNAL",
+            "target": "A56:input",
+            "type": "input",
+            "label": "Compute Result And Spend Receipt"
+          },
+          {
+            "id": "A5_AR29",
+            "source": "EXTERNAL",
+            "target": "A56:control",
+            "type": "control",
+            "label": "Point Hold And Settlement Ledger"
+          },
+          {
+            "id": "A5_AR30",
+            "source": "EXTERNAL",
+            "target": "A56:mechanism",
+            "type": "mechanism",
+            "label": "Style Test Queue And Mailer"
+          },
+          {
+            "id": "A5_AR31",
+            "source": "A56:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Style Test Proposal Bundle"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A6",
+      "title": "Index Customer Output Views",
+      "description": "Persist single-source task projections, serve customer image/download entitlements, and render AdminOutputs WebP thumbnails and SPA views.",
+      "decomposition": null,
+      "modules": [
+        {
+          "path": "local-api/modules/outputs/outputs-facade.mjs",
+          "responsibility": "Facade for customer generation history, download entitlements, and admin output list/thumbnail endpoints.",
+          "facade": true,
+          "max_lines": 500,
+          "depends_on": ["A1", "A2", "A4", "A5"],
+          "exports": ["createOutputsService", "listAdminOutputs", "readOutputAsset", "getDownloadEntitlement"]
+        },
+        {
+          "path": "local-api/modules/outputs/task-projection-store.mjs",
+          "responsibility": "Single-table ai_image_tasks projection with nested stage_renders telemetry and WebP thumbnail cache.",
+          "max_lines": 700,
+          "depends_on": ["A1", "A2", "A4", "A5"],
+          "exports": ["serializeOutputRow", "warmOutputThumbs", "listMemberGenerations"]
+        }
+      ]
+    }
+  ],
+  "arrows": [
+    {
+      "id": "AR1",
+      "source": "EXTERNAL",
+      "target": "A1:input",
+      "type": "input",
+      "label": "Client Request And Credentials"
+    },
+    {
+      "id": "AR2",
+      "source": "EXTERNAL",
+      "target": "A1:control",
+      "type": "control",
+      "label": "Member Tier And Auth Policy"
+    },
+    {
+      "id": "AR3",
+      "source": "EXTERNAL",
+      "target": "A1:mechanism",
+      "type": "mechanism",
+      "label": "Auth Verification Runtime"
+    },
+    {
+      "id": "AR4",
+      "source": "A1:output",
+      "target": "A2:control",
+      "type": "control",
+      "label": "Verified Principal Context"
+    },
+    {
+      "id": "AR5",
+      "source": "A1:output",
+      "target": "A3:control",
+      "type": "control",
+      "label": "Verified Principal Context"
+    },
+    {
+      "id": "AR6",
+      "source": "A1:output",
+      "target": "A5:control",
+      "type": "control",
+      "label": "Verified Principal Context"
+    },
+    {
+      "id": "AR7",
+      "source": "A1:output",
+      "target": "A6:control",
+      "type": "control",
+      "label": "Verified Principal Context"
+    },
+    {
+      "id": "AR8",
+      "source": "EXTERNAL",
+      "target": "A2:input",
+      "type": "input",
+      "label": "Billing Action Request"
+    },
+    {
+      "id": "AR9",
+      "source": "EXTERNAL",
+      "target": "A2:control",
+      "type": "control",
+      "label": "Pricing Rules And Expiry Policy"
+    },
+    {
+      "id": "AR10",
+      "source": "EXTERNAL",
+      "target": "A2:mechanism",
+      "type": "mechanism",
+      "label": "SQLite Atomic Transaction Ledger"
+    },
+    {
+      "id": "AR11",
+      "source": "A2:output",
+      "target": "A5:control",
+      "type": "control",
+      "label": "Point Hold And Settlement Ledger"
+    },
+    {
+      "id": "AR12",
+      "source": "A2:output",
+      "target": "A6:input",
+      "type": "input",
+      "label": "Point Hold And Settlement Ledger"
+    },
+    {
+      "id": "AR13",
+      "source": "EXTERNAL",
+      "target": "A3:input",
+      "type": "input",
+      "label": "Raw Design Photos And Floorplans"
+    },
+    {
+      "id": "AR14",
+      "source": "EXTERNAL",
+      "target": "A3:control",
+      "type": "control",
+      "label": "Canvas Aspect And Mask Policy"
+    },
+    {
+      "id": "AR15",
+      "source": "EXTERNAL",
+      "target": "A3:mechanism",
+      "type": "mechanism",
+      "label": "Python And ImageMagick Media Tools"
+    },
+    {
+      "id": "AR16",
+      "source": "A3:output",
+      "target": "A5:input",
+      "type": "input",
+      "label": "Normalized Source Media And Masks"
+    },
+    {
+      "id": "AR17",
+      "source": "EXTERNAL",
+      "target": "A4:input",
+      "type": "input",
+      "label": "Prepared Compute Job Spec"
+    },
+    {
+      "id": "AR18",
+      "source": "EXTERNAL",
+      "target": "A4:control",
+      "type": "control",
+      "label": "Account Priority And Traffic Policy"
+    },
+    {
+      "id": "AR19",
+      "source": "EXTERNAL",
+      "target": "A4:mechanism",
+      "type": "mechanism",
+      "label": "Compute Service And Warm Lease Pool"
+    },
+    {
+      "id": "AR20",
+      "source": "A4:output",
+      "target": "A5:input",
+      "type": "input",
+      "label": "Compute Result And Spend Receipt"
+    },
+    {
+      "id": "AR21",
+      "source": "A4:output",
+      "target": "A6:input",
+      "type": "input",
+      "label": "Compute Result And Spend Receipt"
+    },
+    {
+      "id": "AR22",
+      "source": "EXTERNAL",
+      "target": "A5:input",
+      "type": "input",
+      "label": "Generation Prompt And Mode Parameters"
+    },
+    {
+      "id": "AR23",
+      "source": "EXTERNAL",
+      "target": "A5:control",
+      "type": "control",
+      "label": "Pipeline Parity And Lock Thresholds"
+    },
+    {
+      "id": "AR24",
+      "source": "EXTERNAL",
+      "target": "A5:mechanism",
+      "type": "mechanism",
+      "label": "Pluggable Mode Pipeline Workers"
+    },
+    {
+      "id": "AR25",
+      "source": "A5:output",
+      "target": "A6:input",
+      "type": "input",
+      "label": "Finalized Generation Output"
+    },
+    {
+      "id": "AR26",
+      "source": "EXTERNAL",
+      "target": "A6:input",
+      "type": "input",
+      "label": "Output Query And Filter Criteria"
+    },
+    {
+      "id": "AR27",
+      "source": "EXTERNAL",
+      "target": "A6:control",
+      "type": "control",
+      "label": "Output Retention And Preview Policy"
+    },
+    {
+      "id": "AR28",
+      "source": "EXTERNAL",
+      "target": "A6:mechanism",
+      "type": "mechanism",
+      "label": "Admin Outputs Store And Web Client"
+    },
+    {
+      "id": "AR29",
+      "source": "A6:output",
+      "target": "EXTERNAL",
+      "type": "output",
+      "label": "Customer Images And Admin Projections"
+    }
+  ]
+}

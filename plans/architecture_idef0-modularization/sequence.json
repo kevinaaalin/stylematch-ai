@@ -1,0 +1,98 @@
+[
+  {
+    "title": "Unified AI Generation Lifecycle (GRAFCET S0-S7)",
+    "participants": [
+      "Routes (server.mjs)",
+      "A1 Auth",
+      "A5 JobRunner",
+      "A2 Ledger",
+      "A3 Media",
+      "A4 VgpuGateway",
+      "A6 Outputs"
+    ],
+    "messages": [
+      {
+        "from": "Routes (server.mjs)",
+        "to": "A1 Auth",
+        "label": "S1: Verify bearer/OIDC token, tier, and case ABAC"
+      },
+      {
+        "from": "Routes (server.mjs)",
+        "to": "A5 JobRunner",
+        "label": "Dispatch modePlugin + validated payload"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A2 Ledger",
+        "label": "S2: BEGIN IMMEDIATE hold points & start usage_cost_records"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A3 Media",
+        "label": "S3: Resolve source photos/PDFs, strip EXIF, normalize 64px canvas"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A4 VgpuGateway",
+        "label": "S4: Execute compute job (900s token margin, 16-acct pool, warm/FIFO/cold)"
+      },
+      {
+        "from": "A4 VgpuGateway",
+        "to": "A5 JobRunner",
+        "label": "Return ComputeResultReceipt + output bytes"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A5 JobRunner",
+        "label": "S5: Run mode post-process (object-lock verify / cubemap compose / inspect)"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A2 Ledger",
+        "label": "S6 (ok): Finalize usage_cost | S7 (fail/timeout): Atomic refund"
+      },
+      {
+        "from": "A5 JobRunner",
+        "to": "A6 Outputs",
+        "label": "S6/S7: Write single canonical ai_image_tasks row with stage_renders[]"
+      }
+    ]
+  },
+  {
+    "title": "Unified VGPU Warm Renew & Account Token Pool (A4)",
+    "participants": [
+      "AdminRoute / WarmTimer",
+      "A43 WarmLeaseManager",
+      "A41 AccountTokenPool",
+      "A42 UnifiedTransport",
+      "A44 ReceiptNormalizer"
+    ],
+    "messages": [
+      {
+        "from": "AdminRoute / WarmTimer",
+        "to": "A43 WarmLeaseManager",
+        "label": "Evaluate 1h-4h diurnal traffic TTL & trigger renew/idle-stop"
+      },
+      {
+        "from": "A43 WarmLeaseManager",
+        "to": "A41 AccountTokenPool",
+        "label": "Request credentials with WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS=1500"
+      },
+      {
+        "from": "A41 AccountTokenPool",
+        "to": "A43 WarmLeaseManager",
+        "label": "Return refreshed OAuth tokens across up to 16 unpinned accounts"
+      },
+      {
+        "from": "A43 WarmLeaseManager",
+        "to": "A42 UnifiedTransport",
+        "label": "Invoke video_warm_renew or video_warm_stop over unified transport"
+      },
+      {
+        "from": "A42 UnifiedTransport",
+        "to": "A44 ReceiptNormalizer",
+        "label": "Normalize lease telemetry & update activeLeases cache"
+      }
+    ]
+  }
+]

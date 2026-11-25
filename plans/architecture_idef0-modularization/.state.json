@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "state": "implementing",
+  "profile": [],
+  "history": [
+    {
+      "from": null,
+      "to": "proposed",
+      "at": "2026-11-25T17:35:44.323Z",
+      "by": "pkcs12",
+      "mode": "new",
+      "reason": "initial spec created via plan-init.ts"
+    },
+    {
+      "from": "proposed",
+      "to": "designed",
+      "at": "2026-11-25T17:41:16.656Z",
+      "by": "pkcs12",
+      "mode": "promote",
+      "reason": "Authored IDEF0 (A0/A4/A5), GRAFCET (S0-S7/G4/G5), design.md, errors.md, sequence, data-schema, test-vectors, observability, and rendered SVGs"
+    },
+    {
+      "from": "designed",
+      "to": "planned",
+      "at": "2026-11-25T17:41:16.777Z",
+      "by": "pkcs12",
+      "mode": "promote",
+      "reason": "Authored Strangler-Fig Slices 0-4 tasks.md and handoff.md; pre-flight passed all 12 software artifacts"
+    },
+    {
+      "from": "planned",
+      "to": "implementing",
+      "at": "2026-11-25T18:14:33.818Z",
+      "by": "pkcs12",
+      "mode": "promote",
+      "reason": "User Yeats approved IDEF0 modularization plan ('開工') to begin Strangler-Fig Slice 0."
+    }
+  ],
+  "tasks_contract": {
+    "version": "1"
+  },
+  "outcome_contract": {
+    "version": "1"
+  },
+  "module_contract": {
+    "version": "1"
+  }
+}

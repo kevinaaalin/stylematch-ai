@@ -1,0 +1,443 @@
+[
+  {
+    "StepNumber": 0,
+    "ModuleRef": "A0",
+    "StepType": "initial",
+    "StepAction": "S0 Idle: Await generation job request",
+    "LinkInputType": [
+      "convergence_or"
+    ],
+    "LinkInputNumber": [
+      6,
+      7
+    ],
+    "LinkOutputNumber": [
+      1
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "job_submitted"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 1,
+    "ModuleRef": "A1",
+    "StepType": "normal",
+    "StepAction": "S1 Auth & Schema Validate (A1)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      0
+    ],
+    "LinkOutputNumber": [
+      2
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "auth_and_schema_checked"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 2,
+    "ModuleRef": "A2",
+    "StepType": "normal",
+    "StepAction": "S2 Atomic Point Hold (A2)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      1
+    ],
+    "LinkOutputNumber": [
+      3
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "point_hold_evaluated"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 3,
+    "ModuleRef": "A3",
+    "StepType": "normal",
+    "StepAction": "S3 Media Prep & Canvas Normalize (A3)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      2
+    ],
+    "LinkOutputNumber": [
+      4
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "media_prep_evaluated"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 4,
+    "ModuleRef": "A4",
+    "StepType": "sub_grafcet",
+    "StepAction": "S4 Unified VGPU Dispatch (A4: Warm Reuse / FIFO Queue / 16-Fallback Cold)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      3
+    ],
+    "LinkOutputNumber": [
+      5
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "X47_dispatch_settled"
+    ],
+    "SubGrafcet": [
+      {
+        "StepNumber": 40,
+        "ModuleRef": "A41",
+        "StepType": "initial",
+        "StepAction": "G4.0 Refresh OAuth Token Pool (>=900s/1500s) & Select Up to 16 Unpinned Accounts",
+        "LinkInputType": [],
+        "LinkInputNumber": [],
+        "LinkOutputNumber": [
+          41,
+          44
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "warm_lease_available",
+          "NOT warm_lease_available"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 41,
+        "ModuleRef": "A43",
+        "StepType": "normal",
+        "StepAction": "G4.1 Warm Lease Reuse Dispatch (1h-4h Dynamic TTL)",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          40
+        ],
+        "LinkOutputNumber": [
+          47
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "warm_job_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 44,
+        "ModuleRef": "A42",
+        "StepType": "normal",
+        "StepAction": "",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          40
+        ],
+        "LinkOutputNumber": [
+          42,
+          43
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "fifo_slot_busy",
+          "NOT fifo_slot_busy"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 42,
+        "ModuleRef": "A42",
+        "StepType": "normal",
+        "StepAction": "G4.2 FIFO Slot Queue Wait & Ordered Dispatch",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          44
+        ],
+        "LinkOutputNumber": [
+          45
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "queued_job_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 43,
+        "ModuleRef": "A42",
+        "StepType": "normal",
+        "StepAction": "G4.3 Cold-Start Dispatch With 16-Account Fallback Group",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          44
+        ],
+        "LinkOutputNumber": [
+          45
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "cold_job_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 45,
+        "ModuleRef": "A42",
+        "StepType": "normal",
+        "StepAction": "G4.4 Collect Non-Warm Dispatch Result",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          42,
+          43
+        ],
+        "LinkOutputNumber": [
+          47
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "=1"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 47,
+        "ModuleRef": "A44",
+        "StepType": "normal",
+        "StepAction": "G4.5 Normalize Canonical Compute Receipt & Outcome Class",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          41,
+          45
+        ],
+        "LinkOutputNumber": [],
+        "LinkOutputType": "track",
+        "Condition": [],
+        "SubGrafcet": []
+      }
+    ]
+  },
+  {
+    "StepNumber": 5,
+    "ModuleRef": "A5",
+    "StepType": "sub_grafcet",
+    "StepAction": "S5 Mode Post-Process (A5: Object-Lock / Cubemap Compose / Direct)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      4
+    ],
+    "LinkOutputNumber": [
+      6,
+      7
+    ],
+    "LinkOutputType": "divergence_or",
+    "Condition": [
+      "pipeline_ok",
+      "NOT pipeline_ok"
+    ],
+    "SubGrafcet": [
+      {
+        "StepNumber": 50,
+        "ModuleRef": "A5",
+        "StepType": "initial",
+        "StepAction": "G5.0 Inspect Mode Post-Process Requirement",
+        "LinkInputType": [],
+        "LinkInputNumber": [],
+        "LinkOutputNumber": [
+          51,
+          54
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "mode_floorplan_lock",
+          "NOT mode_floorplan_lock"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 51,
+        "ModuleRef": "A54",
+        "StepType": "normal",
+        "StepAction": "G5.1 Verify 1:1 Object-Lock Geometry & Render Overlay",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          50
+        ],
+        "LinkOutputNumber": [
+          57
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "lock_verified"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 54,
+        "ModuleRef": "A5",
+        "StepType": "normal",
+        "StepAction": "",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          50
+        ],
+        "LinkOutputNumber": [
+          52,
+          53
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "mode_pano360_cubemap",
+          "NOT mode_pano360_cubemap"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 52,
+        "ModuleRef": "A55",
+        "StepType": "normal",
+        "StepAction": "G5.2 Run Polar Face Inpaint & Compose Seamless ERP",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          54
+        ],
+        "LinkOutputNumber": [
+          55
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "cubemap_composed"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 53,
+        "ModuleRef": "A51",
+        "StepType": "normal",
+        "StepAction": "G5.3 Run Quality Inspection & Metadata Envelope",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          54
+        ],
+        "LinkOutputNumber": [
+          55
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "artifact_inspected"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 55,
+        "ModuleRef": "A5",
+        "StepType": "normal",
+        "StepAction": "G5.4 Converge Non-Lock Mode Output",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          52,
+          53
+        ],
+        "LinkOutputNumber": [
+          57
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "=1"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 57,
+        "ModuleRef": "A5",
+        "StepType": "normal",
+        "StepAction": "G5.5 Finalize Mode Output Envelope",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          51,
+          55
+        ],
+        "LinkOutputNumber": [],
+        "LinkOutputType": "track",
+        "Condition": [],
+        "SubGrafcet": []
+      }
+    ]
+  },
+  {
+    "StepNumber": 6,
+    "ModuleRef": "A6",
+    "StepType": "normal",
+    "StepAction": "S6 Atomic Commit Usage Cost & Single Output Index (A2/A6)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      5
+    ],
+    "LinkOutputNumber": [
+      0
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "commit_and_index_done"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 7,
+    "ModuleRef": "A2",
+    "StepType": "normal",
+    "StepAction": "S7 Atomic Refund (If Held) & Canonical Error Code (A2/A6)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      5
+    ],
+    "LinkOutputNumber": [
+      0
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "refund_and_error_recorded"
+    ],
+    "SubGrafcet": []
+  }
+]

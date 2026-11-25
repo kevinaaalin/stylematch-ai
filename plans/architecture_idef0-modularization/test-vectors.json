@@ -1,0 +1,76 @@
+[
+  {
+    "id": "TV-1",
+    "description": "DAG architecture boundary guard rejects cyclic imports and raw vgpumcp transport imports outside A4",
+    "input": {
+      "file": "local-api/modules/pipelines/inpaint-pipeline.mjs",
+      "importStatement": "import { VgpuServiceClient } from 'vgpumcp/service'"
+    },
+    "expected": {
+      "exitCode": 1,
+      "errorCode": "ARCH_VGPU_TRANSPORT_LEAK",
+      "cycles": 0
+    }
+  },
+  {
+    "id": "TV-2",
+    "description": "Unified A4 account-token-pool enforces >=900s job margin and >=1500s warm-renew margin ahead of vgpumcp 600s token_near_expiry",
+    "input": {
+      "operation": "warmRenew",
+      "cachedTokenExpiresInSeconds": 1100
+    },
+    "expected": {
+      "refreshTriggered": true,
+      "effectiveMarginSeconds": 1500,
+      "exceedsVgpumcpCutoff600s": true
+    }
+  },
+  {
+    "id": "TV-3",
+    "description": "A53/A55 inpaint payload builder strips render.width and render.height while preserving allow_mask_resize=false",
+    "input": {
+      "mode": "sdxl_inpaint",
+      "target_width": 1024,
+      "target_height": 1024,
+      "grow_mask_by": 12
+    },
+    "expected": {
+      "payloadHasTargetWidth": true,
+      "renderSpecHasWidth": false,
+      "renderSpecHasHeight": false,
+      "allowMaskResize": false
+    }
+  },
+  {
+    "id": "TV-4",
+    "description": "GRAFCET S0-S7 job runner triggers idempotent S7 atomic refund when S4 dispatch times out after S2 point hold",
+    "input": {
+      "featureKey": "ai_panorama_360",
+      "initialBalance": 50,
+      "cost": 15,
+      "gatewayOutcome": { "outcome_class": "indeterminate", "code": "VIDEOMCP_TIMEOUT" }
+    },
+    "expected": {
+      "finalTaskStatus": "failed",
+      "finalBalance": 50,
+      "refundTransactionsCount": 1,
+      "errorCode": "VIDEOMCP_TIMEOUT"
+    }
+  },
+  {
+    "id": "TV-5",
+    "description": "A6 outputs projection emits exactly 1 AdminOutputs entry for a 3-stage 360 cubemap job",
+    "input": {
+      "ai_task_id": "aitask_pano_1",
+      "stage_renders": [
+        { "stage": "horizontal_roll", "job_id": "j1" },
+        { "stage": "zenith_pole", "job_id": "j2" },
+        { "stage": "nadir_pole", "job_id": "j3" }
+      ]
+    },
+    "expected": {
+      "adminOutputsRowCount": 1,
+      "stageRendersCount": 3
+    }
+  }
+]

@@ -1,0 +1,62 @@
+{
+  "schemas": [
+    {
+      "name": "ComputeJobRequest",
+      "kind": "json",
+      "fields": [
+        { "name": "taskId", "type": "string", "notes": "Canonical ai_task_id (e.g. aitask_<uuid>)" },
+        { "name": "backend", "type": "string", "notes": "Target vgpumcp backend (txt2img-sdxl-colab | sdxl-img2img-colab | sdxl-inpaint-colab | sdxl-ipadapter-colab | interior-restyle-colab)" },
+        { "name": "mode", "type": "string", "notes": "txt2img | sdxl_img2img | sdxl_inpaint | sdxl_ipadapter | interior_restyle" },
+        { "name": "prompt", "type": "string", "notes": "Hydrated positive prompt" },
+        { "name": "negativePrompt", "type": "string", "notes": "Negative prompt" },
+        { "name": "sourceImagePath", "type": "string|null", "notes": "Normalized local image path for WebDAV staging" },
+        { "name": "maskImagePath", "type": "string|null", "notes": "Normalized mask image path when mode=sdxl_inpaint" },
+        { "name": "canvas", "type": "object", "notes": "{ width: number, height: number, grow_mask_by?: number, inpaint_mode?: string }" },
+        { "name": "renderSpec", "type": "object", "notes": "{ steps, cfg, sampler_name, scheduler } (width/height forbidden when mode=sdxl_inpaint)" },
+        { "name": "execTimeoutSeconds", "type": "number", "notes": "Clamped 600..3600s execution timeout" },
+        { "name": "startAfterAccount", "type": "string|null", "notes": "Optional account cursor after undecided create retry" }
+      ]
+    },
+    {
+      "name": "ComputeResultReceipt",
+      "kind": "json",
+      "fields": [
+        { "name": "outcome_class", "type": "string", "notes": "ok | failed | empty | not-run | indeterminate" },
+        { "name": "code", "type": "string", "notes": "Canonical receipt/error code (e.g. VMCP_OK, VIDEOMCP_TIMEOUT)" },
+        { "name": "backend", "type": "string", "notes": "Executed backend identifier" },
+        { "name": "job_id", "type": "string|null", "notes": "Remote vgpumcp job_id" },
+        { "name": "account", "type": "string|null", "notes": "Selected account label" },
+        { "name": "account_id", "type": "string|null", "notes": "Canonical sha256 account_id" },
+        { "name": "supplied_accounts", "type": "string[]", "notes": "Unpinned candidate accounts passed to job (max 16)" },
+        { "name": "rotation", "type": "object|null", "notes": "Rotation & gpu_hardware telemetry" },
+        { "name": "warm", "type": "object", "notes": "Normalized warm_lease_id, warm_reused, warm_retained, warm_effective_stop_at" },
+        { "name": "spend_units", "type": "number", "notes": "Reported compute units" },
+        { "name": "gpu_seconds", "type": "number", "notes": "Measured or telemetry GPU seconds" },
+        { "name": "bytes", "type": "Buffer|null", "notes": "Decoded output image bytes on ok" }
+      ]
+    },
+    {
+      "name": "UnifiedOutputRecord",
+      "kind": "table",
+      "fields": [
+        { "name": "ai_task_id", "type": "TEXT PRIMARY KEY", "notes": "Single canonical output record in ai_image_tasks" },
+        { "name": "status", "type": "TEXT", "notes": "queued | running | completed | failed" },
+        { "name": "requested_output_type", "type": "TEXT", "notes": "perspective_draft | equirectangular_2_1 | floorplan_topdown | floorplan_cutaway" },
+        { "name": "provider_metadata", "type": "JSON", "notes": "Includes stage_renders[], warm telemetry, rotation, and receipt metrics (no duplicate render rows)" },
+        { "name": "output_path", "type": "TEXT", "notes": "Persisted PNG/WebP artifact path" },
+        { "name": "output_sha256", "type": "TEXT", "notes": "SHA-256 digest for integrity and thumb cache key" }
+      ]
+    },
+    {
+      "name": "ArchitectureDagContract",
+      "kind": "config",
+      "fields": [
+        { "name": "domains", "type": "string[]", "notes": "['auth', 'ledger', 'media', 'vgpu-gateway', 'pipelines', 'outputs', 'governance', 'routes']" },
+        { "name": "vgpuTransportAllowlist", "type": "string[]", "notes": "['local-api/modules/vgpu-gateway/**']" },
+        { "name": "ledgerWriteAllowlist", "type": "string[]", "notes": "['local-api/modules/ledger/**', 'local-api/points-ledger.mjs']" },
+        { "name": "maxFacadeLines", "type": "number", "notes": "500" },
+        { "name": "maxLeafLines", "type": "number", "notes": "1000 (target 800)" }
+      ]
+    }
+  ]
+}
