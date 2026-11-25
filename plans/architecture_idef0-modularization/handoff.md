@@ -182,3 +182,38 @@ Runtime: Node 24 (`/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test`).
 - **Immutable SHA-256 verification**:
   - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
   - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
+
+## Slice 3 Report: A1 Auth / A2 Ledger / A6 Outputs + Governance & Routes -> Thin `server.mjs` (2026-11-26)
+
+### 1. Extracted `local-api/modules/{auth,ledger,outputs,governance,routes}/` Modules & Compatibility Shims
+
+| File | Role | LOC | Ceiling / Baseline |
+| --- | --- | --- | --- |
+| `local-api/modules/auth/auth-facade.mjs` | A1 Request Context, OIDC/JWT Attach, Verified Member Gate, Case/Project/Task ABAC | 308 | `<= 500` (facade) |
+| `local-api/modules/auth/identity-service.mjs` | A1 scrypt Password Auth, HMAC JWT, Google Sign-In/Exchange, Phone OTP, LINE Binding, Rate Limit | 710 | `<= 1000` (leaf) |
+| `local-api/modules/ledger/ledger-facade.mjs` | A2 Points Ledger Facade over `points-ledger.mjs` & `billing-settlement.mjs` | 66 | `<= 500` (facade) |
+| `local-api/modules/ledger/billing-settlement.mjs` | A2 Stripe Checkout/Webhook, Point Unlock/Spend Settlement, Subscriptions, Payment Methods, Grant Expiry Sweeper | 334 | `<= 1000` (leaf) |
+| `local-api/modules/outputs/outputs-facade.mjs` | A6 Customer Output Views Facade (`serializeImageTask`, `refreshImageTask`, `adminOutputs`) | 140 | `<= 500` (facade) |
+| `local-api/modules/outputs/task-projection-store.mjs` | A6 Single-Table `ai_image_tasks` Projection + Nested `stage_renders[]`, Legacy Render Dedup, WebP/JPEG Thumb Cache | 842 | `<= 1000` (leaf) |
+| `local-api/modules/governance/db-bootstrap.mjs` | SQLite WAL Schema Bootstrap, Additive Migrations, R5.2 Legacy Stage Migration | 872 | `<= 1000` (leaf) |
+| `local-api/modules/governance/isafe-cases-service.mjs` | iSAFE R5.2 Cases, Gate Evaluation, Evidence, Field Evidence, Legacy Parity, Outbox, PGP | 438 | `<= 1000` (leaf) |
+| `local-api/modules/governance/r9-governance-service.mjs` | R9 / Patent V7 Risk States, Trigger Rules/Evaluations, Notifications, Audit Outputs, Decisions | 246 | `<= 1000` (leaf) |
+| `local-api/modules/governance/spatial-project-service.mjs` | StructuredSpace, AutoLayout Geometry, SketchUp Connectors, Approved Assets, Local Artifacts, Proposal Snapshots | 776 | `<= 1000` (leaf) |
+| `local-api/modules/governance/handoff-project-service.mjs` | Handoff V2 & Case Proposals, StyleMatch Project Sync, Workspace Members, Budget Scenarios, Email Notifications, Knowledge/Risk/Gate/PGP | 571 | `<= 1000` (leaf) |
+| `local-api/modules/routes/http-utils.mjs` | CORS, JSON/Raw/Form Body Readers, Public Trial & Case Request Guards | 93 | `<= 500` (route) |
+| `local-api/modules/routes/auth-user-routes.mjs` | HTTP Routes for `/api/v1/auth/*` and `/api/v1/user/*` | 212 | `<= 500` (route) |
+| `local-api/modules/routes/admin-routes.mjs` | HTTP Routes for Stripe Webhook, Support Chat, Points Pricing/Spend, and `/api/v1/admin/*` | 228 | `<= 500` (route) |
+| `local-api/modules/routes/ai-generation-routes.mjs` | HTTP Routes for AI Health/Schemas, Member/Anon/Case AI Image Tasks, and VideoMCP Renders | 439 | `<= 500` (route) |
+| `local-api/modules/routes/stylematch-project-routes.mjs` | HTTP Routes for StyleMatch Workspace, Budget, Notifications, TWCID, StyleMix, StyleTest, and Project Ingest/PGP | 311 | `<= 500` (route) |
+| `local-api/modules/routes/stylematch-spatial-routes.mjs` | HTTP Routes for StructuredSpace, AutoLayout, Connectors, Approved Assets, Local Artifacts, ViewSets, Catalog, Proposals | 170 | `<= 500` (route) |
+| `local-api/modules/routes/isafe-governance-routes.mjs` | HTTP Routes for Platform Health/Capabilities, Field Evidence, Intake Proposals, Jobs, R5.2 Cases, R9 Governance | 275 | `<= 500` (route) |
+| `local-api/admin-outputs.mjs` | Thin Strangler-Fig compatibility re-export shim -> `modules/outputs/outputs-facade.mjs` | 17 | down from 799 LOC |
+| `local-api/server.mjs` | Thin Composition Root (config, DB bootstrap, A1–A6 + governance + routes wiring, server lifecycle, `selectVgpuSourceRoute`) | 270 | `< 500` LOC (down from 5,727 LOC; original 8,213 LOC) |
+
+### 2. Verification Gate (Node 24)
+
+- `local-api/test-architecture-boundaries.mjs`: `7/7` pass (`0 fail`), `server.mjs=270 LOC` (`< 500`), `modules=36, edges=133, hasRoutesDir=true`, `0` DAG violations, `0` `ARCH_VGPU_TRANSPORT_LEAK`, `0` `ARCH_LEDGER_MUTATION_LEAK`, `0` `ARCH_LOC_CEILING_EXCEEDED`.
+- **All 35 offline suites** (`local-api/test-*.mjs` baseline-green suites): `35/35` suites passed, `255/255` tests passed, `0 fail`.
+- **Immutable SHA-256 verification**:
+  - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
+  - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)

@@ -24,11 +24,11 @@
 
 ## Slice 3: A1/A2/A6, Governance & Route Extraction (Thin server.mjs < 500 LOC)
 
-- [ ] 3.1 Extract `A1` (`local-api/modules/auth/auth-facade.mjs`, `identity-service.mjs`) covering OIDC, Google Sign-In, scrypt auth, rate limit, and case ABAC — artifact: local-api/modules/auth/auth-facade.mjs
-- [ ] 3.2 Extract `A2` (`local-api/modules/ledger/ledger-facade.mjs`, `billing-settlement.mjs`) wrapping `points-ledger.mjs` without altering wallet or `point_grant_expiries` invariants (`split: local-api/points-ledger.mjs`) — artifact: local-api/modules/ledger/ledger-facade.mjs
-- [ ] 3.3 Extract `A6` (`local-api/modules/outputs/outputs-facade.mjs`, `task-projection-store.mjs`) consolidating `ai_image_tasks` single-table projection + nested `stage_renders[]` and retiring new `stylematch_video_render_jobs` writes (`split: local-api/admin-outputs.mjs`) — artifact: local-api/modules/outputs/outputs-facade.mjs
-- [ ] 3.4 Extract non-AI governance/spatial services (`local-api/modules/governance/*.mjs`) and HTTP route modules (`local-api/modules/routes/*.mjs`) until `local-api/server.mjs` is `< 500` lines — artifact: local-api/modules/routes/ai-generation-routes.mjs
-- [ ] 3.5 Verify Slice 3 gate: `wc -l local-api/server.mjs < 500`, `AdminOutputs` single-row deduplication tests, `test-points-and-admin.mjs`, `test-point-grant-expiry.mjs`, and `test-architecture-boundaries.mjs` (`0 fail`) — artifact: local-api/test-admin-outputs.mjs
+- [x] 3.1 Extract `A1` (`local-api/modules/auth/auth-facade.mjs`, `identity-service.mjs`) covering OIDC, Google Sign-In, scrypt auth, rate limit, and case ABAC — artifact: local-api/modules/auth/auth-facade.mjs
+- [x] 3.2 Extract `A2` (`local-api/modules/ledger/ledger-facade.mjs`, `billing-settlement.mjs`) wrapping `points-ledger.mjs` without altering wallet or `point_grant_expiries` invariants (`split: local-api/points-ledger.mjs`) — artifact: local-api/modules/ledger/ledger-facade.mjs
+- [x] 3.3 Extract `A6` (`local-api/modules/outputs/outputs-facade.mjs`, `task-projection-store.mjs`) consolidating `ai_image_tasks` single-table projection + nested `stage_renders[]` and retiring new `stylematch_video_render_jobs` writes (`split: local-api/admin-outputs.mjs`) — artifact: local-api/modules/outputs/outputs-facade.mjs
+- [x] 3.4 Extract non-AI governance/spatial services (`local-api/modules/governance/*.mjs`) and HTTP route modules (`local-api/modules/routes/*.mjs`) until `local-api/server.mjs` is `< 500` lines — artifact: local-api/modules/routes/ai-generation-routes.mjs
+- [x] 3.5 Verify Slice 3 gate: `wc -l local-api/server.mjs < 500`, `AdminOutputs` single-row deduplication tests, `test-points-and-admin.mjs`, `test-point-grant-expiry.mjs`, and `test-architecture-boundaries.mjs` (`0 fail`) — artifact: local-api/test-admin-outputs.mjs
 
 ## Slice 4: End-to-End Verification & Cutover (Execution Phase Only)
 
