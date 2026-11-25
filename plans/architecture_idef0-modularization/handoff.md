@@ -217,3 +217,42 @@ Runtime: Node 24 (`/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test`).
 - **Immutable SHA-256 verification**:
   - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
   - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
+
+
+## Slice 4A Report: Legacy Shim Retirement & Strict Final Offline/Build Gate (2026-11-26)
+
+### 1. Retired Legacy Shims & Newly Split Modules
+
+**Retired legacy shims (deleted)**:
+- `local-api/videomcp-adapter.mjs` (was 1,388 LOC)
+- `local-api/vgpumcp-txt2img-provider.mjs` (was 40 LOC)
+- `local-api/vgpu-warm-policy.mjs` (was 21 LOC)
+- `local-api/vgpu-account-selection.mjs` (was 29 LOC)
+- `local-api/admin-outputs.mjs` (was 17 LOC)
+
+**Moved / Split Modules & Composition Root**:
+
+| File | Role | LOC | Ceiling / Baseline |
+| --- | --- | --- | --- |
+| `local-api/modules/pipelines/restyle-prompt-builder.mjs` | A5 Restyle/Staging/SDXL Direct constants, prompt/lighting filter, mask/denoise/createSpec builders, daily quota & trial budget stores | 451 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/restyle-output-helpers.mjs` | A5 Restyle SQLite job/audit table init, WebDAV clip retrieval, RMSE low-change check, row serializer | 228 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/restyle-render-service.mjs` | A5 Restyle/Staging/SDXL render lifecycle service & `executeFloorplanComfyLockJob` (imports `../vgpu-gateway/index.mjs` only) | 890 | `<= 1000` (leaf) |
+| `local-api/modules/vgpu-gateway/vgpumcp-service-runner.mjs` | A4 Bun stdio bridge for `vgpumcp/{service,token-source,proxy}` moved from `local-api/` root into `modules/vgpu-gateway/` | 99 | `<= 1000` (leaf) |
+| `local-api/server.mjs` | Thin Composition Root (zero legacy shim or VGPU transport references) | 271 | `< 500` LOC |
+
+**Migrated Callers**:
+- Runtime: `local-api/server.mjs`, `local-api/floorplan-object-lock-harness.mjs`, `local-api/modules/vgpu-gateway/unified-transport.mjs`.
+- Tests (11 files): `test-admin-outputs.mjs`, `test-anonymous-trial-vgpumcp.test.mjs`, `test-floorplan-comfy-lock-route.mjs`, `test-orig-comfy-parity.mjs`, `test-sdxl-colab-routes.test.mjs`, `test-vgpu-account-selection.mjs`, `test-vgpu-gateway.mjs`, `test-vgpu-warm-policy.mjs`, `test-vgpumcp-txt2img-provider.mjs`, `test-videomcp-adapter.mjs`, `test-wave2-full-open.mjs`.
+
+### 2. Verification Gate (Node 24 + ESLint + Vite Build)
+
+- `STYLEMATCH_ARCH_STRICT_FINAL=1 node --test local-api/test-architecture-boundaries.mjs`: `7/7` pass (`0 fail`), `server.mjs=271 LOC` (`< 500`), `modules=40, edges=134, hasRoutesDir=true, strictFinal=true` (`0` DAG violations, `0` `ARCH_VGPU_TRANSPORT_LEAK`, `0` `ARCH_LEDGER_MUTATION_LEAK`, `0` `ARCH_LOC_CEILING_EXCEEDED`).
+- **All 35 baseline-green offline `node:test` suites** (`STYLEMATCH_ARCH_STRICT_FINAL=1`): `35/35` suites passed, `255/255` tests passed, `0 fail`.
+- **Standalone offline scripts** (`COMFYUI_PYTHON=python3`): `local-api/test-direction-completion.mjs` PASS, `local-api/test-panorama-projection.mjs` PASS.
+- **Frontend checks**:
+  - `npm run lint` (`eslint . --quiet`) & `./node_modules/.bin/eslint .`: `0` errors, `0` warnings.
+  - `./node_modules/.bin/vite build` (without `npm run build` / `prebuild`): succeeded cleanly (`2681` modules transformed, built in `16.62s`).
+- **Immutable SHA-256 verification**:
+  - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
+  - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
+- **Task 4.3 (`live GPU verification & CT100 cutover`)**: Intentionally NOT executed in Slice 4A (`[ ]`), awaiting Yeats' explicit sign-off.

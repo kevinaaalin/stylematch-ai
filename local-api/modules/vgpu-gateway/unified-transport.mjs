@@ -284,11 +284,11 @@ export function createNodeHttpsMcpClient({ serverUrl, caPem, serviceBearer, defa
 }
 
 /**
- * Stdio JSON bridge client spawning `bun local-api/vgpumcp-service-runner.mjs`.
+ * Stdio JSON bridge client spawning `bun local-api/modules/vgpu-gateway/vgpumcp-service-runner.mjs`.
  */
 export function createBunRunnerClient({
   bunBin = process.env.BUN_BIN || "bun",
-  runnerPath = join(__dirname, "../../vgpumcp-service-runner.mjs"),
+  runnerPath = join(__dirname, "./vgpumcp-service-runner.mjs"),
   config = {},
   timeoutMs = 120_000,
 } = {}) {

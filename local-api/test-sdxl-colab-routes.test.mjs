@@ -9,8 +9,8 @@ import {
   SDXL_IMG2IMG_BACKEND,
   SDXL_INPAINT_BACKEND,
   SDXL_IPADAPTER_BACKEND,
-  createVideoMcpAdapter,
-} from "./videomcp-adapter.mjs";
+  createRestyleRenderService as createVideoMcpAdapter,
+} from "./modules/pipelines/restyle-render-service.mjs";
 import {
   SDXL_INPAINT_MASK_COVERAGE_BOUNDS,
   canonicalizeInpaintMask,

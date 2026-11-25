@@ -23,7 +23,7 @@ import {
   resolveCanonicalAccountId,
   verifyPngArtifact,
   WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS,
-} from "./vgpumcp-txt2img-provider.mjs";
+} from "./modules/vgpu-gateway/index.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

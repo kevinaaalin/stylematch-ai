@@ -43,9 +43,10 @@ import {
 } from "./modules/vgpu-gateway/index.mjs";
 import { createProductionAdapters } from "./production-adapters.mjs";
 import { scheduleRetentionPurge } from "./retention-purge.mjs";
+import { createRestyleRenderService } from "./modules/pipelines/restyle-render-service.mjs";
+import { SDXL_IMG2IMG_BACKEND, SDXL_INPAINT_BACKEND, VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME } from "./modules/pipelines/restyle-prompt-builder.mjs";
 import { createSupportService, supportConfigFromEnv } from "./support-chat.mjs";
 import { isVertexGeminiConfigured, vertexGeminiConfig } from "./vertex-gemini-image-provider.mjs";
-import { SDXL_IMG2IMG_BACKEND, SDXL_INPAINT_BACKEND, VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME, createVideoMcpAdapter } from "./videomcp-adapter.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.ISAFE_API_HOST || "127.0.0.1";
@@ -121,7 +122,7 @@ const productionAdapters = createProductionAdapters(db, {
 });
 
 const vgpuTxt2ImgProvider = createVgpuTxt2ImgProvider({ dataDir });
-const videoMcp = createVideoMcpAdapter(db, { dataDir });
+const videoMcp = createRestyleRenderService(db, { dataDir });
 const siteTrafficTracker = createSiteTrafficTracker({ db });
 const warmRenewConfig = resolveWarmRenewConfig(process.env, { isVgpuConfigured: vgpuTxt2ImgProvider.isConfigured() });
 const warmManager = createWarmManager({ provider: vgpuTxt2ImgProvider, trafficTracker: siteTrafficTracker, ...warmRenewConfig });

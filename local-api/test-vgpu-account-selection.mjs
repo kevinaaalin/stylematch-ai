@@ -7,11 +7,16 @@ import { encodePngRgb } from "./png-utils.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_VGPU_ACCOUNT_PRIORITY, accountArgv, parseStartupAccountFailure, partitionAccountGroups,
-  resolveMaxAccountsPerJob, selectJobAccounts,
-} from "./vgpu-account-selection.mjs";
-import { resolveVideoMcpCommand, createVideoMcpAdapter } from "./videomcp-adapter.mjs";
-import { createVgpuTxt2ImgProvider } from "./vgpumcp-txt2img-provider.mjs";
+  DEFAULT_VGPU_ACCOUNT_PRIORITY,
+  accountArgv,
+  createVgpuTxt2ImgProvider,
+  parseStartupAccountFailure,
+  partitionAccountGroups,
+  resolveMaxAccountsPerJob,
+  resolveVideoMcpCommand,
+  selectJobAccounts,
+} from "./modules/vgpu-gateway/index.mjs";
+import { createRestyleRenderService as createVideoMcpAdapter } from "./modules/pipelines/restyle-render-service.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const sha = (s) => createHash("sha256").update(s).digest("hex");

@@ -10,11 +10,11 @@ import {
   DAILY_RENDER_LIMIT,
   TRIAL_BUDGET_TOTAL_CAP,
   createDailyQuotaStore,
+  createRestyleRenderService as createVideoMcpAdapter,
   createTrialBudgetStore,
-  createVideoMcpAdapter,
   resolveDailyRenderLimit,
   resolveTrialBudgetCap,
-} from "./videomcp-adapter.mjs";
+} from "./modules/pipelines/restyle-render-service.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");

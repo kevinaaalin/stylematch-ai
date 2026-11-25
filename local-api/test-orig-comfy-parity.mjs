@@ -20,8 +20,8 @@ import {
   sanitizeSdxlRenderParams,
   selectVgpuSourceRoute,
 } from "./comfy-parity.mjs";
-import { buildTxt2ImgJobCreateArgs } from "./vgpumcp-txt2img-provider.mjs";
-import { SDXL_IMG2IMG_BACKEND, SDXL_INPAINT_BACKEND, createVideoMcpAdapter } from "./videomcp-adapter.mjs";
+import { buildTxt2ImgJobCreateArgs } from "./modules/vgpu-gateway/index.mjs";
+import { SDXL_IMG2IMG_BACKEND, SDXL_INPAINT_BACKEND, createRestyleRenderService as createVideoMcpAdapter } from "./modules/pipelines/restyle-render-service.mjs";
 import { readGreyRaw } from "./staging-mask.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

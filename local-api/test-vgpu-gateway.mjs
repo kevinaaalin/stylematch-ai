@@ -11,13 +11,13 @@ import {
   WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS,
   classifyVgpuOutcome,
   createVgpuGateway,
+  createVgpuTxt2ImgProvider,
   createWarmManager,
   normalizeComputeReceipt,
   resolveMaxAccountsPerJob,
   unwrapWarmToolEnvelope,
 } from "./modules/vgpu-gateway/index.mjs";
-import { createVgpuTxt2ImgProvider } from "./vgpumcp-txt2img-provider.mjs";
-import { createVideoMcpAdapter } from "./videomcp-adapter.mjs";
+import { createRestyleRenderService as createVideoMcpAdapter } from "./modules/pipelines/restyle-render-service.mjs";
 
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");
 const scratchRoot = join(cacheHome, "scratch", `stylematch-vgpu-gateway-test-${process.pid}-${Date.now()}`);

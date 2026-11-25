@@ -6,14 +6,14 @@ import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  createVideoMcpAdapter,
-  createTrialBudgetStore,
-  createWebDavSocketClient,
-  generateCapabilityToken,
-  compareCapabilityTokens,
-  TRIAL_BUDGET_TOTAL_CAP,
   CONSERVATIVE_JOB_MAX_UNITS,
-} from "./videomcp-adapter.mjs";
+  TRIAL_BUDGET_TOTAL_CAP,
+  compareCapabilityTokens,
+  createRestyleRenderService as createVideoMcpAdapter,
+  createTrialBudgetStore,
+  generateCapabilityToken,
+} from "./modules/pipelines/restyle-render-service.mjs";
+import { createWebDavSocketClient } from "./modules/vgpu-gateway/index.mjs";
 
 async function openDb() {
   try { const { DatabaseSync } = await import("node:sqlite"); return new DatabaseSync(":memory:"); }

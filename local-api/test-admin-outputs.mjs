@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAdminOutputs, decodeCursor, encodeCursor, statusGroup, warmAdminOutputThumbs } from "./admin-outputs.mjs";
+import { createAdminOutputs, decodeCursor, encodeCursor, statusGroup, warmAdminOutputThumbs } from "./modules/outputs/outputs-facade.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");

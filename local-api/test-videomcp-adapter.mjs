@@ -5,13 +5,31 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CANVAS_POLICY, DAILY_RENDER_LIMIT, assertRenderIdentity, classifyStatus, createDailyQuotaStore, createStdioMcpClient,
-  createVideoMcpAdapter, createWebDavSocketClient, filterLightingTerms, normalizeReferenceImage, normalizedCanvas, resolveVideoMcpCommand,
-  resolveVgpuClientBin, resolveVideoMcpAccountPriority,
-  LOW_CHANGE_MESSAGE, SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD, STAGING_REFUSAL_MESSAGES, resolveDenoiseList,
-} from "./videomcp-adapter.mjs";
-import { interpretVideoJobStatus } from "./vgpu-account-selection.mjs";
-import { formatUserErrorMessage } from "./vgpumcp-txt2img-provider.mjs";
+  CANVAS_POLICY,
+  normalizeReferenceImage,
+  normalizedCanvas,
+} from "./modules/media/media-facade.mjs";
+import {
+  DAILY_RENDER_LIMIT,
+  LOW_CHANGE_MESSAGE,
+  SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD,
+  STAGING_REFUSAL_MESSAGES,
+  assertRenderIdentity,
+  createDailyQuotaStore,
+  createRestyleRenderService as createVideoMcpAdapter,
+  filterLightingTerms,
+  resolveDenoiseList,
+} from "./modules/pipelines/restyle-render-service.mjs";
+import {
+  classifyStatus,
+  createStdioMcpClient,
+  createWebDavSocketClient,
+  formatUserErrorMessage,
+  interpretVideoJobStatus,
+  resolveVideoMcpAccountPriority,
+  resolveVideoMcpCommand,
+  resolveVgpuClientBin,
+} from "./modules/vgpu-gateway/index.mjs";
 import {
   DEFAULT_NEGATIVE_PROMPT, DENOISE_BOUNDS, RENDER_STRENGTH, buildRenderPrompt, measureChangeRmse, normalizeRoomKey,
   selectRenderStrength, stripEmoji,
@@ -206,7 +224,7 @@ test("R2-1 stdio: registry resolves videomcp-stdio; one long-lived JSON-RPC chil
 });
 
 test("R2-4 timeouts: defaults are 15s for tools and 120s for video_job_run", async () => {
-  const mod = await import("./videomcp-adapter.mjs");
+  const mod = await import("./modules/vgpu-gateway/index.mjs");
   assert.equal(mod.DEFAULT_TOOL_TIMEOUT_MS, 15000);
   assert.equal(mod.RUN_TOOL_TIMEOUT_MS, 120000);
 });

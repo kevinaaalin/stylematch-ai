@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveHostBinary } from "./comfy-parity.mjs";
-import { CANVAS_POLICY } from "./videomcp-adapter.mjs";
+import { CANVAS_POLICY } from "./modules/media/media-facade.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const GEOM_SCRIPT_PATH = join(__dirname, "floorplan_lock_geom.py");

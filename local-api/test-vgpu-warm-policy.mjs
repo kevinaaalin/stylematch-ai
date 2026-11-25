@@ -16,7 +16,7 @@ import {
   shouldCountSiteTraffic,
   WARM_HARD_MAX_TIMEOUT_SECONDS,
   WARM_HARD_MIN_TIMEOUT_SECONDS,
-} from "./vgpu-warm-policy.mjs";
+} from "./modules/vgpu-gateway/index.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");

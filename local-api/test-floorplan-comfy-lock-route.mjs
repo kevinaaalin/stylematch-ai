@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildFloorplanComfyLockJobSpec, prepareFloorplanObjectLock } from "./floorplan-object-lock-harness.mjs";
-import { executeFloorplanComfyLockJob } from "./videomcp-adapter.mjs";
+import { executeFloorplanComfyLockJob } from "./modules/pipelines/restyle-render-service.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");
