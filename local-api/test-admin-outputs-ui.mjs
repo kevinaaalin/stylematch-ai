@@ -221,3 +221,48 @@ test("AdminOutputs renders 360 interactive panorama viewer and mode switch for e
   assert.match(html, /重設視角/);
   assert.doesNotMatch(html, /\[object Object\]/);
 });
+
+test("AdminOutputs defaults filter to completed and renders 已退點 badge and render diagnostics cleanly", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { page, React, renderToStaticMarkup } = await loadPage();
+  assert.equal(page.DEFAULT_ADMIN_OUTPUTS_FILTERS.status, "completed");
+
+  const refundedFailItem = {
+    ...realShapedItem,
+    id: "aitask_refunded",
+    status: "failed",
+    status_group: "failed",
+    error: "VGPU_TIMEOUT",
+    points_charged: 10,
+    points_refunded: true,
+    points_refunded_amount: 10,
+    points_net: 0,
+    render_job_id: "rnd_paired_1",
+    render_status: "unknown",
+    render_diagnostics: { render_id: "rnd_paired_1", status: "unknown", receipt_code: "UNDECIDED_TIMEOUT" },
+  };
+  const refundedRowHtml = renderToStaticMarkup(React.createElement(page.InboxRow, {
+    item: refundedFailItem,
+    expanded: false,
+    read: false,
+    onToggle: () => {},
+  }));
+  assert.match(refundedRowHtml, /已退點/);
+  assert.match(refundedRowHtml, /line-through/);
+  assert.match(refundedRowHtml, /10 點/);
+  assert.doesNotMatch(refundedRowHtml, /\[object Object\]/);
+
+  const nonRefundedRowHtml = renderToStaticMarkup(React.createElement(page.InboxRow, {
+    item: { ...refundedFailItem, id: "aitask_charged", points_refunded: false, points_refunded_amount: 0, points_net: 10 },
+    expanded: false,
+    read: false,
+    onToggle: () => {},
+  }));
+  assert.doesNotMatch(nonRefundedRowHtml, /已退點/);
+
+  const detailHtml = renderToStaticMarkup(React.createElement(page.MessageBody, { item: refundedFailItem, defaultShowDetails: true }));
+  assert.match(detailHtml, /扣 10 點，已退 10 點（實扣 0 點）/);
+  assert.match(detailHtml, /rnd_paired_1/);
+  assert.match(detailHtml, /UNDECIDED_TIMEOUT/);
+  assert.doesNotMatch(detailHtml, /\[object Object\]/);
+});

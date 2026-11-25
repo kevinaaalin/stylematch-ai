@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_CANONICAL_ACCOUNT_IDS,
   DEFAULT_VGPU_ACCOUNT_PRIORITY,
+  interpretVideoJobStatus,
+  isIndeterminateVgpuStatus,
   normalizeAccountPriority,
   pickRotationInfo,
   resolveMaxAccountsPerJob,
@@ -233,9 +235,7 @@ export function isPromptUnsafe(code, message = "") {
 }
 
 export function isIndeterminateCode(code = "", status = "") {
-  const c = String(code || "");
-  const s = String(status || "");
-  return s === "indeterminate" || c === "VMCP_STATE_STALE" || c === "VGPUMCP_INDETERMINATE" || c.endsWith("_UNKNOWN");
+  return isIndeterminateVgpuStatus(code, status);
 }
 
 export function formatUserErrorMessage(error) {
@@ -246,7 +246,7 @@ export function formatUserErrorMessage(error) {
   if (code === "VMCP_JOB_BUSY") {
     return "目前 GPU 忙碌中，請稍後再試。";
   }
-  if (isIndeterminateCode(code, error?.details?.result_status)) {
+  if (isIndeterminateCode(code, error?.details?.result_status || error?.details?.outcome_class || error?.details?.outcome)) {
     return "GPU 任務狀態未明 (indeterminate)，系統已停止自動重試以避免重複計費，請聯繫管理員確認。";
   }
   if (code === "VGPUMCP_ALL_ACCOUNTS_EXHAUSTED") {
@@ -1170,6 +1170,7 @@ export function createVgpuTxt2ImgProvider(options = {}) {
     // 4. video_job_status polling (>= 30s interval in production)
     const timeoutAtMs = Date.now() + createArgs.exec_timeout_seconds * 1000 + 60_000;
     let statusRes;
+    let statusInfo;
     while (true) {
       await sleepFn(pollIntervalMs);
       try {
@@ -1179,23 +1180,16 @@ export function createVgpuTxt2ImgProvider(options = {}) {
         invalidateIfCredentialError(err?.code);
         throw err;
       }
-      const topCode = statusRes?.code || "";
-      invalidateIfCredentialError(topCode);
-      if (isIndeterminateCode(topCode, statusRes?.status)) {
-        throw providerError(statusRes?.message || "Job status indeterminate.", topCode || "VGPUMCP_STATUS_INDETERMINATE", 502, {
-          job_id: jobId,
-          account: accountName,
-          outcome_class: "indeterminate",
-          pre_s1: false,
-        });
-      }
-      const data = statusRes?.data || {};
-      if (data.final === true) break;
+      invalidateIfCredentialError(statusRes?.code);
+      statusInfo = interpretVideoJobStatus(statusRes);
+      invalidateIfCredentialError(statusInfo.code);
+      if (statusInfo.terminal) break;
       if (Date.now() >= timeoutAtMs) {
         throw providerError("Timed out polling vgpumcp job status.", "VGPUMCP_POLL_TIMEOUT_UNKNOWN", 504, {
           job_id: jobId,
           account: accountName,
           outcome_class: "indeterminate",
+          phase: statusInfo.phase,
           pre_s1: false,
         });
       }
@@ -1203,37 +1197,49 @@ export function createVgpuTxt2ImgProvider(options = {}) {
 
     // Evaluate final receipt (never retry/failover post-acceptance)
     const rawResult = statusRes?.data?.result;
-    const resultStatus = typeof rawResult === "string" ? rawResult : rawResult?.status;
-    const resultCode = typeof rawResult === "object" ? rawResult?.code || statusRes?.code : statusRes?.code;
-    const resultMsg = typeof rawResult === "object" ? rawResult?.message || statusRes?.message : statusRes?.message;
-    invalidateIfCredentialError(resultCode);
+    const resultStatus = statusInfo.receiptStatus || statusInfo.outcome || undefined;
+    const meaningfulCode = statusInfo.code && statusInfo.code !== "VMCP_OK" ? statusInfo.code : null;
+    const resultMsg = statusInfo.message;
 
-    if (isPromptUnsafe(resultCode, resultMsg)) {
+    if (isPromptUnsafe(meaningfulCode, resultMsg)) {
       throw providerError("提示詞未通過安全過濾檢查 (VMCP_PROMPT_UNSAFE)", "VMCP_PROMPT_UNSAFE", 422, {
         job_id: jobId,
         account: accountName,
+        phase: statusInfo.phase,
+        outcome: statusInfo.outcome,
         pre_s1: false,
       });
     }
-    if (isIndeterminateCode(resultCode, resultStatus)) {
-      throw providerError(resultMsg || "Job completed with indeterminate outcome.", resultCode || "VGPUMCP_JOB_INDETERMINATE", 502, {
+    if (statusInfo.indeterminate || isIndeterminateCode(meaningfulCode, resultStatus)) {
+      throw providerError(resultMsg || "Job completed with indeterminate outcome.", meaningfulCode || "VGPUMCP_JOB_INDETERMINATE", 502, {
         job_id: jobId,
         account: accountName,
         result_status: resultStatus,
+        outcome: statusInfo.outcome,
+        phase: statusInfo.phase,
         outcome_class: "indeterminate",
         // vgpumcp worstOf() carries the S6 teardown result next to the pipeline result. Surfaced for callers'
         // retry policy only; this provider itself never retries an indeterminate outcome.
-        teardown_code: (typeof rawResult === "object" ? rawResult?.data?.teardown?.code : null) ?? statusRes?.data?.teardown?.code ?? null,
+        teardown_code: statusInfo.teardownCode,
         pre_s1: false,
       });
     }
-    if (resultStatus !== "ok") {
-      throw providerError(resultMsg || `vgpumcp job ended with result=${resultStatus}`, resultCode || "VGPUMCP_JOB_FAILED", 502, {
-        job_id: jobId,
-        account: accountName,
-        result_status: resultStatus,
-        pre_s1: false,
-      });
+    if (!statusInfo.ok) {
+      throw providerError(
+        resultMsg || `vgpumcp job ended with result=${resultStatus}`,
+        meaningfulCode || "VGPUMCP_JOB_FAILED",
+        502,
+        {
+          job_id: jobId,
+          account: accountName,
+          result_status: resultStatus,
+          outcome: statusInfo.outcome,
+          phase: statusInfo.phase,
+          outcome_class: statusInfo.outcome || "failed",
+          teardown_code: statusInfo.teardownCode,
+          pre_s1: false,
+        },
+      );
     }
 
     // 5. Fetch result.json + output/clip_1.png via MCP resources/read

@@ -141,3 +141,165 @@ export function pickRotationInfo(...sources) {
   }
   return Object.keys(out).length ? out : null;
 }
+
+export const OK_VGPU_JOB_OUTCOMES = new Set(["ok", "completed", "succeeded"]);
+export const FAILED_VGPU_JOB_OUTCOMES = new Set(["failed", "not-run", "empty", "cancelled", "canceled", "error", "rejected"]);
+export const TERMINAL_VGPU_JOB_OUTCOMES = new Set([...OK_VGPU_JOB_OUTCOMES, ...FAILED_VGPU_JOB_OUTCOMES, "indeterminate"]);
+export const UNDECIDED_VGPU_STATUS_CODES = new Set(["VMCP_STATE_STALE", "VMCP_RESULT_RECEIPT_UNREADABLE"]);
+
+function pickMeaningfulVgpuCode(...candidates) {
+  for (const raw of candidates) {
+    const code = typeof raw === "string" ? raw.trim() : "";
+    if (code && code !== "VMCP_OK") return code;
+  }
+  for (const raw of candidates) {
+    const code = typeof raw === "string" ? raw.trim() : "";
+    if (code) return code;
+  }
+  return null;
+}
+
+export function isIndeterminateVgpuStatus(code = "", status = "") {
+  const c = String(code || "").trim();
+  const s = String(status || "").trim().toLowerCase();
+  return s === "indeterminate"
+    || UNDECIDED_VGPU_STATUS_CODES.has(c)
+    || c === "VGPUMCP_INDETERMINATE"
+    || c.endsWith("_UNKNOWN")
+    || c.endsWith("_UNDECIDED");
+}
+
+/**
+ * Normalizes a raw vgpumcp `video_job_status` response so every poll loop exits immediately
+ * whenever `data.final === true`, `phase === "settled"`, or a terminal `outcome` is reported.
+ */
+export function interpretVideoJobStatus(statusResult) {
+  const data = statusResult?.data && typeof statusResult.data === "object" ? statusResult.data : {};
+  const rawResult = data.result;
+  const receipt = rawResult && typeof rawResult === "object" ? rawResult : null;
+  const receiptData = receipt?.data && typeof receipt.data === "object" ? receipt.data : {};
+
+  const topStatus = statusResult?.status != null ? String(statusResult.status).trim().toLowerCase() : null;
+  const phase = String(data.phase || receipt?.phase || "").trim().toLowerCase() || null;
+  const dataOutcome = data.outcome != null ? String(data.outcome).trim().toLowerCase() : null;
+  const receiptOutcome = receipt?.outcome != null ? String(receipt.outcome).trim().toLowerCase() : null;
+  const receiptStatus = typeof rawResult === "string"
+    ? rawResult.trim().toLowerCase()
+    : (receipt?.status != null ? String(receipt.status).trim().toLowerCase() : null);
+
+  const code = pickMeaningfulVgpuCode(
+    receipt?.code,
+    receipt?.error_code,
+    data.code,
+    data.error_code,
+    statusResult?.code,
+    statusResult?.error_code,
+  );
+  const message = [receipt?.message, data.message, statusResult?.message]
+    .find((m) => typeof m === "string" && m.trim()) || null;
+  const teardownCode = receiptData?.teardown?.code ?? data?.teardown?.code ?? null;
+
+  const isFinal = data.final === true;
+  const isSettled = phase === "settled";
+  const hasUndecidedCode = UNDECIDED_VGPU_STATUS_CODES.has(statusResult?.code)
+    || UNDECIDED_VGPU_STATUS_CODES.has(receipt?.code)
+    || UNDECIDED_VGPU_STATUS_CODES.has(data?.code)
+    || UNDECIDED_VGPU_STATUS_CODES.has(data?.error_code);
+
+  // Indeterminate takes precedence over ok/failed so an undecided job never succeeds or auto-retries.
+  const explicitIndeterminate = topStatus === "indeterminate"
+    || dataOutcome === "indeterminate"
+    || receiptOutcome === "indeterminate"
+    || receiptStatus === "indeterminate"
+    || hasUndecidedCode
+    || isIndeterminateVgpuStatus(code, "");
+
+  const failedOutcome = [receiptStatus, receiptOutcome, dataOutcome, topStatus]
+    .find((s) => s && FAILED_VGPU_JOB_OUTCOMES.has(s)) || null;
+  const okOutcome = [receiptStatus, receiptOutcome, dataOutcome]
+    .find((s) => s && OK_VGPU_JOB_OUTCOMES.has(s)) || null;
+  const rawNonTerminalOutcome = dataOutcome || receiptOutcome || receiptStatus || null;
+
+  if (explicitIndeterminate) {
+    return {
+      terminal: true,
+      ok: false,
+      indeterminate: true,
+      outcome: "indeterminate",
+      phase,
+      code,
+      message,
+      teardownCode,
+      isFinal,
+      isSettled,
+      receipt,
+      receiptStatus,
+    };
+  }
+
+  if (failedOutcome) {
+    return {
+      terminal: true,
+      ok: false,
+      indeterminate: false,
+      outcome: failedOutcome,
+      phase,
+      code,
+      message,
+      teardownCode,
+      isFinal,
+      isSettled,
+      receipt,
+      receiptStatus,
+    };
+  }
+
+  if (isFinal || isSettled || okOutcome || (topStatus && topStatus !== "ok")) {
+    if (okOutcome && (!topStatus || topStatus === "ok")) {
+      return {
+        terminal: true,
+        ok: true,
+        indeterminate: false,
+        outcome: okOutcome,
+        phase,
+        code,
+        message,
+        teardownCode,
+        isFinal,
+        isSettled,
+        receipt,
+        receiptStatus,
+      };
+    }
+    const settledOutcome = rawNonTerminalOutcome || (topStatus && topStatus !== "ok" ? topStatus : null);
+    return {
+      terminal: true,
+      ok: false,
+      indeterminate: !settledOutcome || settledOutcome === "unknown",
+      outcome: settledOutcome || "indeterminate",
+      phase,
+      code,
+      message,
+      teardownCode,
+      isFinal,
+      isSettled,
+      receipt,
+      receiptStatus,
+    };
+  }
+
+  return {
+    terminal: false,
+    ok: false,
+    indeterminate: false,
+    outcome: rawNonTerminalOutcome,
+    phase,
+    code,
+    message,
+    teardownCode,
+    isFinal,
+    isSettled,
+    receipt,
+    receiptStatus,
+  };
+}

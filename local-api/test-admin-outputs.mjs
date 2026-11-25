@@ -316,3 +316,119 @@ test("admin-outputs thumbnails: dedup, bounded concurrency, invalidation, fallba
   assert.equal(fb.bytes.equals(srcPaths[1].bytes), true);
   db.close();
 });
+
+test("admin-outputs dedup: collapses paired task+render rows, keeps standalone renders, filters & paginates post-dedup, and computes accurate refund flags", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE users (user_id TEXT PRIMARY KEY, email TEXT, name TEXT);
+    CREATE TABLE user_point_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, tx_id TEXT UNIQUE, user_id TEXT, delta INTEGER,
+      balance_after INTEGER, tx_type TEXT, feature_key TEXT, reference_id TEXT, note TEXT, created_at TEXT
+    );
+    CREATE TABLE usage_cost_records (
+      user_id TEXT, email TEXT, feature_key TEXT, reference_id TEXT,
+      points_charged INTEGER DEFAULT 0, points_refunded INTEGER DEFAULT 0, net_points INTEGER DEFAULT 0, status TEXT DEFAULT 'pending'
+    );
+    CREATE TABLE ai_image_tasks (
+      ai_task_id TEXT PRIMARY KEY, prompt_id TEXT, trace_id TEXT, created_at TEXT, updated_at TEXT,
+      status TEXT, purpose TEXT, prompt TEXT, style_id TEXT, case_code TEXT, stylematch_project_id TEXT,
+      width INTEGER, height INTEGER, error TEXT, output_sha256 TEXT, output_path TEXT, output_mime_type TEXT,
+      output_filename TEXT, provider_id TEXT, model_id TEXT, requested_output_type TEXT, source_media_count INTEGER,
+      operation_metadata TEXT, provider_metadata TEXT, user_id TEXT
+    );
+    CREATE TABLE stylematch_video_render_jobs (
+      render_id TEXT PRIMARY KEY, trace_id TEXT, created_at TEXT, updated_at TEXT, settled_at TEXT, status TEXT,
+      prompt TEXT, project_id TEXT, render_mode TEXT, videomcp_job_id TEXT, account_id TEXT, client_account TEXT,
+      receipt_code TEXT, backend_result TEXT, output_sha256 TEXT, output_path TEXT, normalized_image_path TEXT,
+      create_spec TEXT, user_id TEXT
+    );
+  `);
+
+  db.prepare("INSERT INTO users (user_id, email, name) VALUES (?,?,?)").run("u1", "designer@example.com", "林設計師");
+  const insTask = db.prepare(`INSERT INTO ai_image_tasks
+    (ai_task_id, prompt_id, trace_id, created_at, updated_at, status, purpose, prompt, stylematch_project_id, width, height, error, output_path, provider_id, model_id, requested_output_type, source_media_count, operation_metadata, provider_metadata, user_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insRender = db.prepare(`INSERT INTO stylematch_video_render_jobs
+    (render_id, trace_id, created_at, updated_at, settled_at, status, prompt, project_id, render_mode, videomcp_job_id, client_account, receipt_code, backend_result, output_path, normalized_image_path, create_spec, user_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const insCost = db.prepare(`INSERT INTO usage_cost_records (user_id, email, feature_key, reference_id, points_charged, points_refunded, net_points, status) VALUES (?,?,?,?,?,?,?,?)`);
+  const insTx = db.prepare(`INSERT INTO user_point_transactions (tx_id, user_id, delta, balance_after, tx_type, feature_key, reference_id, created_at) VALUES (?,?,?,?,?,?,?,?)`);
+
+  // 1. Completed pair linked via prompt_id + provider_metadata.render_id (charged 10, not refunded)
+  insTask.run("t_comp_1", "vjob_c1", "tr_pair_comp_1", "2026-11-25T05:00:00.000Z", "2026-11-25T05:01:00.000Z", "completed", "design", "Modern oak room", "p1", 1024, 768, null, "/tmp/out1.png", "vgpumcp", "interior-restyle-colab", "perspective_draft", 1, "{}", JSON.stringify({ render_id: "r_comp_1", job_id: "vjob_c1" }), "u1");
+  insRender.run("r_comp_1", "tr_pair_comp_1", "2026-11-25T05:00:02.000Z", "2026-11-25T05:00:55.000Z", "2026-11-25T05:00:55.000Z", "completed", "Modern oak room", "p1", "restyle", "vjob_c1", "acc1", "OK", JSON.stringify({ data: { rotation: { actual_shape: "L4" } } }), "/tmp/r1.png", "/tmp/before1.png", "{}", "u1");
+  insCost.run("u1", "designer@example.com", "ai_img2img", "t_comp_1", 10, 0, 10, "completed");
+
+  // 2. Failed task + indeterminate backing render (legacy row: prompt_id null, matched by trace_id) AND auto-refunded
+  insTask.run("t_fail_refunded", null, "tr_legacy_fail_99", "2026-11-25T04:00:00.000Z", "2026-11-25T04:02:00.000Z", "failed", "design", "Dark walnut study", "p1", 1024, 768, "GPU timeout", null, "vgpumcp", "interior-restyle-colab", "perspective_draft", 1, "{}", JSON.stringify({ error_code: "VIDEOMCP_TIMEOUT" }), "u1");
+  insRender.run("r_fail_refunded", "tr_legacy_fail_99", "2026-11-25T04:00:03.000Z", "2026-11-25T04:02:00.000Z", null, "unknown", "Dark walnut study", "p1", "restyle", "vjob_f1", "acc2", "UNDECIDED_TIMEOUT", JSON.stringify({ data: { rotation: { actual_shape: "T4" } } }), null, "/tmp/before_f1.png", "{}", "u1");
+  insCost.run("u1", "designer@example.com", "ai_img2img", "t_fail_refunded", 10, 10, 0, "refunded");
+  insTx.run("tx_s1", "u1", -10, 90, "feature_spend", "ai_img2img", "t_fail_refunded", "2026-11-25T04:00:00.000Z");
+  insTx.run("tx_r1", "u1", 10, 100, "feature_refund", "ai_img2img", "t_fail_refunded", "2026-11-25T04:02:00.000Z");
+
+  // 3. Failed task NOT refunded (e.g. failed without refund transaction)
+  insTask.run("t_fail_norefund", "vjob_f2", "tr_pair_fail_2", "2026-11-25T03:30:00.000Z", "2026-11-25T03:31:00.000Z", "failed", "design", "Marble kitchen", "p1", 1024, 768, "Manual abort", null, "vgpumcp", "interior-restyle-colab", "perspective_draft", 1, "{}", JSON.stringify({ render_id: "r_fail_2", job_id: "vjob_f2" }), "u1");
+  insRender.run("r_fail_2", "tr_pair_fail_2", "2026-11-25T03:30:01.000Z", "2026-11-25T03:31:00.000Z", null, "failed", "Marble kitchen", "p1", "restyle", "vjob_f2", "acc1", "CANCELLED", "{}", null, null, "{}", "u1");
+  insCost.run("u1", "designer@example.com", "ai_img2img", "t_fail_norefund", 10, 0, 10, "failed");
+
+  // 4. Standalone completed render (NO corresponding ai_image_tasks row) + 2 more completed tasks for post-dedup pagination check
+  insRender.run("r_standalone", "tr_standalone_1", "2026-11-25T03:00:00.000Z", "2026-11-25T03:01:00.000Z", "2026-11-25T03:01:00.000Z", "completed", "Standalone staging", "p2", "staging", "vjob_solo", "acc1", "OK", "{}", "/tmp/solo.png", "/tmp/solo_b.png", "{}", "u1");
+  insTask.run("t_comp_2", "vjob_c2", "tr_pair_comp_2", "2026-11-25T02:00:00.000Z", "2026-11-25T02:01:00.000Z", "completed", "design", "Completed #2", "p1", 1024, 768, null, "/tmp/out2.png", "vgpumcp", "interior-restyle-colab", "perspective_draft", 0, "{}", JSON.stringify({ render_id: "r_comp_2" }), "u1");
+  insRender.run("r_comp_2", "tr_pair_comp_2", "2026-11-25T02:00:01.000Z", "2026-11-25T02:01:00.000Z", "2026-11-25T02:01:00.000Z", "completed", "Completed #2", "p1", "restyle", "vjob_c2", "acc1", "OK", "{}", "/tmp/r2.png", null, "{}", "u1");
+  insTask.run("t_comp_3", null, "tr_solo_task_3", "2026-11-25T01:00:00.000Z", "2026-11-25T01:01:00.000Z", "completed", "design", "Completed #3", "p1", 1024, 768, null, "/tmp/out3.png", "vgpumcp", "txt2img-sdxl-colab", "perspective_draft", 0, "{}", "{}", "u1");
+
+  const api = createAdminOutputs(db, { readImageTaskOutput: () => ({ bytes: PNG_A, contentType: "image/png" }) });
+
+  // All rows: 6 total deduplicated (4 tasks + 1 standalone render? Wait: 5 tasks + 1 standalone render = 6 rows, NOT 10 rows!)
+  const all = api.list({ limit: 50 });
+  assert.deepEqual(all.items.map((i) => i.id), ["t_comp_1", "t_fail_refunded", "t_fail_norefund", "r_standalone", "t_comp_2", "t_comp_3"]);
+  assert.equal(all.total, 6);
+
+  const byId = Object.fromEntries(all.items.map((i) => [i.id, i]));
+  // Completed pair merged cleanly with render diagnostics & fallback before image from backing render
+  assert.equal(byId.t_comp_1.render_job_id, "r_comp_1");
+  assert.equal(byId.t_comp_1.render_status, "completed");
+  assert.equal(byId.t_comp_1.render_diagnostics.actual_shape, "L4");
+  assert.equal(byId.t_comp_1.before_image_url, "/api/v1/admin/outputs/render/r_comp_1/before");
+  assert.equal(byId.t_comp_1.points_refunded, false);
+  assert.equal(byId.t_comp_1.points_refunded_amount, 0);
+  assert.equal(byId.t_comp_1.points_net, 10);
+
+  // Legacy failed pair collapsed via trace_id + refund flags derived from DB
+  assert.equal(byId.t_fail_refunded.render_job_id, "r_fail_refunded");
+  assert.equal(byId.t_fail_refunded.render_status, "unknown");
+  assert.equal(byId.t_fail_refunded.render_diagnostics.receipt_code, "UNDECIDED_TIMEOUT");
+  assert.equal(byId.t_fail_refunded.points_charged, 10);
+  assert.equal(byId.t_fail_refunded.points_refunded, true);
+  assert.equal(byId.t_fail_refunded.points_refunded_amount, 10);
+  assert.equal(byId.t_fail_refunded.points_net, 0);
+
+  // Non-refunded failure stays false
+  assert.equal(byId.t_fail_norefund.points_charged, 10);
+  assert.equal(byId.t_fail_norefund.points_refunded, false);
+  assert.equal(byId.t_fail_norefund.points_refunded_amount, 0);
+  assert.equal(byId.t_fail_norefund.points_net, 10);
+
+  // Standalone render preserved
+  assert.equal(byId.r_standalone.kind, "render");
+  assert.equal(byId.r_standalone.render_job_id, "r_standalone");
+
+  // Post-dedup status=completed filtering + limit/offset pagination (4 completed items total across 2 pages)
+  const page1 = api.list({ status: "completed", limit: 2, offset: 0 });
+  assert.deepEqual(page1.items.map((i) => i.id), ["t_comp_1", "r_standalone"]);
+  assert.equal(page1.total, 4);
+  assert.equal(page1.has_more, true);
+  assert.ok(page1.next_cursor);
+
+  const page2 = api.list({ status: "completed", limit: 2, offset: 2 });
+  assert.deepEqual(page2.items.map((i) => i.id), ["t_comp_2", "t_comp_3"]);
+  assert.equal(page2.has_more, false);
+  assert.equal(page2.next_cursor, null);
+
+  // Cursor pagination also agrees cleanly
+  const cursorPage2 = api.list({ status: "completed", limit: 2, cursor: page1.next_cursor });
+  assert.deepEqual(cursorPage2.items.map((i) => i.id), ["t_comp_2", "t_comp_3"]);
+  assert.equal(cursorPage2.has_more, false);
+
+  db.close();
+});

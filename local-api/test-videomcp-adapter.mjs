@@ -1,14 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CANVAS_POLICY, DAILY_RENDER_LIMIT, assertRenderIdentity, classifyStatus, createDailyQuotaStore, createStdioMcpClient,
-  createVideoMcpAdapter, filterLightingTerms, normalizeReferenceImage, normalizedCanvas, resolveVideoMcpCommand,
+  createVideoMcpAdapter, createWebDavSocketClient, filterLightingTerms, normalizeReferenceImage, normalizedCanvas, resolveVideoMcpCommand,
   resolveVgpuClientBin, resolveVideoMcpAccountPriority,
   LOW_CHANGE_MESSAGE, SDXL_IMG2IMG_LOW_CHANGE_THRESHOLD, STAGING_REFUSAL_MESSAGES, resolveDenoiseList,
 } from "./videomcp-adapter.mjs";
+import { interpretVideoJobStatus } from "./vgpu-account-selection.mjs";
+import { formatUserErrorMessage } from "./vgpumcp-txt2img-provider.mjs";
 import {
   DEFAULT_NEGATIVE_PROMPT, DENOISE_BOUNDS, RENDER_STRENGTH, buildRenderPrompt, measureChangeRmse, normalizeRoomKey,
   selectRenderStrength, stripEmoji,
@@ -894,4 +897,225 @@ test("low-change guard: sdxl_img2img uses 0.02 threshold (0.1168 passes, 0.01 fa
   assert.equal(restyleLow.status.receipt_code, "STYLEMATCH_LOW_CHANGE");
   assert.equal(restyleLow.settled.change.low_change, true);
   assert.equal(restyleLow.settled.change.threshold, 0.12);
+});
+
+test("interpretVideoJobStatus & classifyStatus terminate immediately on phase=settled / outcome=indeterminate / terminal outcomes", () => {
+  const settledIndet = {
+    status: "ok",
+    code: "VMCP_OK",
+    data: { phase: "settled", final: true, outcome: "indeterminate", code: "VMCP_REMOTE_UNDECIDED", message: "remote dropped" },
+  };
+  const infoIndet = interpretVideoJobStatus(settledIndet);
+  assert.equal(infoIndet.terminal, true);
+  assert.equal(infoIndet.ok, false);
+  assert.equal(infoIndet.indeterminate, true);
+  assert.equal(infoIndet.outcome, "indeterminate");
+  assert.equal(infoIndet.phase, "settled");
+  assert.equal(infoIndet.code, "VMCP_REMOTE_UNDECIDED");
+  assert.deepEqual(classifyStatus(settledIndet), { final: false, status: "unknown" });
+
+  const settledFailedNoReceipt = {
+    status: "ok",
+    code: "VMCP_OK",
+    data: { phase: "settled", outcome: "cancelled", code: "VMCP_CANCELLED", message: "cancelled" },
+  };
+  const infoCancelled = interpretVideoJobStatus(settledFailedNoReceipt);
+  assert.equal(infoCancelled.terminal, true);
+  assert.equal(infoCancelled.ok, false);
+  assert.equal(infoCancelled.indeterminate, false);
+  assert.equal(infoCancelled.outcome, "cancelled");
+  assert.equal(infoCancelled.code, "VMCP_CANCELLED");
+  assert.deepEqual(classifyStatus(settledFailedNoReceipt), { final: true, status: "failed" });
+
+  const running = { status: "ok", code: "VMCP_OK", data: { phase: "running", final: false } };
+  assert.equal(interpretVideoJobStatus(running).terminal, false);
+  assert.deepEqual(classifyStatus(running), { final: false, status: "running" });
+});
+
+test("WebDAV 507 VMCP_WORKSPACE_FULL triggers workspace close+rotate+retry, persistent 507 is not-run, and DELETE cleans up inputs+outputs", async () => {
+  const dir = mkdtempSync(join(scratchRoot, "webdav-507-"));
+  const socketPath = join(dir, "dav.sock");
+  const vfs = new Map();
+  const requests = [];
+  let wsFullMode = "rotate_on_ws1"; // "rotate_on_ws1" | "always_full"
+  let deleteStatusMode = 200; // 200 | 404 | 405
+
+  const outBytes = spawnSync("convert", ["-size", "1216x832", "xc:olive", "PNG:-"]).stdout;
+  const outSha = createHash("sha256").update(outBytes).digest("hex");
+
+  const davServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      requests.push({ method: req.method, url: req.url });
+      if (req.method === "PUT") {
+        if (wsFullMode === "always_full" || (wsFullMode === "rotate_on_ws1" && req.url.startsWith("/dav/ws1/"))) {
+          res.writeHead(507, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ code: "VMCP_WORKSPACE_FULL", message: "a workspace is limited to 256 entries" }));
+          return;
+        }
+        vfs.set(req.url, body);
+        res.writeHead(201);
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        const data = vfs.get(req.url);
+        if (!data) {
+          res.writeHead(404);
+          res.end("not found");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "image/png" });
+        res.end(data);
+        return;
+      }
+      if (req.method === "DELETE") {
+        if (/^\/dav\/[^/]+\/?$/.test(req.url)) {
+          res.writeHead(403);
+          res.end("root delete forbidden");
+          return;
+        }
+        if (deleteStatusMode === 404 || deleteStatusMode === 405) {
+          res.writeHead(deleteStatusMode);
+          res.end();
+          return;
+        }
+        const prefix = req.url.endsWith("/") ? req.url : `${req.url}/`;
+        for (const key of [...vfs.keys()]) {
+          if (key === req.url || key.startsWith(prefix)) vfs.delete(key);
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      res.writeHead(405);
+      res.end();
+    });
+  });
+  await new Promise((resolve) => davServer.listen(socketPath, resolve));
+
+  try {
+    const image = `data:image/png;base64,${spawnSync("convert", ["-size", "1216x832", "xc:gray", "PNG:-"]).stdout.toString("base64")}`;
+    const db = await openDb();
+    const mcpCalls = [];
+    let provisionSeq = 1;
+    let activeWs = `ws${provisionSeq}`;
+
+    const adapter = createVideoMcpAdapter(db, {
+      dataDir: join(dir, "data"),
+      runEnabled: true,
+      davSocketPath: socketPath,
+      accountPriority: ["kinmencabin"],
+      maxAccountsPerJob: 1,
+      callTool: async (name, args) => {
+        mcpCalls.push({ name, args });
+        if (name === "vgpumcp_cache_provision") {
+          if (args?.subject_id) {
+            provisionSeq += 1;
+            activeWs = `ws${provisionSeq}`;
+          }
+          return { status: "ok", data: { token: activeWs, dav_path: `/dav/${activeWs}/` } };
+        }
+        if (name === "vgpumcp_cache_close") {
+          return { status: "ok", data: { closed: true } };
+        }
+        if (name === "video_job_create") {
+          return { status: "ok", data: { job_id: "job_dav_rot_1" } };
+        }
+        if (name === "video_consent_request") {
+          return { status: "ok", data: { request_id: "req_dav_1", disclosure: { account_id: "acct_1" } } };
+        }
+        if (name === "video_consent_grant") {
+          return { status: "ok", data: { token: "tok_dav_1" } };
+        }
+        if (name === "video_job_run") {
+          return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+        }
+        if (name === "video_job_status") {
+          vfs.set(`/dav/${activeWs}/outputs/job_dav_rot_1/clip_1.png`, outBytes);
+          vfs.set(`/dav/${activeWs}/outputs/job_dav_rot_1/result.json`, Buffer.from("{}"));
+          return {
+            status: "ok",
+            code: "VMCP_OK",
+            data: {
+              final: true,
+              result: {
+                status: "ok",
+                code: "VMCP_OK",
+                data: {
+                  account_id: "acct_1",
+                  clips: [{ index: 1, status: "ok", path: "outputs/job_dav_rot_1/clip_1.png", sha256: outSha }],
+                  spend: { status: "ok", data: { spent_units: 1.0 } },
+                },
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected tool ${name}`);
+      },
+    });
+
+    // 1. PUT hits 507 on ws1 (in-flight=0) -> closes ws1 via { token }, re-provisions ws2 with { subject_id }, retries PUT -> succeeds!
+    const created = await adapter.create({ reference_image: image, prompt: "modern room" }, member, { authenticated: true });
+    assert.equal(created.videomcp_job_id, "job_dav_rot_1");
+    assert.equal(mcpCalls.some((c) => c.name === "vgpumcp_cache_close" && c.args.token === "ws1"), true, "must close full ws1 with { token }");
+    const provisions = mcpCalls.filter((c) => c.name === "vgpumcp_cache_provision");
+    assert.equal(provisions.length, 2, "must re-provision after 507");
+    assert.ok(provisions[1].args.subject_id, "re-provision must pass fresh subject_id");
+    const puts = requests.filter((r) => r.method === "PUT");
+    assert.equal(puts[0].url, `/dav/ws1/inputs/${created.render_id}.png`);
+    assert.equal(puts[1].url, `/dav/ws2/inputs/${created.render_id}.png`);
+
+    // 2. While a job is in-flight on ws2, a 507 on ws2 MUST NOT call vgpumcp_cache_close({ token: "ws2" })
+    await adapter.authorizeAndRun(created.render_id, member, { authenticated: true });
+    wsFullMode = "always_full";
+    const closeCountBeforeInFlight507 = mcpCalls.filter((c) => c.name === "vgpumcp_cache_close").length;
+    await assert.rejects(
+      () => adapter.create({ reference_image: image, prompt: "concurrent job" }, member, { authenticated: true }),
+      (err) => err.code === "WEBDAV_REQUEST_FAILED" && err.details?.outcome_class === "not-run" && err.details?.vgpumcp_code === "VMCP_WORKSPACE_FULL",
+    );
+    assert.equal(
+      mcpCalls.filter((c) => c.name === "vgpumcp_cache_close").length,
+      closeCountBeforeInFlight507,
+      "must NEVER close workspace while in-flight job is active",
+    );
+    wsFullMode = "rotate_on_ws1";
+
+    // 3. Settle in-flight job -> DELETE cleans up inputs/* and recursive outputs/<job_id> (result.json + clip_1.png), never root
+    const settled = await adapter.status(created.render_id, member, { authenticated: true });
+    assert.equal(settled.status, "completed");
+    const deletes = requests.filter((r) => r.method === "DELETE").map((r) => r.url);
+    assert.equal(deletes.includes(`/dav/ws2/inputs/${created.render_id}.png`), true, "input deleted in finally");
+    assert.equal(deletes.includes("/dav/ws2/outputs/job_dav_rot_1"), true, "recursive output dir deleted in finally");
+    assert.equal(deletes.some((u) => /^\/dav\/[^/]+\/?$/.test(u)), false, "must never DELETE workspace root");
+    assert.equal(vfs.size, 0, "all ws2 job entries (inputs, clip_1.png, result.json) removed");
+
+    // 4. DELETE returning 404/405 or root guard does not break deletePath or job completion
+    const davClient = createWebDavSocketClient({ davSocketPath: socketPath });
+    assert.equal(await davClient.deletePath("/dav/ws2/"), false, "root delete skipped client-side");
+    deleteStatusMode = 404;
+    assert.equal(await davClient.deletePath("/dav/ws2/inputs/missing.png"), false);
+    deleteStatusMode = 405;
+    assert.equal(await davClient.deletePath("/dav/ws2/inputs/unsupported.png"), false);
+
+    // 5. Persistent 507 when in-flight=0 fails with WEBDAV_REQUEST_FAILED + outcome_class: "not-run" (never "indeterminate")
+    wsFullMode = "always_full";
+    let caughtErr = null;
+    try {
+      await adapter.create({ reference_image: image, prompt: "loft" }, member, { authenticated: true });
+    } catch (err) {
+      caughtErr = err;
+    }
+    assert.ok(caughtErr, "persistent 507 must throw");
+    assert.equal(caughtErr.code, "WEBDAV_REQUEST_FAILED");
+    assert.equal(caughtErr.details?.outcome_class, "not-run", "pre-execution WebDAV error must be not-run, never indeterminate");
+    assert.equal(caughtErr.details?.vgpumcp_code, "VMCP_WORKSPACE_FULL");
+    assert.doesNotMatch(formatUserErrorMessage(caughtErr), /indeterminate|狀態未明/);
+  } finally {
+    davServer.close();
+    try { unlinkSync(socketPath); } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

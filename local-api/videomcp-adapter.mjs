@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_NEGATIVE_PROMPT, DENOISE_BOUNDS, LOW_CHANGE_RMSE_THRESHOLD, buildRenderPrompt, measureChangeRmse, selectRenderStrength,
 } from "./render-prompt.mjs";
@@ -13,8 +14,9 @@ import {
 } from "./staging-mask.mjs";
 
 import {
-  DEFAULT_VGPU_ACCOUNT_PRIORITY, accountArgv, accountGroupKey, labelForAccountId, parseAccountGroupKey,
-  parseStartupAccountFailure, partitionAccountGroups, pickRotationInfo, resolveMaxAccountsPerJob,
+  DEFAULT_VGPU_ACCOUNT_PRIORITY, accountArgv, accountGroupKey, interpretVideoJobStatus, labelForAccountId,
+  parseAccountGroupKey, parseStartupAccountFailure, partitionAccountGroups, pickRotationInfo,
+  resolveMaxAccountsPerJob,
 } from "./vgpu-account-selection.mjs";
 import {
   SDXL_ALLOWED_SAMPLERS,
@@ -115,8 +117,6 @@ export const DEFAULT_TOOL_TIMEOUT_MS = 15_000;
 // video_job_run includes consent redeem and the post-redeem colab CLI probe before it answers.
 export const RUN_TOOL_TIMEOUT_MS = 120_000;
 const MCP_PROTOCOL_VERSION = "2025-06-18";
-// Outcome codes videomcp returns while the true state is not decided; never collapsed into failed.
-const UNDECIDED_CODES = new Set(["VMCP_STATE_STALE", "VMCP_RESULT_RECEIPT_UNREADABLE"]);
 const TERMINAL_STATUSES = new Set(["completed", "failed", "failed_verification", "low_change"]);
 export const LOW_CHANGE_MESSAGE = "本次生成變化過小，未扣除試用額度，請調整風格描述後重試";
 const MAX_SWEEP_CLIPS = 4;
@@ -441,9 +441,26 @@ export function createWebDavSocketClient({ davSocketPath = DEFAULT_DAV_SOCKET_PA
           if (res.statusCode >= 200 && res.statusCode < 300) {
             resolvePromise({ statusCode: res.statusCode, headers: res.headers, body: resBuffer });
           } else {
-            const err = new Error(`WebDAV HTTP ${res.statusCode}: ${resBuffer.toString("utf8").slice(0, 500)}`);
+            const bodyText = resBuffer.toString("utf8");
+            let parsedCode = null;
+            try {
+              const parsed = JSON.parse(bodyText);
+              parsedCode = parsed?.code || parsed?.error_code || parsed?.error?.code || parsed?.data?.code || null;
+            } catch {
+              // Non-JSON WebDAV error body
+            }
+            const vgpumcpCode = parsedCode
+              || (bodyText.includes("VMCP_WORKSPACE_FULL") ? "VMCP_WORKSPACE_FULL" : null)
+              || (res.statusCode === 507 ? "VMCP_WORKSPACE_FULL" : null);
+            const err = new Error(`WebDAV HTTP ${res.statusCode}: ${bodyText.slice(0, 500)}`);
             err.statusCode = res.statusCode;
             err.code = "WEBDAV_REQUEST_FAILED";
+            if (vgpumcpCode) err.vgpumcpCode = vgpumcpCode;
+            err.details = {
+              outcome_class: "not-run",
+              status_code: res.statusCode,
+              ...(vgpumcpCode ? { vgpumcp_code: vgpumcpCode } : {}),
+            };
             reject(err);
           }
         });
@@ -470,12 +487,30 @@ export function createWebDavSocketClient({ davSocketPath = DEFAULT_DAV_SOCKET_PA
     setDavPrefix(prefix) { defaultDavPrefix = prefix; },
     getDavPrefix() { return defaultDavPrefix; },
     async putInput(relativePath, buffer, contentType = "image/png") {
-      await request("PUT", relativePath, { "Content-Type": contentType }, buffer);
-      return relativePath;
+      try {
+        await request("PUT", relativePath, { "Content-Type": contentType }, buffer);
+        return relativePath;
+      } catch (err) {
+        if (err && typeof err === "object") {
+          err.details = { ...(err.details || {}), outcome_class: "not-run" };
+        }
+        throw err;
+      }
     },
     async getOutput(relativePath) {
       const res = await request("GET", relativePath);
       return res.body;
+    },
+    async deletePath(relativePath) {
+      const target = typeof relativePath === "string" ? relativePath.trim() : "";
+      if (!target || target === "/" || /^\/dav\/[^/]+\/?$/.test(target)) return false;
+      try {
+        await request("DELETE", target);
+        return true;
+      } catch {
+        // Best-effort cleanup: ignore 404/405/network/timeout errors so cleanup never fails a job.
+        return false;
+      }
     },
     async ping() {
       try {
@@ -790,56 +825,219 @@ export function createVideoMcpAdapter(db, options = {}) {
     const code = extractErrorCode(errOrResult);
     return Boolean(code && VIDEOMCP_PRE_S1_FAILOVER_CODES.has(code));
   }
+  function isWorkspaceFullError(error) {
+    if (!error) return false;
+    if (error.statusCode === 507 || error.details?.status_code === 507) return true;
+    const vCode = error.vgpumcpCode || error.details?.vgpumcp_code || "";
+    if (vCode === "VMCP_WORKSPACE_FULL") return true;
+    return String(error.message || "").includes("VMCP_WORKSPACE_FULL");
+  }
+  const workspaceInFlightCounts = new Map();
+  function extractWorkspaceToken(wsData, prefix) {
+    if (wsData && typeof wsData === "object") {
+      const direct = wsData.token || wsData.workspace_token || wsData.workspace_id || wsData.cache_id || wsData.id;
+      if (typeof direct === "string" && direct.trim()) return direct.trim();
+    }
+    const m = String(prefix || "").match(/^\/dav\/([^/]+)\/?/);
+    return m ? m[1] : null;
+  }
+  function getWorkspaceInFlightCount(token) {
+    return workspaceInFlightCounts.get(token || "") || 0;
+  }
+  function trackWorkspaceInFlight(token, delta) {
+    const key = token || "";
+    const next = Math.max(0, (workspaceInFlightCounts.get(key) || 0) + delta);
+    if (next === 0) workspaceInFlightCounts.delete(key);
+    else workspaceInFlightCounts.set(key, next);
+  }
+  function isWorkspaceRootPath(targetPath) {
+    const clean = String(targetPath || "").trim();
+    return !clean || clean === "/" || /^\/dav\/[^/]+\/?$/.test(clean);
+  }
+  function markPreExecWebDavError(error) {
+    if (!error || typeof error !== "object") return error;
+    const vgpumcpCode = error.vgpumcpCode
+      || error.details?.vgpumcp_code
+      || (isWorkspaceFullError(error) ? "VMCP_WORKSPACE_FULL" : null);
+    error.details = {
+      ...(error.details || {}),
+      outcome_class: "not-run",
+      ...(error.statusCode ? { status_code: error.statusCode } : {}),
+      ...(vgpumcpCode ? { vgpumcp_code: vgpumcpCode } : {}),
+    };
+    return error;
+  }
+  async function cleanupWebDavPaths(paths) {
+    if (!webdavClient || typeof webdavClient.deletePath !== "function") return;
+    const seen = new Set();
+    for (const p of paths || []) {
+      const target = typeof p === "string" ? p.trim() : "";
+      if (!target || isWorkspaceRootPath(target) || seen.has(target)) continue;
+      seen.add(target);
+      try {
+        await webdavClient.deletePath(target);
+      } catch {
+        // Best-effort cleanup never fails a job.
+      }
+    }
+  }
+  function jobOutputDavDir(prefixOrInputPath, jobId) {
+    if (!jobId) return null;
+    const pfx = String(prefixOrInputPath || "").match(/^(\/dav\/[^/]+\/)/)?.[1] || webdavClient?.getDavPrefix() || "";
+    return pfx ? `${pfx}outputs/${jobId}` : `outputs/${jobId}`;
+  }
+  function jobInputDavPaths(row) {
+    const paths = [];
+    if (row?.webdav_input_path) paths.push(row.webdav_input_path);
+    const rowPrefix = row?.webdav_input_path?.match(/^(\/dav\/[^/]+\/)/)?.[1] || "";
+    const pfx = rowPrefix || webdavClient?.getDavPrefix() || "";
+    try {
+      const spec = row?.create_spec ? JSON.parse(row.create_spec) : null;
+      const extraCount = Array.isArray(spec?.extraReferencePaths) ? spec.extraReferencePaths.length : 0;
+      for (let i = 0; i < extraCount; i += 1) {
+        const rel = `inputs/${row.render_id}_ref_${i + 1}.png`;
+        paths.push(pfx ? `${pfx}${rel}` : rel);
+      }
+      if (spec?.hasMask) {
+        const maskRel = `inputs/${row.render_id}_mask.png`;
+        paths.push(pfx ? `${pfx}${maskRel}` : maskRel);
+      }
+    } catch {
+      // Ignore malformed create_spec.
+    }
+    return paths;
+  }
+  async function provisionWebDavPrefix(acct, { forceFresh = false, previousPrefix = "", previousWorkspace = null } = {}) {
+    if (!webdavClient) return { prefix: "", workspace: null };
+    if (forceFresh) {
+      const prevToken = extractWorkspaceToken(previousWorkspace, previousPrefix);
+      if (getWorkspaceInFlightCount(prevToken) > 0) {
+        // Never close/rotate a shared workspace while concurrent in-flight jobs may still export to it.
+        return { prefix: previousPrefix, workspace: previousWorkspace, blockedByInFlight: true };
+      }
+      if (prevToken) {
+        try {
+          await callToolForAccount(acct, "vgpumcp_cache_close", { token: prevToken });
+        } catch {
+          // Best-effort: server may not expose vgpumcp_cache_close or workspace is already closed.
+        }
+      }
+      webdavClient.setDavPrefix("");
+    }
+    let prefix = webdavClient.getDavPrefix() || "";
+    let workspace = null;
+    if (forceFresh) {
+      const freshSubjectId = `stylematch_${Date.now()}_${randomUUID().slice(0, 8)}`;
+      try {
+        const ws = await callToolForAccount(acct, "vgpumcp_cache_provision", { subject_id: freshSubjectId });
+        if (ws?.status === "ok") {
+          workspace = ws.data || null;
+          if (ws?.data?.dav_path) {
+            prefix = ws.data.dav_path;
+            webdavClient.setDavPrefix(prefix);
+          }
+          return { prefix, workspace };
+        }
+      } catch {
+        // Fall through to empty-args provision if server rejects subject_id argument.
+      }
+    }
+    try {
+      const ws = await callToolForAccount(acct, "vgpumcp_cache_provision", {});
+      workspace = ws?.data || workspace;
+      if (ws?.data?.dav_path) {
+        prefix = ws.data.dav_path;
+        webdavClient.setDavPrefix(prefix);
+      }
+    } catch {
+      // Provisioning not supported or already provisioned.
+    }
+    return { prefix, workspace };
+  }
+  async function stageWebDavFiles(acct, files) {
+    let { prefix, workspace } = await provisionWebDavPrefix(acct, { forceFresh: false });
+    const attemptUpload = async (activePrefix) => {
+      const uploadedPaths = [];
+      for (const item of files) {
+        const fullDavPath = activePrefix ? `${activePrefix}${item.relPath}` : item.relPath;
+        await webdavClient.putInput(fullDavPath, readFileSync(item.filePath));
+        uploadedPaths.push(fullDavPath);
+      }
+      return uploadedPaths;
+    };
+    try {
+      const uploadedPaths = await attemptUpload(prefix);
+      return { prefix, workspace, uploadedPaths };
+    } catch (firstErr) {
+      if (!isWorkspaceFullError(firstErr)) {
+        throw markPreExecWebDavError(firstErr);
+      }
+      const rotated = await provisionWebDavPrefix(acct, {
+        forceFresh: true,
+        previousPrefix: prefix,
+        previousWorkspace: workspace,
+      });
+      if (rotated.blockedByInFlight) {
+        throw markPreExecWebDavError(firstErr);
+      }
+      prefix = rotated.prefix;
+      workspace = rotated.workspace;
+      try {
+        const uploadedPaths = await attemptUpload(prefix);
+        return { prefix, workspace, uploadedPaths };
+      } catch (retryErr) {
+        throw markPreExecWebDavError(retryErr);
+      }
+    }
+  }
   async function submitCreateForAccount(acct, { renderId, staging, backend = null, hasMask = false, normalizedPath, extraReferencePaths = [], maskPath, promptFiltered, negativeFiltered, denoiseList, renderSettings, execTimeoutSeconds, seed, maskExpectedSha }) {
     const targetBackend = backend || (staging ? STAGING_BACKEND : VIDEOMCP_BACKEND);
     const sendMask = Boolean(hasMask || staging);
     let referenceImages = [normalizedPath, ...(Array.isArray(extraReferencePaths) ? extraReferencePaths : [])];
     let maskImage = sendMask ? maskPath : null;
     let davInputPath = null;
+    let uploadedDavPaths = [];
     if (webdavClient) {
-      let prefix = webdavClient.getDavPrefix();
-      try {
-        const ws = await callToolForAccount(acct, "vgpumcp_cache_provision", {});
-        if (ws?.data?.dav_path) {
-          prefix = ws.data.dav_path;
-          webdavClient.setDavPrefix(prefix);
-        }
-      } catch {
-        // Provisioning not supported or already provisioned
-      }
-      const relPath = `inputs/${renderId}.png`;
-      davInputPath = prefix ? `${prefix}${relPath}` : relPath;
-      await webdavClient.putInput(davInputPath, readFileSync(normalizedPath));
-      referenceImages = [relPath];
+      const filesToStage = [{ relPath: `inputs/${renderId}.png`, filePath: normalizedPath }];
       for (let i = 0; i < (extraReferencePaths || []).length; i += 1) {
-        const extraRel = `inputs/${renderId}_ref_${i + 1}.png`;
-        await webdavClient.putInput(prefix ? `${prefix}${extraRel}` : extraRel, readFileSync(extraReferencePaths[i]));
-        referenceImages.push(extraRel);
+        filesToStage.push({ relPath: `inputs/${renderId}_ref_${i + 1}.png`, filePath: extraReferencePaths[i] });
       }
       if (sendMask && maskPath) {
-        const maskRel = `inputs/${renderId}_mask.png`;
-        await webdavClient.putInput(prefix ? `${prefix}${maskRel}` : maskRel, readFileSync(maskPath));
-        maskImage = maskRel;
+        filesToStage.push({ relPath: `inputs/${renderId}_mask.png`, filePath: maskPath });
+        maskImage = `inputs/${renderId}_mask.png`;
       }
+      const staged = await stageWebDavFiles(acct, filesToStage);
+      uploadedDavPaths = staged.uploadedPaths;
+      davInputPath = staged.uploadedPaths[0] || null;
+      referenceImages = filesToStage
+        .filter((f) => !sendMask || !maskPath || f.relPath !== `inputs/${renderId}_mask.png`)
+        .map((f) => f.relPath);
     }
 
-    const result = await callToolForAccount(acct, "video_job_create", {
-      backend: targetBackend,
-      gpu_shape: "L4",
-      reference_images: referenceImages,
-      ...(sendMask && maskImage ? { mask_image: maskImage } : {}),
-      clips: denoiseList.map((denoise) => ({ prompt: promptFiltered, negative_prompt: negativeFiltered, denoise, ...(seed == null ? {} : { seed }) })),
-      render: renderSettings,
-      exec_timeout_seconds: execTimeoutSeconds,
-      high_memory: false,
-    });
-    if (sendMask && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
-      throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
-    }
-    const data = requireOk(result, "job creation");
-    const jobId = data.job_id;
-    if (sendMask && maskExpectedSha && (staging || data.mask?.sha256) && data.mask?.sha256 !== maskExpectedSha) {
-      throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId, expected: maskExpectedSha, served: data.mask ?? null });
+    let result;
+    let jobId;
+    try {
+      result = await callToolForAccount(acct, "video_job_create", {
+        backend: targetBackend,
+        gpu_shape: "L4",
+        reference_images: referenceImages,
+        ...(sendMask && maskImage ? { mask_image: maskImage } : {}),
+        clips: denoiseList.map((denoise) => ({ prompt: promptFiltered, negative_prompt: negativeFiltered, denoise, ...(seed == null ? {} : { seed }) })),
+        render: renderSettings,
+        exec_timeout_seconds: execTimeoutSeconds,
+        high_memory: false,
+      });
+      if (sendMask && result?.status !== "ok" && STAGING_REFUSAL_MESSAGES[result?.code]) {
+        throw adapterError(STAGING_REFUSAL_MESSAGES[result.code], result.code, 422, { outcome_class: result.status, vmcp_message: result.message ?? null });
+      }
+      const data = requireOk(result, "job creation");
+      jobId = data.job_id;
+      if (sendMask && maskExpectedSha && (staging || data.mask?.sha256) && data.mask?.sha256 !== maskExpectedSha) {
+        throw adapterError("擺設範圍遮罩核對失敗，請重設遮罩後再試。", "VIDEO_MASK_DIGEST_MISMATCH", 502, { videomcp_job_id: jobId, expected: maskExpectedSha, served: data.mask ?? null });
+      }
+    } catch (err) {
+      await cleanupWebDavPaths(uploadedDavPaths);
+      throw err;
     }
     return { result, jobId, davInputPath };
   }
@@ -1171,7 +1369,12 @@ export function createVideoMcpAdapter(db, options = {}) {
             throw error;
           }
           audit(renderId, "video.job.create_failed", ctx, { error: error.message, code: error.code, details: error.details });
-          throw adapterError(`videomcp job creation failed: ${error.message}`, error.code || "VIDEOMCP_CREATE_FAILED", error.status || 502, { outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message });
+          throw adapterError(
+            `videomcp job creation failed: ${error.message}`,
+            error.code || "VIDEOMCP_CREATE_FAILED",
+            error.status || error.statusCode || 502,
+            { ...(error.details || {}), outcome_class: error.details?.outcome_class || "indeterminate", cause: error.message },
+          );
         }
       }
       // Persist the group that actually served (a start-up account failure may have replaced it).
@@ -1238,6 +1441,24 @@ export function createVideoMcpAdapter(db, options = {}) {
 
       let requestData;
       let runResult;
+      let activeWsToken = extractWorkspaceToken(null, row.webdav_input_path);
+      let wsInFlightTracked = false;
+      const trackActiveWorkspace = (davPath) => {
+        const nextToken = extractWorkspaceToken(null, davPath);
+        if (wsInFlightTracked && activeWsToken !== nextToken) {
+          trackWorkspaceInFlight(activeWsToken, -1);
+          wsInFlightTracked = false;
+        }
+        activeWsToken = nextToken;
+        if (!wsInFlightTracked && activeWsToken) {
+          trackWorkspaceInFlight(activeWsToken, 1);
+          wsInFlightTracked = true;
+        }
+      };
+      if (webdavClient && activeWsToken) {
+        trackWorkspaceInFlight(activeWsToken, 1);
+        wsInFlightTracked = true;
+      }
       for (let accountIdx = startIndex; accountIdx < accountList.length; accountIdx += 1) {
         const acct = accountList[accountIdx];
         activeAccount = acct;
@@ -1277,6 +1498,7 @@ export function createVideoMcpAdapter(db, options = {}) {
               maskExpectedSha: row.mask_sha256 || null,
             });
             activeJobId = recreated.jobId;
+            trackActiveWorkspace(recreated.davInputPath);
             db.prepare("UPDATE stylematch_video_render_jobs SET videomcp_job_id=?,client_account=?,webdav_input_path=?,updated_at=? WHERE render_id=?")
               .run(activeJobId, effectiveGroupKey(acct), recreated.davInputPath, now(), renderId);
           }
@@ -1305,6 +1527,10 @@ export function createVideoMcpAdapter(db, options = {}) {
             continue;
           }
           if (refused) {
+            if (wsInFlightTracked) {
+              trackWorkspaceInFlight(activeWsToken, -1);
+              wsInFlightTracked = false;
+            }
             trialBudget.release(budgetReservation.reserved_amount);
             if (quotaReservation) quota.release(quotaReservation.day);
             db.prepare("UPDATE stylematch_video_render_jobs SET reserved_units=0 WHERE render_id=?").run(renderId);
@@ -1346,55 +1572,71 @@ export function createVideoMcpAdapter(db, options = {}) {
         return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, transport_error: error.code });
       }
       const decision = classifyStatus(result);
+      const interpreted = interpretVideoJobStatus(result);
+      const statusWsToken = extractWorkspaceToken(null, row.webdav_input_path);
       if (!decision.final) {
         markPolled(renderId, decision.status, result);
+        if (interpreted.isFinal || interpreted.isSettled) {
+          if (webdavClient && statusWsToken) trackWorkspaceInFlight(statusWsToken, -1);
+          const outDir = jobOutputDavDir(row.webdav_input_path, row.videomcp_job_id);
+          await cleanupWebDavPaths([...jobInputDavPaths(row), ...(outDir ? [outDir] : [])]);
+        }
         return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, backend: result });
       }
-      const receipt = result.data.result;
-      let outcome = { status: decision.status, code: receipt?.code ?? result.code ?? null, output: null, verification: null };
+      const receipt = result?.data?.result;
+      let outcome = { status: decision.status, code: interpreted.code ?? receipt?.code ?? result?.code ?? null, output: null, verification: null };
       let change = null;
-      if (decision.status === "completed") {
-        const retrieved = await retrieveOutput(renderId, receipt, row, result);
-        outcome = { ...outcome, ...retrieved };
-        if (outcome.status === "completed") {
-          change = assessChange(renderId, row, retrieved.copies);
-          if (change.low_change) outcome = { ...outcome, status: "low_change", code: "STYLEMATCH_LOW_CHANGE" };
-        }
-      }
-      const receiptData = receipt?.data && typeof receipt.data === "object" ? receipt.data : {};
-      const spend = receiptData.spend?.data && typeof receiptData.spend.data === "object" ? receiptData.spend.data : null;
-      const accountId = receiptData.account_id ?? row.account_id ?? null;
-      const actualSpend = spend?.spent_units ?? 0;
-      const reservedUnits = Number(row.reserved_units || 0);
-      const at = now();
-      // Settled-once guard: only the transition out of a non-terminal state writes, so the audit row is written exactly once.
-      const changed = db.prepare(`UPDATE stylematch_video_render_jobs SET status=?,receipt_code=?,account_id=?,output_path=?,output_sha256=?,actual_cost_units=?,backend_result=?,settled_at=?,updated_at=?
-        WHERE render_id=? AND status IN ('running','unknown')`)
-        .run(outcome.status, outcome.code, accountId, outcome.output?.path ?? null, outcome.output?.sha256 ?? null, actualSpend, JSON.stringify(result), at, at, renderId);
-      if (Number(changed.changes) === 1) {
-        let quotaReleased = false;
-        if (outcome.status === "completed") {
-          if (reservedUnits > 0) trialBudget.settle(reservedUnits, actualSpend);
-        } else if (["failed", "failed_verification", "low_change"].includes(outcome.status)) {
-          // The reservation is always returned; real GPU spend stays booked against the site budget so it is not undercounted.
-          if (reservedUnits > 0) {
-            if (actualSpend > 0) {
-              trialBudget.settle(reservedUnits, actualSpend);
-            } else {
-              trialBudget.release(reservedUnits);
-            }
+      const retrievedDavPaths = [];
+      try {
+        if (decision.status === "completed") {
+          const retrieved = await retrieveOutput(renderId, receipt, row, result);
+          if (Array.isArray(retrieved.retrievedPaths)) retrievedDavPaths.push(...retrieved.retrievedPaths);
+          const { retrievedPaths: _ignoredPaths, ...retrievedOutcome } = retrieved;
+          outcome = { ...outcome, ...retrievedOutcome };
+          if (outcome.status === "completed") {
+            change = assessChange(renderId, row, retrieved.copies);
+            if (change.low_change) outcome = { ...outcome, status: "low_change", code: "STYLEMATCH_LOW_CHANGE" };
           }
-          // No usable render: the daily slot goes back so the user can retry the same day.
-          if (row.quota_day) { quota.release(row.quota_day); quotaReleased = true; }
         }
-        audit(renderId, "video.job.settled", ctx, {
-          status: outcome.status, receipt_status: receipt?.status ?? null, receipt_code: outcome.code,
-          request_id: row.request_id ?? null, account: accountId,
-          actual_cost: actualSpend, actual_cost_method: spend?.method ?? null, spend_code: receiptData.spend?.code ?? null,
-          videomcp_job_id: row.videomcp_job_id, output_sha256: outcome.output?.sha256 ?? null, verification: outcome.verification,
-          supplied_accounts: parseAccountGroupKey(row.client_account), rotation: pickRotationInfo(result?.data, receiptData, receipt),
-          change, quota_released: quotaReleased,
-        });
+        const receiptData = receipt?.data && typeof receipt.data === "object" ? receipt.data : {};
+        const spend = receiptData.spend?.data && typeof receiptData.spend.data === "object" ? receiptData.spend.data : null;
+        const accountId = receiptData.account_id ?? row.account_id ?? null;
+        const actualSpend = spend?.spent_units ?? 0;
+        const reservedUnits = Number(row.reserved_units || 0);
+        const at = now();
+        // Settled-once guard: only the transition out of a non-terminal state writes, so the audit row is written exactly once.
+        const changed = db.prepare(`UPDATE stylematch_video_render_jobs SET status=?,receipt_code=?,account_id=?,output_path=?,output_sha256=?,actual_cost_units=?,backend_result=?,settled_at=?,updated_at=?
+          WHERE render_id=? AND status IN ('running','unknown')`)
+          .run(outcome.status, outcome.code, accountId, outcome.output?.path ?? null, outcome.output?.sha256 ?? null, actualSpend, JSON.stringify(result), at, at, renderId);
+        if (Number(changed.changes) === 1) {
+          let quotaReleased = false;
+          if (outcome.status === "completed") {
+            if (reservedUnits > 0) trialBudget.settle(reservedUnits, actualSpend);
+          } else if (["failed", "failed_verification", "low_change"].includes(outcome.status)) {
+            // The reservation is always returned; real GPU spend stays booked against the site budget so it is not undercounted.
+            if (reservedUnits > 0) {
+              if (actualSpend > 0) {
+                trialBudget.settle(reservedUnits, actualSpend);
+              } else {
+                trialBudget.release(reservedUnits);
+              }
+            }
+            // No usable render: the daily slot goes back so the user can retry the same day.
+            if (row.quota_day) { quota.release(row.quota_day); quotaReleased = true; }
+          }
+          audit(renderId, "video.job.settled", ctx, {
+            status: outcome.status, receipt_status: receipt?.status ?? null, receipt_code: outcome.code,
+            request_id: row.request_id ?? null, account: accountId,
+            actual_cost: actualSpend, actual_cost_method: spend?.method ?? null, spend_code: receiptData.spend?.code ?? null,
+            videomcp_job_id: row.videomcp_job_id, output_sha256: outcome.output?.sha256 ?? null, verification: outcome.verification,
+            supplied_accounts: parseAccountGroupKey(row.client_account), rotation: pickRotationInfo(result?.data, receiptData, receipt),
+            change, quota_released: quotaReleased,
+          });
+        }
+      } finally {
+        if (webdavClient && statusWsToken) trackWorkspaceInFlight(statusWsToken, -1);
+        const outDir = jobOutputDavDir(row.webdav_input_path, row.videomcp_job_id);
+        await cleanupWebDavPaths([...jobInputDavPaths(row), ...(outDir ? [outDir] : retrievedDavPaths)]);
       }
       return serializeRow(ownedRow(renderId, ctx, capabilityToken), { polled: true, backend: result });
     },
@@ -1425,6 +1667,210 @@ export function createVideoMcpAdapter(db, options = {}) {
       }
       audit(renderId, "video.job.manual_settled", ctx, { action, reserved, actualSpend });
       return { render_id: renderId, status: action === "spend" ? "settled_manual" : "released_manual", reserved_units: 0 };
+    },
+    async runFloorplanComfyLockJob({
+      jobSpec,
+      taskId,
+      workDir,
+      execTimeoutSeconds = 900,
+      pollIntervalMs = 1500,
+      onJobStarted = null,
+    } = {}) {
+      if (!runEnabled) {
+        throw adapterError(`Billable online rendering is disabled; set ${RUN_ENABLED_ENV}=true to enable it.`, "VIDEO_RUN_DISABLED", 503);
+      }
+      if (!jobSpec || typeof jobSpec !== "object" || !jobSpec.backend_id) {
+        throw adapterError("Valid floorplan object-lock jobSpec is required.", "FLOORPLAN_LOCK_JOBSPEC_INVALID", 400);
+      }
+      const refPaths = Array.isArray(jobSpec.reference_images) ? jobSpec.reference_images.filter(Boolean) : [];
+      if (!refPaths.length) {
+        throw adapterError("jobSpec.reference_images must include at least one image path.", "FLOORPLAN_LOCK_IMAGE_MISSING", 400);
+      }
+      for (const refPath of refPaths) {
+        if (!existsSync(refPath)) {
+          throw adapterError(`Floorplan lock reference image does not exist: ${refPath}`, "FLOORPLAN_LOCK_IMAGE_MISSING", 400, { refPath });
+        }
+      }
+      if (!workDir) {
+        throw adapterError("workDir is required for floorplan lock execution.", "FLOORPLAN_LOCK_WORKDIR_REQUIRED", 400);
+      }
+      mkdirSync(workDir, { recursive: true, mode: 0o700 });
+
+      const startedMs = Date.now();
+      const renderKey = String(taskId || `fp_${randomUUID()}`).replace(/[^A-Za-z0-9_-]/g, "_");
+      let activeAccount = accountList[0];
+      let jobId = null;
+      let davInputPath = null;
+      let requestData = null;
+      let runResult = null;
+
+      const uploadedDavPathsToClean = new Set();
+      const retrievedOutputDavPaths = [];
+      let activeWsToken = null;
+
+      try {
+        for (let accountIdx = 0; accountIdx < accountList.length; accountIdx += 1) {
+          const acct = accountList[accountIdx];
+          activeAccount = acct;
+          requestData = null;
+          runResult = null;
+          let runAttempted = false;
+          const attemptUploadedPaths = [];
+          let attemptWsToken = null;
+          try {
+            let stagedRefs = [...refPaths];
+            if (webdavClient) {
+              const filesToStage = refPaths.map((refPath, i) => ({
+                relPath: i === 0 ? `inputs/${renderKey}.png` : `inputs/${renderKey}_ref_${i}.png`,
+                filePath: refPath,
+              }));
+              const staged = await stageWebDavFiles(acct, filesToStage);
+              attemptUploadedPaths.push(...staged.uploadedPaths);
+              for (const p of staged.uploadedPaths) uploadedDavPathsToClean.add(p);
+              davInputPath = staged.uploadedPaths[0] || null;
+              stagedRefs = filesToStage.map((f) => f.relPath);
+              attemptWsToken = extractWorkspaceToken(staged.workspace, staged.prefix);
+              if (attemptWsToken) {
+                trackWorkspaceInFlight(attemptWsToken, 1);
+                activeWsToken = attemptWsToken;
+              }
+            }
+
+            const createBody = {
+              backend: jobSpec.backend_id,
+              gpu_shape: "L4",
+              reference_images: stagedRefs,
+              clips: [jobSpec.vgpumcp_clip],
+              render: jobSpec.vgpumcp_render,
+              exec_timeout_seconds: Number(execTimeoutSeconds) || 900,
+              high_memory: false,
+            };
+            const createResult = await callToolForAccount(acct, "video_job_create", createBody);
+            const createData = requireOk(createResult, "job creation");
+            jobId = createData.job_id;
+
+            requestData = requireOk(await callToolForAccount(acct, "video_consent_request", { job_id: jobId }), "consent request");
+            const grantData = requireOk(await callToolForAccount(acct, "video_consent_grant", { request_id: requestData.request_id }), "consent grant");
+            runAttempted = true;
+            runResult = await callToolForAccount(acct, "video_job_run", { job_id: jobId, consent_token: grantData.token });
+            if (runResult?.status !== "ok") {
+              throw adapterError("videomcp run was refused.", runResult?.code || "VIDEOMCP_RUN_REFUSED", 502, { result: runResult, job_id: jobId });
+            }
+            break;
+          } catch (error) {
+            const refused = !runAttempted || runResult !== undefined || error.details?.outcome_class === "not-run";
+            const canFailover = refused && accountIdx + 1 < accountList.length && (isPreS1FailoverCandidate(runResult) || isPreS1FailoverCandidate(error));
+            if (canFailover) {
+              if (attemptWsToken) {
+                trackWorkspaceInFlight(attemptWsToken, -1);
+                if (activeWsToken === attemptWsToken) activeWsToken = null;
+              }
+              await cleanupWebDavPaths(attemptUploadedPaths);
+              for (const p of attemptUploadedPaths) uploadedDavPathsToClean.delete(p);
+              continue;
+            }
+            throw error;
+          }
+        }
+
+        const activeGroup = effectiveGroupKey(activeAccount);
+        const suppliedAccounts = parseAccountGroupKey(activeGroup);
+        const consentAccountId = requestData?.disclosure?.account_id ?? null;
+        if (typeof onJobStarted === "function") {
+          onJobStarted({
+            jobId,
+            account: activeGroup,
+            accountId: consentAccountId,
+            requestId: requestData?.request_id ?? null,
+          });
+        }
+
+        const pollDeadline = Date.now() + ((Number(execTimeoutSeconds) || 900) * 1000);
+        const pollWait = Math.max(5, Number(pollIntervalMs) || 1500);
+        let statusResult = await callToolForAccount(activeGroup, "video_job_status", { job_id: jobId });
+        let statusInfo = interpretVideoJobStatus(statusResult);
+        while (!statusInfo.terminal && Date.now() < pollDeadline) {
+          await new Promise((r) => setTimeout(r, pollWait));
+          statusResult = await callToolForAccount(activeGroup, "video_job_status", { job_id: jobId });
+          statusInfo = interpretVideoJobStatus(statusResult);
+        }
+
+        if (!statusInfo.terminal) {
+          throw adapterError(`vgpumcp floorplan lock job ${jobId} timed out waiting for completion.`, "VIDEOMCP_TIMEOUT", 504, {
+            job_id: jobId,
+            outcome_class: "indeterminate",
+            phase: statusInfo.phase,
+            account: consentAccountId,
+          });
+        }
+        if (!statusInfo.ok) {
+          const outcomeClass = statusInfo.indeterminate ? "indeterminate" : (statusInfo.outcome || "failed");
+          const errorCode = (statusInfo.code && statusInfo.code !== "VMCP_OK" ? statusInfo.code : null)
+            || (statusInfo.indeterminate ? "VGPUMCP_JOB_INDETERMINATE" : "VGPUMCP_FLOORPLAN_LOCK_FAILED");
+          throw adapterError(
+            statusInfo.message || `vgpumcp floorplan lock render ${outcomeClass} (${errorCode})`,
+            errorCode,
+            502,
+            {
+              job_id: jobId,
+              outcome_class: outcomeClass,
+              outcome: statusInfo.outcome,
+              phase: statusInfo.phase,
+              teardown_code: statusInfo.teardownCode,
+              account: consentAccountId,
+              backend_result: statusResult,
+            },
+          );
+        }
+
+        const receipt = statusResult?.data?.result;
+        const clips = Array.isArray(receipt?.data?.clips) ? receipt.data.clips.filter((c) => c?.status === "ok") : [];
+        if (!clips.length) {
+          throw adapterError("vgpumcp receipt lists no ok clip.", "FLOORPLAN_LOCK_OUTPUT_MISSING", 502, { job_id: jobId, backend_result: statusResult });
+        }
+        const destination = join(workDir, `rendered_${renderKey}.png`);
+        const fetched = await retrieveSingleClip({
+          clip: clips[0],
+          destination,
+          davInputPath,
+          clientAccount: activeGroup,
+          jobId,
+          wsOutputs: statusResult?.data?.workspace_outputs,
+        });
+        if (fetched.davOutputPath) retrievedOutputDavPaths.push(fetched.davOutputPath);
+        if (!fetched.ok) {
+          throw adapterError(`Floorplan lock output verification failed: ${fetched.reason}`, "FLOORPLAN_LOCK_OUTPUT_INVALID", 502, {
+            job_id: jobId,
+            ...fetched.details,
+          });
+        }
+
+        const receiptData = receipt?.data && typeof receipt.data === "object" ? receipt.data : {};
+        const spend = receiptData.spend?.data && typeof receiptData.spend.data === "object" ? receiptData.spend.data : null;
+        const rotation = pickRotationInfo(statusResult?.data, receiptData, receipt) || null;
+        const receiptAccountId = receiptData.account_id ?? consentAccountId ?? null;
+        const accountLabel = labelForAccountId(receiptAccountId, suppliedAccounts) || activeGroup;
+
+        return {
+          renderedPath: destination,
+          bytes: fetched.bytes,
+          mimeType: "image/png",
+          sha256: fetched.sha256,
+          jobId,
+          account: receiptAccountId,
+          accountLabel,
+          suppliedAccounts,
+          rotation,
+          gpuHardware: rotation?.gpu_hardware ?? statusResult?.data?.gpu_hardware ?? null,
+          spendUnits: spend?.spent_units ?? 0,
+          backendResult: statusResult,
+          durationMs: Date.now() - startedMs,
+        };
+      } finally {
+        if (activeWsToken) trackWorkspaceInFlight(activeWsToken, -1);
+        const outDir = jobOutputDavDir(davInputPath, jobId);
+        await cleanupWebDavPaths([...uploadedDavPathsToClean, ...(outDir ? [outDir] : retrievedOutputDavPaths)]);
+      }
     },
     close() {
       singleClient?.close();
@@ -1461,52 +1907,91 @@ export function createVideoMcpAdapter(db, options = {}) {
       actual_cost_units: row.actual_cost_units ?? null, ...extra,
     };
   }
+  /** Retrieve one clip via WebDAV or local exportDir, copy to destination, and verify its sha256. */
+  async function retrieveSingleClip({
+    clip,
+    destination,
+    davInputPath = null,
+    clientAccount = null,
+    jobId = null,
+    wsOutputs = null,
+  }) {
+    if (typeof clip?.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(clip.sha256)) {
+      return { ok: false, reason: "receipt carries no sha256 for the clip", details: { clip: clip?.index ?? null } };
+    }
+    let bytes;
+    let davOutputPath = null;
+    if (webdavClient) {
+      try {
+        const rowPrefix = davInputPath?.match(/^(\/dav\/[^/]+\/)/)?.[1];
+        if (rowPrefix) webdavClient.setDavPrefix(rowPrefix);
+        else if (!webdavClient.getDavPrefix()) {
+          try {
+            const ws = await callToolForAccount(clientAccount || accountList[0], "vgpumcp_cache_provision", {});
+            if (ws?.data?.dav_path) webdavClient.setDavPrefix(ws.data.dav_path);
+          } catch {}
+        }
+        let targetPath = clip.path;
+        if (typeof targetPath !== "string" || targetPath.startsWith("/") || !targetPath.startsWith("outputs/")) {
+          const fileName = wsOutputs?.files?.find((f) => f.startsWith(`clip_${clip.index}`)) || `clip_${clip.index || 1}.png`;
+          const dir = wsOutputs?.directory || `outputs/${jobId}`;
+          targetPath = `${dir}/${fileName}`.replace(/^\//, "");
+        }
+        const activePrefix = rowPrefix || webdavClient.getDavPrefix() || "";
+        davOutputPath = activePrefix ? `${activePrefix}${targetPath}` : targetPath;
+        bytes = await webdavClient.getOutput(targetPath);
+      } catch (err) {
+        return { ok: false, reason: "webdav output retrieval failed", davOutputPath, details: { clip: clip.index ?? null, path: clip.path, error: err.message } };
+      }
+      writeFileSync(destination, bytes);
+    } else {
+      const source = typeof clip.path === "string" ? resolve(clip.path) : null;
+      const inside = source && isAbsolute(clip.path) && !relative(exportDir, source).startsWith("..") && relative(exportDir, source) !== "";
+      if (!inside) {
+        return { ok: false, reason: "clip path is missing or outside the videomcp export directory", details: { clip: clip.index ?? null, path: clip.path ?? null } };
+      }
+      if (!existsSync(source)) {
+        return { ok: false, reason: "exported file is missing", details: { clip: clip.index ?? null, path: source } };
+      }
+      copyFileSync(source, destination);
+      bytes = readFileSync(destination);
+    }
+    const actual = sha256Hex(bytes);
+    if (actual !== clip.sha256) {
+      return { ok: false, reason: "sha256 mismatch", davOutputPath, details: { clip: clip.index ?? null, expected: clip.sha256, actual } };
+    }
+    return { ok: true, path: destination, bytes, sha256: actual, davOutputPath };
+  }
+
   /** Copy every ok clip out of videomcp's export directory into the render directory and re-verify its sha256. */
   async function retrieveOutput(renderId, receipt, row, backendResult = null) {
     const clips = Array.isArray(receipt?.data?.clips) ? receipt.data.clips.filter((clip) => clip?.status === "ok") : [];
-    const fail = (reason, details = {}) => ({ status: "failed_verification", output: null, verification: { ok: false, reason, ...details } });
+    const fail = (reason, details = {}, retrievedPaths = []) => ({
+      status: "failed_verification",
+      output: null,
+      verification: { ok: false, reason, ...details },
+      retrievedPaths,
+    });
     if (!clips.length) return fail("receipt lists no ok clip path");
     const directory = join(dataDir, "videomcp-renders", renderId);
     const copies = [];
+    const retrievedPaths = [];
     const wsOutputs = backendResult?.data?.workspace_outputs;
     for (const clip of clips) {
-      if (typeof clip.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(clip.sha256)) return fail("receipt carries no sha256 for the clip", { clip: clip.index ?? null });
       const destination = join(directory, `output_clip_${Number(clip.index) || copies.length + 1}.png`);
-      let bytes;
-      if (webdavClient) {
-        try {
-          const rowPrefix = row.webdav_input_path?.match(/^(\/dav\/[^/]+\/)/)?.[1];
-          if (rowPrefix) webdavClient.setDavPrefix(rowPrefix);
-          else if (!webdavClient.getDavPrefix()) {
-            try {
-              const ws = await callToolForAccount(row.client_account || accountList[0], "vgpumcp_cache_provision", {});
-              if (ws?.data?.dav_path) webdavClient.setDavPrefix(ws.data.dav_path);
-            } catch {}
-          }
-          let targetPath = clip.path;
-          if (typeof targetPath !== "string" || targetPath.startsWith("/") || !targetPath.startsWith("outputs/")) {
-            const fileName = wsOutputs?.files?.find((f) => f.startsWith(`clip_${clip.index}`)) || `clip_${clip.index || 1}.png`;
-            const dir = wsOutputs?.directory || `outputs/${row.videomcp_job_id}`;
-            targetPath = `${dir}/${fileName}`.replace(/^\//, "");
-          }
-          bytes = await webdavClient.getOutput(targetPath);
-        } catch (err) {
-          return fail("webdav output retrieval failed", { clip: clip.index ?? null, path: clip.path, error: err.message });
-        }
-        writeFileSync(destination, bytes);
-      } else {
-        const source = typeof clip.path === "string" ? resolve(clip.path) : null;
-        const inside = source && isAbsolute(clip.path) && !relative(exportDir, source).startsWith("..") && relative(exportDir, source) !== "";
-        if (!inside) return fail("clip path is missing or outside the videomcp export directory", { clip: clip.index ?? null, path: clip.path ?? null });
-        if (!existsSync(source)) return fail("exported file is missing", { clip: clip.index ?? null, path: source });
-        copyFileSync(source, destination);
-        bytes = readFileSync(destination);
-      }
-      const actual = sha256Hex(bytes);
-      if (actual !== clip.sha256) return fail("sha256 mismatch", { clip: clip.index ?? null, expected: clip.sha256, actual });
-      copies.push({ path: destination, sha256: actual });
+      const fetched = await retrieveSingleClip({
+        clip,
+        destination,
+        davInputPath: row.webdav_input_path,
+        clientAccount: row.client_account,
+        jobId: row.videomcp_job_id,
+        wsOutputs,
+      });
+      if (fetched.davOutputPath) retrievedPaths.push(fetched.davOutputPath);
+      if (!fetched.ok) return fail(fetched.reason, fetched.details, retrievedPaths);
+      copies.push({ path: fetched.path, sha256: fetched.sha256 });
     }
-    return { status: "completed", output: copies[0], copies, verification: { ok: true, clips: copies.length } };
+    return { status: "completed", output: copies[0], copies, verification: { ok: true, clips: copies.length }, retrievedPaths };
   }
   /** RMSE of every clip against the normalized input; low_change when no measured clip reaches the threshold. */
   function assessChange(renderId, row, copies = []) {
@@ -1546,13 +2031,77 @@ function sha256Hex(bytes) { return createHash("sha256").update(bytes).digest("he
  * undecided codes, an indeterminate receipt, a final record without a readable receipt, or a non-ok status call -> unknown.
  */
 export function classifyStatus(result) {
-  const data = result?.data && typeof result.data === "object" ? result.data : {};
-  if (UNDECIDED_CODES.has(result?.code) || result?.status === "indeterminate") return { final: false, status: "unknown" };
-  if (result?.status !== "ok") return { final: false, status: "unknown" };
-  if (data.final !== true) return { final: false, status: "running" };
-  const receipt = data.result;
-  if (!receipt || typeof receipt !== "object" || UNDECIDED_CODES.has(receipt.code)) return { final: false, status: "unknown" };
-  if (receipt.status === "ok") return { final: true, status: "completed" };
-  if (["failed", "not-run", "empty"].includes(receipt.status)) return { final: true, status: "failed" };
+  const interpreted = interpretVideoJobStatus(result);
+  if (!interpreted.terminal) return { final: false, status: "running" };
+  if (interpreted.indeterminate) return { final: false, status: "unknown" };
+  if (interpreted.ok) {
+    const receipt = result?.data?.result;
+    if (!receipt || typeof receipt !== "object") return { final: false, status: "unknown" };
+    return { final: true, status: "completed" };
+  }
+  if (interpreted.outcome && ["failed", "not-run", "empty", "cancelled", "canceled", "error", "rejected"].includes(interpreted.outcome)) {
+    return { final: true, status: "failed" };
+  }
   return { final: false, status: "unknown" };
+}
+
+/**
+ * Executes a prepared Floorplan Object-Lock jobSpec against vgpumcp (interior-restyle-colab or
+ * sdxl-floorplan-lock-colab), staging reference images via WebDAV and retrieving the verified PNG output.
+ */
+export async function executeFloorplanComfyLockJob({
+  jobSpec,
+  taskId,
+  workDir,
+  env = process.env,
+  config = {},
+  runCommand = null,
+  videoMcp = null,
+  callTool = null,
+  webdavClient = null,
+  execTimeoutSeconds = 900,
+  pollIntervalMs = 1500,
+  onJobStarted = null,
+} = {}) {
+  if (videoMcp && typeof videoMcp.runFloorplanComfyLockJob === "function") {
+    return videoMcp.runFloorplanComfyLockJob({
+      jobSpec,
+      taskId,
+      workDir,
+      execTimeoutSeconds,
+      pollIntervalMs,
+      onJobStarted,
+    });
+  }
+  const toolFn = typeof runCommand === "function" ? runCommand : callTool;
+  const cmdOverride = Array.isArray(runCommand) ? runCommand : (config.command || null);
+  const resolvedDavSock = config.davSocketPath !== undefined
+    ? config.davSocketPath
+    : (env?.STYLEMATCH_VGPUMCP_DAV_SOCKET || env?.VGPU_CLIENT_DAV_SOCKET || DEFAULT_DAV_SOCKET_PATH);
+  const ephemeralDb = new DatabaseSync(":memory:");
+  const adapter = createVideoMcpAdapter(ephemeralDb, {
+    dataDir: config.dataDir || workDir || ".",
+    exportDir: config.exportDir,
+    davSocketPath: resolvedDavSock,
+    webdavClient: webdavClient || undefined,
+    callTool: toolFn || undefined,
+    command: cmdOverride || undefined,
+    accountPriority: config.accountPriority || resolveVideoMcpAccountPriority(env),
+    maxAccountsPerJob: config.maxAccountsPerJob,
+    runEnabled: config.runEnabled ?? (env?.[RUN_ENABLED_ENV] === "true" || Boolean(toolFn)),
+    timeouts: config.timeouts,
+  });
+  try {
+    return await adapter.runFloorplanComfyLockJob({
+      jobSpec,
+      taskId,
+      workDir,
+      execTimeoutSeconds,
+      pollIntervalMs,
+      onJobStarted,
+    });
+  } finally {
+    adapter.close();
+    ephemeralDb.close();
+  }
 }

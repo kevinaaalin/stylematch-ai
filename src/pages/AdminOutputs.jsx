@@ -39,11 +39,23 @@ const STATUS_META = {
 
 const STATUS_OPTIONS = [
   { value: "", label: "全部狀態" },
-  { value: "completed", label: "完成" },
+  { value: "completed", label: "已完成" },
   { value: "failed", label: "失敗" },
   { value: "indeterminate", label: "未定" },
   { value: "running", label: "進行中" },
 ];
+
+export const DEFAULT_ADMIN_OUTPUTS_FILTERS = { kind: "", status: "completed", user: "", q: "", from: "", to: "" };
+
+export function refundSummary(item) {
+  const charged = Number(item?.points_charged || 0);
+  const explicitAmt = item?.points_refunded_amount;
+  const legacyNum = typeof item?.points_refunded === "number" ? item.points_refunded : 0;
+  const refundedAmt = Number(explicitAmt ?? legacyNum) || 0;
+  const refunded = item?.points_refunded === true || refundedAmt > 0;
+  const net = item?.points_net != null ? Number(item.points_net) : Math.max(0, charged - refundedAmt);
+  return { charged, refunded, refundedAmt, net };
+}
 
 const taipeiFormat = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -229,6 +241,8 @@ export function MessageBody({
 }) {
   const p = item.provider || {};
   const isPanorama = isPanorama360Item(item);
+  const { charged, refunded, refundedAmt, net } = refundSummary(item);
+  const renderDiag = item.render_diagnostics && typeof item.render_diagnostics === "object" ? item.render_diagnostics : null;
   const [showDetails, setShowDetails] = useState(defaultShowDetails);
   const [panoramaMode, setPanoramaMode] = useState(() => (isPanorama && item.image_url ? "360" : "flat"));
 
@@ -368,11 +382,14 @@ export function MessageBody({
               <MetaRow label="建立時間" value={formatTaipei(item.created_at)} />
               <MetaRow label="完成時間" value={item.completed_at ? formatTaipei(item.completed_at) : null} />
               <MetaRow label="耗時" value={item.duration_seconds != null ? `${item.duration_seconds} 秒` : null} />
-              <MetaRow label="點數" value={`扣 ${item.points_charged} 點${item.points_refunded ? `，退 ${item.points_refunded} 點` : ""}`} />
+              <MetaRow label="點數" value={`扣 ${charged} 點${refunded ? `，已退 ${refundedAmt || charged} 點（實扣 ${net} 點）` : ""}`} />
             </div>
             <div>
               <MetaRow label="Backend" value={[p.backend, p.mode].filter(Boolean).join(" / ")} mono />
               <MetaRow label="Provider / Model" value={[p.provider_id, p.model_id].filter(Boolean).join(" / ")} mono />
+              <MetaRow label="Render Job ID" value={item.render_job_id || (item.kind === "image_task" ? p.render_id : null)} mono />
+              <MetaRow label="Render 狀態" value={item.render_status || renderDiag?.status || p.render_status} mono />
+              <MetaRow label="Render Receipt" value={renderDiag?.receipt_code || p.render_receipt_code} mono />
               <MetaRow label="Checkpoint" value={p.checkpoint} mono />
               <MetaRow label="Parity 模式" value={p.orig_comfy_parity === true ? "origin/main (d162676)" : p.orig_comfy_parity === false ? "關閉" : null} mono />
               <MetaRow label="取樣 / 排程" value={[p.sampler_name, p.scheduler].filter(Boolean).join(" / ") || null} mono />
@@ -424,6 +441,8 @@ export function InboxRow({
   const meta = STATUS_META[item.status_group] || STATUS_META.other;
   const snippet = toDisplayText(item.error || item.prompt_summary || item.style) || "";
   const rel = relativeTime(item.created_at);
+  const { charged, refunded } = refundSummary(item);
+  const showRefundedBadge = item.status_group !== "completed" && refunded;
   return (
     <li ref={rowRef} className={`border-b border-stone-200 last:border-0 ${expanded ? "bg-amber-50/40" : ""}`}>
       <button type="button" onClick={onToggle} aria-expanded={expanded} className={`flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-stone-50 sm:px-4 ${read ? "" : "font-semibold"}`}>
@@ -436,7 +455,16 @@ export function InboxRow({
           {snippet && <span className={`ml-2 hidden font-normal sm:inline ${item.error ? "text-rose-600" : "text-stone-500"}`}>— {snippet}</span>}
         </span>
         <Badge variant="outline" className={`hidden shrink-0 md:inline-flex ${meta.badge}`}>{meta.label}</Badge>
-        <span className="hidden w-14 shrink-0 text-right text-xs font-normal text-amber-800 md:inline">{item.points_charged ? `${item.points_charged} 點` : "0 點"}</span>
+        <span className="hidden w-24 shrink-0 items-center justify-end gap-1 text-right text-xs font-normal md:flex">
+          {showRefundedBadge ? (
+            <>
+              <span className="text-stone-400 line-through">{charged} 點</span>
+              <Badge variant="outline" className="border-emerald-200 bg-emerald-50 px-1.5 py-0 text-[10px] font-medium text-emerald-700">已退點</Badge>
+            </>
+          ) : (
+            <span className="text-amber-800">{charged ? `${charged} 點` : "0 點"}</span>
+          )}
+        </span>
         {(item.thumb_url || item.image_url) ? <AuthImage path={item.thumb_url || item.image_url} alt="" className="hidden h-10 w-14 shrink-0 rounded border border-stone-200 sm:flex" /> : <span className="hidden h-10 w-14 shrink-0 sm:block" />}
         <span className="w-24 shrink-0 text-right text-xs font-normal text-stone-500 sm:w-32" title={formatTaipei(item.created_at)}>
           {rel || formatTaipei(item.created_at)}
@@ -465,7 +493,7 @@ const PAGE_SIZE = 50;
 
 export default function AdminOutputs() {
   const { user, isAuthenticated, isAdmin, loading: authLoading, openAuthModal } = useAuth();
-  const [filters, setFilters] = useState({ kind: "", status: "", user: "", q: "", from: "", to: "" });
+  const [filters, setFilters] = useState(DEFAULT_ADMIN_OUTPUTS_FILTERS);
   const [items, setItems] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -579,7 +607,7 @@ export default function AdminOutputs() {
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-md bg-stone-900 px-2.5 py-1 text-xs font-semibold text-amber-300"><ShieldCheck className="h-3.5 w-3.5" /> 管理員專區</div>
             <h1 className="mt-2 flex items-center gap-2 text-2xl font-bold text-stone-900"><Inbox className="h-6 w-6 text-amber-600" />客戶產出預覽區</h1>
-            <p className="mt-1 text-sm text-stone-600">每一次客戶 AI 產出（含失敗與未定）都是一封「信」，點一下展開圖片與完整紀錄。</p>
+            <p className="mt-1 text-sm text-stone-600">預設顯示已完成的客戶 AI 產出（同一任務已整併去重），切換上方狀態篩選即可檢視失敗或未定紀錄。</p>
           </div>
           <Button asChild variant="outline" className="bg-white"><Link to={createPageUrl("AdminPoints")}>返回點數後台</Link></Button>
         </header>

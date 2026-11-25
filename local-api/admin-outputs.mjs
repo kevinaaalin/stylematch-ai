@@ -16,7 +16,6 @@ export const ADMIN_OUTPUTS_MAX_LIMIT = 200;
 export const ADMIN_THUMB_MAX_DIM = 240;
 export const ADMIN_THUMB_QUALITY = 78;
 export const ADMIN_THUMB_MAX_CONCURRENCY = 4;
-const SCAN_CAP = 2000;
 const KINDS = ["render", "image_task"]; // total order tie-break: created_at DESC, kind DESC, id DESC
 
 export const STATUS_GROUPS = {
@@ -116,7 +115,7 @@ const storedSourceName = (meta) => (typeof meta?.source_filename === "string" &&
 function providerSummaryFromRender(row) {
   const backend = parse(row.backend_result, {});
   const supplied = parseAccountGroupKey(row.client_account);
-  const rotation = pickRotationInfo(backend?.data, backend?.data?.result?.data, backend) || {};
+  const rotation = pickRotationInfo(backend?.data, backend?.data?.rotation, backend?.data?.result?.data, backend?.data?.result?.data?.rotation, backend) || {};
   return {
     backend: "vgpumcp-videomcp",
     mode: row.render_mode || null,
@@ -133,18 +132,36 @@ function providerSummaryFromRender(row) {
   };
 }
 
-const IMAGE_SQL = `SELECT t.ai_task_id AS id, t.created_at, t.updated_at, t.status, t.purpose, t.prompt, t.style_id, t.case_code,
-  t.stylematch_project_id, t.width, t.height, t.error, t.output_sha256, t.output_path, t.output_filename, t.provider_id, t.model_id,
-  t.requested_output_type, t.source_media_count, t.operation_metadata, t.provider_metadata, t.user_id,
-  u.email AS member_email, u.name AS member_name,
-  c.feature_key AS cost_feature_key, c.points_charged, c.points_refunded
-  FROM ai_image_tasks t LEFT JOIN users u ON u.user_id = t.user_id LEFT JOIN usage_cost_records c ON c.reference_id = t.ai_task_id`;
-const RENDER_SQL = `SELECT r.render_id AS id, r.created_at, r.updated_at, r.settled_at, r.status, r.prompt, r.project_id, r.render_mode,
-  r.videomcp_job_id, r.render_id, r.account_id, r.client_account, r.receipt_code, r.backend_result, r.output_sha256, r.output_path,
-  r.normalized_image_path, r.create_spec, r.user_id,
-  u.email AS member_email, u.name AS member_name,
-  c.feature_key AS cost_feature_key, c.points_charged, c.points_refunded
-  FROM stylematch_video_render_jobs r LEFT JOIN users u ON u.user_id = r.user_id LEFT JOIN usage_cost_records c ON c.reference_id = r.render_id`;
+function buildAdminOutputsQueries(db) {
+  const colsOf = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  const taskCols = colsOf("ai_image_tasks");
+  const renderCols = colsOf("stylematch_video_render_jobs");
+  const costCols = colsOf("usage_cost_records");
+  const hasPointTx = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_point_transactions'").get());
+
+  const imageSql = `SELECT t.ai_task_id AS id, ${taskCols.has("prompt_id") ? "t.prompt_id" : "NULL AS prompt_id"},
+    ${taskCols.has("trace_id") ? "t.trace_id" : "NULL AS trace_id"},
+    t.created_at, t.updated_at, t.status, t.purpose, t.prompt, t.style_id, t.case_code,
+    t.stylematch_project_id, t.width, t.height, t.error, t.output_sha256, t.output_path, t.output_filename, t.provider_id, t.model_id,
+    t.requested_output_type, t.source_media_count, t.operation_metadata, t.provider_metadata, t.user_id,
+    u.email AS member_email, u.name AS member_name,
+    c.feature_key AS cost_feature_key, c.points_charged, c.points_refunded,
+    ${costCols.has("net_points") ? "c.net_points" : "NULL AS net_points"},
+    ${costCols.has("status") ? "c.status AS cost_status" : "NULL AS cost_status"}
+    FROM ai_image_tasks t LEFT JOIN users u ON u.user_id = t.user_id LEFT JOIN usage_cost_records c ON c.reference_id = t.ai_task_id`;
+
+  const renderSql = `SELECT r.render_id AS id, r.created_at, r.updated_at, r.settled_at, r.status, r.prompt, r.project_id, r.render_mode,
+    r.videomcp_job_id, r.render_id, ${renderCols.has("trace_id") ? "r.trace_id" : "NULL AS trace_id"},
+    r.account_id, r.client_account, r.receipt_code, r.backend_result, r.output_sha256, r.output_path,
+    r.normalized_image_path, r.create_spec, r.user_id,
+    u.email AS member_email, u.name AS member_name,
+    c.feature_key AS cost_feature_key, c.points_charged, c.points_refunded,
+    ${costCols.has("net_points") ? "c.net_points" : "NULL AS net_points"},
+    ${costCols.has("status") ? "c.status AS cost_status" : "NULL AS cost_status"}
+    FROM stylematch_video_render_jobs r LEFT JOIN users u ON u.user_id = r.user_id LEFT JOIN usage_cost_records c ON c.reference_id = r.render_id`;
+
+  return { imageSql, renderSql, hasPointTx };
+}
 
 function member(row) {
   if (!row.user_id && !row.member_email) return { user_id: null, email: null, name: null };
@@ -156,7 +173,27 @@ function durationSeconds(start, end) {
   return Number.isFinite(ms) && ms >= 0 ? Math.round(ms / 100) / 10 : null;
 }
 
-export function serializeImageTaskOutput(row) {
+function computeRefundFields(row, ledgerEntry = null) {
+  const costCharged = Number(row.points_charged || 0);
+  const costRefunded = Number(row.points_refunded || 0);
+  const txSpent = Number(ledgerEntry?.spent || 0);
+  const txRefunded = Number(ledgerEntry?.refunded || 0);
+  const pointsCharged = Math.max(costCharged, txSpent);
+  const pointsRefundedAmount = Math.max(costRefunded, txRefunded);
+  const pointsRefunded = pointsRefundedAmount > 0 || row.cost_status === "refunded";
+  const hasExplicitNet = row.net_points !== null && row.net_points !== undefined && Number.isFinite(Number(row.net_points));
+  const pointsNet = hasExplicitNet && costCharged === pointsCharged && txRefunded <= costRefunded
+    ? Math.max(0, Number(row.net_points))
+    : Math.max(0, pointsCharged - pointsRefundedAmount);
+  return {
+    points_charged: pointsCharged,
+    points_refunded: pointsRefunded,
+    points_refunded_amount: pointsRefundedAmount,
+    points_net: pointsNet,
+  };
+}
+
+export function serializeImageTaskOutput(row, ledgerEntry = null) {
   const op = parse(row.operation_metadata, {});
   const meta = parse(row.provider_metadata, {});
   const terminal = ["completed", ...STATUS_GROUPS.failed].includes(row.status);
@@ -177,8 +214,7 @@ export function serializeImageTaskOutput(row) {
     case_code: row.case_code || null,
     project_id: row.stylematch_project_id || null,
     provider: { provider_id: row.provider_id || null, model_id: row.model_id || null, ...providerSummaryFromImage(meta) },
-    points_charged: Number(row.points_charged || 0),
-    points_refunded: Number(row.points_refunded || 0),
+    ...computeRefundFields(row, ledgerEntry),
     prompt_summary: clip(row.prompt, 400),
     style: [row.style_id, op.style, op.target?.style].find((v) => typeof v === "string" && v) || null,
     error: errorText(row.error),
@@ -189,10 +225,13 @@ export function serializeImageTaskOutput(row) {
     image_url: row.status === "completed" && (row.output_path || row.output_filename) ? `${base}/image` : null,
     thumb_url: row.status === "completed" && (row.output_path || row.output_filename) ? `${base}/thumb` : null,
     before_image_url: storedSourceName(meta) ? `${base}/before` : null,
+    render_job_id: meta.render_id || null,
+    render_status: null,
+    render_diagnostics: null,
   };
 }
 
-export function serializeRenderOutput(row) {
+export function serializeRenderOutput(row, ledgerEntry = null) {
   const spec = parse(row.create_spec, {});
   const completedAt = row.settled_at || null;
   const base = `/api/v1/admin/outputs/render/${encodeURIComponent(row.id)}`;
@@ -211,8 +250,7 @@ export function serializeRenderOutput(row) {
     case_code: null,
     project_id: row.project_id || null,
     provider: { provider_id: "vgpumcp", model_id: spec.model || spec.preset || null, ...providerSummaryFromRender(row) },
-    points_charged: Number(row.points_charged || 0),
-    points_refunded: Number(row.points_refunded || 0),
+    ...computeRefundFields(row, ledgerEntry),
     prompt_summary: clip(row.prompt, 400),
     style: spec.style || spec.style_id || null,
     error: row.status === "completed" ? null : (row.receipt_code || null),
@@ -223,27 +261,236 @@ export function serializeRenderOutput(row) {
     image_url: row.status === "completed" && row.output_path ? `${base}/image` : null,
     thumb_url: row.status === "completed" && row.output_path ? `${base}/thumb` : null,
     before_image_url: row.normalized_image_path ? `${base}/before` : null,
+    render_job_id: row.render_id,
+    render_status: row.status,
+    render_diagnostics: null,
   };
-}
-
-function afterCursor(alias, kind, cursor) {
-  if (!cursor) return { sql: "", args: [] };
-  if (kind < cursor.kind) return { sql: `${alias}.created_at <= ?`, args: [cursor.createdAt] };
-  if (kind > cursor.kind) return { sql: `${alias}.created_at < ?`, args: [cursor.createdAt] };
-  const idCol = alias === "t" ? "t.ai_task_id" : "r.render_id";
-  return { sql: `(${alias}.created_at < ? OR (${alias}.created_at = ? AND ${idCol} < ?))`, args: [cursor.createdAt, cursor.createdAt, cursor.id] };
 }
 
 function normalizeFilters(params = {}) {
   const get = (key) => String(params[key] ?? "").trim();
   const rawLimit = Number(get("limit"));
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(ADMIN_OUTPUTS_MAX_LIMIT, Math.floor(rawLimit)) : ADMIN_OUTPUTS_DEFAULT_LIMIT;
-  return { kind: get("kind"), status: get("status"), user: get("user").toLowerCase(), q: get("q").toLowerCase(), from: get("from"), to: get("to"), limit, cursor: decodeCursor(get("cursor")) };
+  const rawOffset = Number(get("offset"));
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+  const rawStatus = get("status");
+  const status = rawStatus === "all" ? "" : rawStatus;
+  return { kind: get("kind"), status, user: get("user").toLowerCase(), q: get("q").toLowerCase(), from: get("from"), to: get("to"), limit, offset, cursor: decodeCursor(get("cursor")) };
 }
 
 function statusList(status) {
   if (!status) return null;
   return STATUS_GROUPS[status] || [status];
+}
+
+function isAfterCursor(item, cursor) {
+  if (!cursor) return true;
+  if (item.created_at < cursor.createdAt) return true;
+  if (item.created_at > cursor.createdAt) return false;
+  if (item.kind < cursor.kind) return true;
+  if (item.kind > cursor.kind) return false;
+  return item.id < cursor.id;
+}
+
+const LEGACY_TRACE_MIN_LENGTH = 6;
+const LEGACY_TRACE_WINDOW_MS = 2 * 3600 * 1000;
+
+function mergeTasksAndRenders(taskRows, renderRows, ledgerByRef) {
+  const taskEntries = taskRows.map((row) => ({
+    row,
+    meta: parse(row.provider_metadata, {}),
+    item: serializeImageTaskOutput(row, ledgerByRef.get(row.id) || null),
+    rawPrompt: String(row.prompt || "").toLowerCase(),
+    renders: [],
+  }));
+
+  const taskByRenderId = new Map();
+  const taskByJobId = new Map();
+  const tasksBySha = new Map();
+  const tasksByTrace = new Map();
+
+  for (let i = 0; i < taskEntries.length; i += 1) {
+    const { row, meta } = taskEntries[i];
+    if (meta.render_id) taskByRenderId.set(meta.render_id, i);
+    if (row.prompt_id) {
+      taskByJobId.set(row.prompt_id, i);
+      if (!taskByRenderId.has(row.prompt_id)) taskByRenderId.set(row.prompt_id, i);
+    }
+    if (meta.job_id) taskByJobId.set(meta.job_id, i);
+    if (row.output_sha256) {
+      const list = tasksBySha.get(row.output_sha256) || [];
+      list.push(i);
+      tasksBySha.set(row.output_sha256, list);
+    }
+    const trace = String(row.trace_id || "").trim();
+    if (trace.length >= LEGACY_TRACE_MIN_LENGTH) {
+      const list = tasksByTrace.get(trace) || [];
+      list.push(i);
+      tasksByTrace.set(trace, list);
+    }
+  }
+
+  const standaloneRenders = [];
+
+  for (const rRow of renderRows) {
+    let matchedIdx = taskByRenderId.get(rRow.render_id);
+    if (matchedIdx === undefined && rRow.videomcp_job_id) {
+      matchedIdx = taskByJobId.get(rRow.videomcp_job_id);
+    }
+    if (matchedIdx === undefined && rRow.output_sha256) {
+      const candidates = tasksBySha.get(rRow.output_sha256) || [];
+      matchedIdx = candidates.find((idx) => !taskEntries[idx].row.user_id || !rRow.user_id || taskEntries[idx].row.user_id === rRow.user_id);
+    }
+    if (matchedIdx === undefined) {
+      const rTrace = String(rRow.trace_id || "").trim();
+      if (rTrace.length >= LEGACY_TRACE_MIN_LENGTH && tasksByTrace.has(rTrace)) {
+        const rMs = Date.parse(rRow.created_at || "");
+        const candidates = tasksByTrace.get(rTrace).filter((idx) => {
+          const tRow = taskEntries[idx].row;
+          if (tRow.user_id && rRow.user_id && tRow.user_id !== rRow.user_id) return false;
+          const tMs = Date.parse(tRow.created_at || "");
+          if (Number.isFinite(rMs) && Number.isFinite(tMs) && Math.abs(rMs - tMs) > LEGACY_TRACE_WINDOW_MS) return false;
+          return true;
+        });
+        if (candidates.length === 1) {
+          matchedIdx = candidates[0];
+        } else if (candidates.length > 1) {
+          candidates.sort((a, b) => {
+            const aProj = rRow.project_id && taskEntries[a].row.stylematch_project_id === rRow.project_id ? 0 : 1;
+            const bProj = rRow.project_id && taskEntries[b].row.stylematch_project_id === rRow.project_id ? 0 : 1;
+            if (aProj !== bProj) return aProj - bProj;
+            const da = Number.isFinite(rMs) ? Math.abs(rMs - Date.parse(taskEntries[a].row.created_at || "")) : 0;
+            const db = Number.isFinite(rMs) ? Math.abs(rMs - Date.parse(taskEntries[b].row.created_at || "")) : 0;
+            return da - db;
+          });
+          matchedIdx = candidates[0];
+        }
+      }
+    }
+
+    if (matchedIdx !== undefined) {
+      taskEntries[matchedIdx].renders.push(rRow);
+    } else {
+      standaloneRenders.push({
+        item: serializeRenderOutput(rRow, ledgerByRef.get(rRow.id) || null),
+        rawPrompt: String(rRow.prompt || "").toLowerCase(),
+      });
+    }
+  }
+
+  const unified = [];
+  for (const entry of taskEntries) {
+    const { row, meta, item, renders, rawPrompt } = entry;
+    if (renders.length > 0) {
+      const sorted = [...renders].sort((a, b) => (a.created_at === b.created_at ? (a.render_id < b.render_id ? 1 : -1) : (a.created_at < b.created_at ? 1 : -1)));
+      const primary = sorted.find((r) => (meta.render_id && r.render_id === meta.render_id) || (row.prompt_id && (r.render_id === row.prompt_id || r.videomcp_job_id === row.prompt_id))) || sorted[0];
+      const rProvider = providerSummaryFromRender(primary);
+
+      item.render_job_id = primary.render_id;
+      item.render_status = primary.status;
+      item.render_diagnostics = {
+        render_id: primary.render_id,
+        videomcp_job_id: primary.videomcp_job_id || null,
+        status: primary.status,
+        render_mode: primary.render_mode || null,
+        receipt_code: primary.receipt_code || null,
+        actual_shape: rProvider.actual_shape,
+        gpu_hardware: rProvider.gpu_hardware,
+        shape_attempts: rProvider.shape_attempts,
+        account_label: rProvider.account_label,
+        account_id_short: rProvider.account_id_short,
+        supplied_accounts: rProvider.supplied_accounts,
+        created_at: primary.created_at,
+        updated_at: primary.updated_at,
+        settled_at: primary.settled_at || null,
+        render_count: renders.length,
+      };
+      item.provider = {
+        ...item.provider,
+        render_id: item.provider.render_id || primary.render_id,
+        job_id: item.provider.job_id || primary.videomcp_job_id || null,
+        backend: item.provider.backend || rProvider.backend,
+        mode: item.provider.mode || primary.render_mode || null,
+        account_label: item.provider.account_label || rProvider.account_label,
+        account_id_short: item.provider.account_id_short || rProvider.account_id_short,
+        supplied_accounts: item.provider.supplied_accounts || rProvider.supplied_accounts,
+        actual_shape: item.provider.actual_shape ?? rProvider.actual_shape,
+        gpu_hardware: item.provider.gpu_hardware || rProvider.gpu_hardware,
+        shape_attempts: item.provider.shape_attempts || rProvider.shape_attempts,
+        error_code: item.provider.error_code || (primary.status !== "completed" ? primary.receipt_code : null) || null,
+        render_status: primary.status,
+        render_receipt_code: primary.receipt_code || null,
+      };
+      if (!item.before_image_url && primary.normalized_image_path) {
+        item.before_image_url = `/api/v1/admin/outputs/render/${encodeURIComponent(primary.render_id)}/before`;
+      }
+      if (!item.duration_seconds && primary.settled_at) {
+        item.duration_seconds = durationSeconds(primary.created_at, primary.settled_at);
+      }
+      if (item.points_charged === 0) {
+        const renderLedger = ledgerByRef.get(primary.id) || null;
+        const mergedRefund = computeRefundFields(primary, renderLedger);
+        if (mergedRefund.points_charged > 0 || mergedRefund.points_refunded) {
+          item.points_charged = mergedRefund.points_charged;
+          item.points_refunded = mergedRefund.points_refunded;
+          item.points_refunded_amount = mergedRefund.points_refunded_amount;
+          item.points_net = mergedRefund.points_net;
+        }
+      }
+    }
+    unified.push({ item, rawPrompt });
+  }
+
+  for (const rEntry of standaloneRenders) unified.push(rEntry);
+
+  unified.sort((a, b) => {
+    const x = a.item;
+    const y = b.item;
+    if (x.created_at !== y.created_at) return x.created_at < y.created_at ? 1 : -1;
+    if (x.kind !== y.kind) return x.kind < y.kind ? 1 : -1;
+    return x.id < y.id ? 1 : -1;
+  });
+
+  return unified;
+}
+
+function matchesFilters(entry, filters) {
+  const { item, rawPrompt } = entry;
+  if (filters.kind) {
+    if (KINDS.includes(filters.kind)) {
+      if (item.kind !== filters.kind) return false;
+    } else if (item.feature_key !== filters.kind) {
+      return false;
+    }
+  }
+  const statuses = statusList(filters.status);
+  if (statuses && !statuses.includes(item.status)) return false;
+  if (filters.from && item.created_at < filters.from) return false;
+  if (filters.to) {
+    const toBound = filters.to.length <= 10 ? `${filters.to}T23:59:59.999Z` : filters.to;
+    if (item.created_at > toBound) return false;
+  }
+  if (filters.user) {
+    const email = String(item.member?.email || "").toLowerCase();
+    const name = String(item.member?.name || "").toLowerCase();
+    const uid = String(item.member?.user_id || "").toLowerCase();
+    if (!email.includes(filters.user) && !name.includes(filters.user) && uid !== filters.user) return false;
+  }
+  if (filters.q) {
+    const q = filters.q;
+    const fields = [
+      item.member?.email,
+      item.member?.name,
+      rawPrompt,
+      item.case_code,
+      item.project_id,
+      item.id,
+      item.render_job_id,
+      item.provider?.job_id,
+    ];
+    if (!fields.some((val) => String(val || "").toLowerCase().includes(q))) return false;
+  }
+  return true;
 }
 
 const PIL_THUMB_SCRIPT = [
@@ -369,57 +616,48 @@ export function createAdminOutputs(db, options = {}) {
   const inflightThumbs = new Map();
   const limitThumbWork = createConcurrencyLimiter(Math.max(1, Number(maxConcurrentThumbs) || ADMIN_THUMB_MAX_CONCURRENCY));
   let tempSeq = 0;
-  function fetchBatch(kind, filters, cursor, batch) {
-    const alias = kind === "image_task" ? "t" : "r";
-    const where = [];
-    const args = [];
-    const c = afterCursor(alias, kind, cursor);
-    if (c.sql) { where.push(c.sql); args.push(...c.args); }
-    const statuses = statusList(filters.status);
-    if (statuses) { where.push(`${alias}.status IN (${statuses.map(() => "?").join(",")})`); args.push(...statuses); }
-    if (filters.from) { where.push(`${alias}.created_at >= ?`); args.push(filters.from); }
-    if (filters.to) { where.push(`${alias}.created_at <= ?`); args.push(filters.to.length <= 10 ? `${filters.to}T23:59:59.999Z` : filters.to); }
-    if (filters.user) {
-      where.push(`(LOWER(COALESCE(u.email,'')) LIKE ? OR LOWER(COALESCE(u.name,'')) LIKE ? OR ${alias}.user_id = ?)`);
-      args.push(`%${filters.user}%`, `%${filters.user}%`, filters.user);
-    }
-    if (filters.q) {
-      const like = `%${filters.q}%`;
-      const caseCol = kind === "image_task" ? "COALESCE(t.case_code,'')" : "COALESCE(r.project_id,'')";
-      const idCol = kind === "image_task" ? "t.ai_task_id" : "r.render_id";
-      where.push(`(LOWER(COALESCE(u.email,'')) LIKE ? OR LOWER(COALESCE(u.name,'')) LIKE ? OR LOWER(COALESCE(${alias}.prompt,'')) LIKE ? OR LOWER(${caseCol}) LIKE ? OR LOWER(${idCol}) LIKE ?)`);
-      args.push(like, like, like, like, like);
-    }
-    const idCol = kind === "image_task" ? "t.ai_task_id" : "r.render_id";
-    const sql = `${kind === "image_task" ? IMAGE_SQL : RENDER_SQL}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${alias}.created_at DESC, ${idCol} DESC LIMIT ?`;
-    return db.prepare(sql).all(...args, batch).map((row) => (kind === "image_task" ? serializeImageTaskOutput(row) : serializeRenderOutput(row)));
+  const queries = buildAdminOutputsQueries(db);
+
+  function loadLedgerByReference() {
+    const map = new Map();
+    if (!queries.hasPointTx) return map;
+    const rows = db.prepare(`
+      SELECT reference_id,
+        COALESCE(SUM(CASE WHEN tx_type = 'feature_spend' THEN ABS(delta) ELSE 0 END), 0) AS spent,
+        COALESCE(SUM(CASE WHEN tx_type = 'feature_refund' THEN ABS(delta) ELSE 0 END), 0) AS refunded
+      FROM user_point_transactions
+      WHERE reference_id IS NOT NULL AND reference_id != '' AND tx_type IN ('feature_spend', 'feature_refund')
+      GROUP BY reference_id
+    `).all();
+    for (const r of rows) map.set(r.reference_id, { spent: Number(r.spent || 0), refunded: Number(r.refunded || 0) });
+    return map;
   }
 
   function list(params = {}) {
     const filters = normalizeFilters(params);
-    const sources = KINDS.includes(filters.kind) ? [filters.kind] : KINDS;
-    const featureFilter = filters.kind && !KINDS.includes(filters.kind) ? filters.kind : null;
-    const items = [];
-    let cursor = filters.cursor;
-    let scanned = 0;
-    let exhausted = false;
-    // Feature filtering is derived per row, so page through merged batches until the page is full.
-    while (items.length <= filters.limit && scanned < SCAN_CAP) {
-      const batch = filters.limit + 1;
-      const merged = sources.flatMap((kind) => fetchBatch(kind, filters, cursor, batch))
-        .sort((a, b) => (a.created_at === b.created_at ? (a.kind === b.kind ? (a.id < b.id ? 1 : -1) : (a.kind < b.kind ? 1 : -1)) : (a.created_at < b.created_at ? 1 : -1)))
-        .slice(0, batch);
-      if (!merged.length) { exhausted = true; break; }
-      scanned += merged.length;
-      for (const item of merged) if (!featureFilter || item.feature_key === featureFilter) items.push(item);
-      cursor = { createdAt: merged.at(-1).created_at, kind: merged.at(-1).kind, id: merged.at(-1).id };
-      if (merged.length < batch) { exhausted = true; break; }
-    }
-    const page = items.slice(0, filters.limit);
-    const hasMore = items.length > filters.limit || (!exhausted && scanned >= SCAN_CAP);
+    const ledgerByRef = loadLedgerByReference();
+    const taskRows = db.prepare(`${queries.imageSql} ORDER BY t.created_at DESC, t.ai_task_id DESC`).all();
+    const renderRows = db.prepare(`${queries.renderSql} ORDER BY r.created_at DESC, r.render_id DESC`).all();
+    const deduplicated = mergeTasksAndRenders(taskRows, renderRows, ledgerByRef);
+    const filtered = deduplicated.filter((entry) => matchesFilters(entry, filters)).map((entry) => entry.item);
+
+    const slicedBase = filters.cursor
+      ? filtered.filter((item) => isAfterCursor(item, filters.cursor))
+      : filtered.slice(filters.offset);
+    const page = slicedBase.slice(0, filters.limit);
+    const hasMore = slicedBase.length > filters.limit;
     const last = page.at(-1);
-    const nextCursor = hasMore ? encodeCursor(items.length > filters.limit ? last : cursor && { created_at: cursor.createdAt, kind: cursor.kind, id: cursor.id }) : null;
-    return { items: page, count: page.length, limit: filters.limit, next_cursor: nextCursor, filters: { kind: filters.kind || null, status: filters.status || null, user: filters.user || null, q: filters.q || null, from: filters.from || null, to: filters.to || null } };
+    const nextCursor = hasMore && last ? encodeCursor(last) : null;
+    return {
+      items: page,
+      count: page.length,
+      total: filtered.length,
+      limit: filters.limit,
+      offset: filters.cursor ? null : filters.offset,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+      filters: { kind: filters.kind || null, status: filters.status || null, user: filters.user || null, q: filters.q || null, from: filters.from || null, to: filters.to || null },
+    };
   }
 
   async function readImage(kind, id, which = "image") {

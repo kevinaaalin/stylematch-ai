@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { connect as connectNet } from "node:net";
 import { connect as connectTls } from "node:tls";
 import { dirname, join } from "node:path";
@@ -23,11 +23,13 @@ import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
 import { analyzeStyleMixImage } from "./stylemix-vision.mjs";
 import {
   createVideoMcpAdapter,
+  executeFloorplanComfyLockJob,
   SDXL_IMG2IMG_BACKEND,
   SDXL_INPAINT_BACKEND,
   SDXL_IPADAPTER_BACKEND,
   VIDEOMCP_BACKEND as VIDEOMCP_BACKEND_NAME,
 } from "./videomcp-adapter.mjs";
+import { runFloorplanObjectLockHarness } from "./floorplan-object-lock-harness.mjs";
 import { createGoogleIdTokenVerifier, resolveGoogleSignIn, bindGoogleIdentity, GoogleIdTokenError } from "./google-id-token.mjs";
 import { createRateLimiter, AUTH_LIMITS, MIN_PASSWORD_LENGTH, generateVerificationCode, clientIp } from "./auth-security.mjs";
 import { scheduleRetentionPurge } from "./retention-purge.mjs";
@@ -41,7 +43,7 @@ import { imageDimensions } from "./ai-quality.mjs";
 import { createPointsLedger } from "./points-ledger.mjs";
 import { createAdminOutputs, formatGpuHardware } from "./admin-outputs.mjs";
 import { buildFloorplanVertexPrompt, DEFAULT_FLOORPLAN_OUTPUT_TYPE, generateVertexGeminiImage, isVertexGeminiConfigured, vertexGeminiConfig, VERTEX_FLOORPLAN_OUTPUT_TYPES } from "./vertex-gemini-image-provider.mjs";
-import { pickRotationInfo } from "./vgpu-account-selection.mjs";
+import { interpretVideoJobStatus, pickRotationInfo } from "./vgpu-account-selection.mjs";
 import {
   ORIG_COMFY_CHECKPOINT,
   ORIG_COMFY_PANORAMA_RENDER,
@@ -2887,9 +2889,34 @@ async function runVideoMcpImageRender({ createPayload, videoCtx, videoAuth, aiTa
     if (renderStat.status === "low_change") {
       return { ok: false, lowChange: true, createdRender, renderStat };
     }
-    throw Object.assign(new Error(renderStat.message || `vgpumcp render status=${renderStat.status}`), {
-      code: renderStat.receipt_code || "VGPUMCP_IMG2IMG_FAILED",
-      details: { job_id: createdRender.videomcp_job_id, outcome_class: renderStat.status, createdRender },
+    if (["running", "queued"].includes(renderStat.status)) {
+      throw Object.assign(
+        new Error(`vgpumcp render ${createdRender.videomcp_job_id || createdRender.render_id} timed out waiting for completion.`),
+        {
+          code: "VIDEOMCP_TIMEOUT",
+          status: 504,
+          details: { job_id: createdRender.videomcp_job_id, outcome_class: "indeterminate", createdRender },
+        },
+      );
+    }
+    const interpreted = renderStat.backend ? interpretVideoJobStatus(renderStat.backend) : null;
+    const errCode = (interpreted?.code && interpreted.code !== "VMCP_OK" ? interpreted.code : null)
+      || renderStat.receipt_code
+      || renderStat.transport_error
+      || (interpreted?.indeterminate || renderStat.status === "unknown" ? "VGPUMCP_JOB_INDETERMINATE" : "VGPUMCP_IMG2IMG_FAILED");
+    const outcomeClass = (interpreted?.indeterminate || renderStat.status === "unknown")
+      ? "indeterminate"
+      : (interpreted?.outcome || renderStat.status);
+    throw Object.assign(new Error(renderStat.message || interpreted?.message || `vgpumcp render ${outcomeClass} (${errCode})`), {
+      code: errCode,
+      details: {
+        job_id: createdRender.videomcp_job_id,
+        outcome_class: outcomeClass,
+        outcome: interpreted?.outcome || null,
+        phase: interpreted?.phase || null,
+        teardown_code: interpreted?.teardownCode || null,
+        createdRender,
+      },
     });
   } catch (err) {
     if (err && typeof err === "object") {
@@ -2900,6 +2927,31 @@ async function runVideoMcpImageRender({ createPayload, videoCtx, videoAuth, aiTa
 }
 
 const DISABLED_FLOORPLAN_MODES = new Set(["off", "disabled", "none", "false", "comfyui", "vgpumcp"]);
+const VALID_FLOORPLAN_TOPDOWN_ENGINES = new Set(["comfy_harness", "vertex", "gemini_api", "auto"]);
+const FLOORPLAN_LOCK_WORKFLOW_VERSION = "comfy-floorplan-object-lock-v1";
+
+function resolveFloorplanTopdownEngine({ env = process.env, videoRunReady = false } = {}) {
+  const rawMode = String(env.FLOORPLAN_TOPDOWN_ENGINE || "").trim().toLowerCase();
+  const mode = rawMode || "auto";
+  if (!VALID_FLOORPLAN_TOPDOWN_ENGINES.has(mode)) {
+    return { engine: null, mode, code: "FLOORPLAN_TOPDOWN_ENGINE_INVALID", error: `不支援的平面圖俯視引擎設定：${mode}` };
+  }
+  if (mode === "comfy_harness") {
+    if (!videoRunReady) {
+      return { engine: null, mode, code: "VGPUMCP_NOT_CONFIGURED", error: "平面圖 1:1 ComfyUI 鎖定彩現服務（vgpumcp）尚未啟用。" };
+    }
+    return { engine: "comfy_harness", mode };
+  }
+  if (mode === "auto") {
+    if (videoRunReady) {
+      return { engine: "comfy_harness", mode };
+    }
+    const fpRoute = resolveFloorplanProvider(env);
+    return { engine: fpRoute.provider || null, mode, fallbackRoute: fpRoute };
+  }
+  const fpRoute = resolveFloorplanProvider({ ...env, FLOORPLAN_IMAGE_PROVIDER: mode });
+  return { engine: fpRoute.provider || null, mode, fallbackRoute: fpRoute };
+}
 
 function resolveFloorplanProvider(env = process.env) {
   const rawMode = String(env.FLOORPLAN_IMAGE_PROVIDER || "").trim().toLowerCase();
@@ -3051,7 +3103,232 @@ async function createImageTask(payload, ctx) {
     ? DEFAULT_FLOORPLAN_OUTPUT_TYPE
     : payload.output_type;
   if (VERTEX_FLOORPLAN_OUTPUT_TYPES.includes(floorplanOutputType)) {
-    const floorplanRoute = resolveFloorplanProvider();
+    const videoRunReadyForTopdown = Boolean(videoMcp.capabilities().run_enabled);
+    const topdownEngine = floorplanOutputType === "floorplan_topdown"
+      ? resolveFloorplanTopdownEngine({ videoRunReady: videoRunReadyForTopdown })
+      : null;
+    if (topdownEngine && topdownEngine.engine === "comfy_harness") {
+      if (!sourceMedia) fail("請先上傳平面圖（JPG／PNG／PDF）。", "FLOORPLAN_SOURCE_REQUIRED", 400);
+      let resolvedSources;
+      try {
+        resolvedSources = [];
+        for (const url of sourceUrls.slice(0, 3)) {
+          const entry = await resolveSourceMediaEntry(url, { allowPdf: true });
+          if (entry) resolvedSources.push({ ...entry, sourceKind: entry.sourceKind || "image" });
+        }
+      } catch (error) {
+        fail(`平面圖無法轉換為圖片：${String(error?.message || "unknown").slice(0, 200)}`, error?.code || "FLOORPLAN_SOURCE_INVALID", 400);
+      }
+      if (!resolvedSources.length) fail("平面圖來源無法讀取，請重新上傳 JPG／PNG／PDF。", "FLOORPLAN_SOURCE_INVALID", 400);
+      const primarySource = resolvedSources[0];
+      const beforeMeta = persistTaskBeforeSource(aiTaskId, primarySource.bytes, primarySource.mimeType);
+      const lockWorkDir = join(dataDir, "tmp-floorplan-lock", aiTaskId);
+      mkdirSync(lockWorkDir, { recursive: true, mode: 0o700 });
+      const srcExt = String(primarySource.mimeType || "").toLowerCase().includes("webp")
+        ? "webp"
+        : String(primarySource.mimeType || "").toLowerCase().includes("jpeg")
+          ? "jpg"
+          : "png";
+      const stagedInputPath = join(lockWorkDir, `source.${srcExt}`);
+      writeFileSync(stagedInputPath, primarySource.bytes, { mode: 0o600 });
+
+      const vgpuOutputDir = join(dataDir, "vgpumcp-txt2img");
+      const overlayDir = join(dataDir, "floorplan-lock-overlays");
+      mkdirSync(vgpuOutputDir, { recursive: true });
+      mkdirSync(overlayDir, { recursive: true, mode: 0o700 });
+
+      const effectiveUserIdLock = ctx.user_id || payload.user_id || null;
+      const baseMeta = {
+        engine: "comfy_harness",
+        backend: VIDEOMCP_BACKEND_NAME,
+        source_kind: primarySource.sourceKind,
+        ...beforeMeta,
+      };
+      chargeMemberPointsOnce();
+      startUsageCost("vgpumcp", VIDEOMCP_BACKEND_NAME);
+      db.prepare(`INSERT INTO ai_image_tasks (ai_task_id,prompt_id,tenant_id,organization_id,purpose,consent_ref,trace_id,idempotency_key,stylematch_project_id,case_code,prompt,negative_prompt,workflow_version,checkpoint,seed,width,height,status,created_at,updated_at,style_id,style_catalog_version,source_media_count,requested_output_type,operation_metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(aiTaskId, null, ctx.tenant_id, ctx.organization_id, ctx.purpose, ctx.consent_ref, ctx.trace_id, ctx.idempotency_key, payload.stylematch_project_id || null, payload.case_code || null, payload.prompt.trim(), negativePrompt, FLOORPLAN_LOCK_WORKFLOW_VERSION, COMFYUI_CHECKPOINT, seed, width, height, "queued", at, at, payload.style_id || null, payload.style_catalog_version || null, resolvedSources.length, floorplanOutputType, JSON.stringify(operation));
+      db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
+        .run("vgpumcp", VIDEOMCP_BACKEND_NAME, JSON.stringify(baseMeta), effectiveUserIdLock, aiTaskId);
+
+      void (async () => {
+        let lastExecMeta = null;
+        try {
+          const styleLabel = String(operation.style || "").trim();
+          const stylePrompt = styleLabel ? `${styleLabel}, ${payload.prompt.trim()}` : payload.prompt.trim();
+          const harnessResult = await runFloorplanObjectLockHarness({
+            inputPath: stagedInputPath,
+            workDir: join(lockWorkDir, "harness"),
+            stylePrompt,
+            negativePrompt: payload.negative_prompt || "",
+            backendId: VIDEOMCP_BACKEND_NAME,
+            seed: Number.isSafeInteger(payload.seed) ? payload.seed : seed,
+            maxAttempts: 2,
+            pythonBin: COMFYUI_PYTHON,
+            runner: async (jobSpec, { attempt }) => {
+              const attemptDir = join(lockWorkDir, `run-${attempt}`);
+              mkdirSync(attemptDir, { recursive: true, mode: 0o700 });
+              const execRes = await executeFloorplanComfyLockJob({
+                jobSpec,
+                taskId: `${aiTaskId}_a${attempt}`,
+                workDir: attemptDir,
+                videoMcp,
+                execTimeoutSeconds: payload.exec_timeout_seconds || 900,
+                pollIntervalMs: Number(process.env.VGPU_FLOORPLAN_LOCK_POLL_INTERVAL_MS) || 1500,
+                onJobStarted: ({ jobId }) => {
+                  db.prepare("UPDATE ai_image_tasks SET status='running',prompt_id=?,updated_at=? WHERE ai_task_id=? AND status='queued'")
+                    .run(jobId, now(), aiTaskId);
+                },
+              });
+              lastExecMeta = execRes;
+              return { renderedPath: execRes.renderedPath };
+            },
+          });
+
+          const v = harnessResult.verification;
+          const m = harnessResult.manifest;
+          const hardFailReasons = [];
+          if (v.is_flat_gray === true) hardFailReasons.push("flat_gray_collapse");
+          if (v.is_uncolored_lineart === true) hardFailReasons.push("uncolored_lineart_passthrough");
+          if (v.canvas_lock_passed !== true) hardFailReasons.push("canvas_lock_failed");
+          if (Number(v.edge_recall_tol3) < 0.35) hardFailReasons.push("severe_structural_drift");
+          if (hardFailReasons.length > 0) {
+            throw Object.assign(
+              new Error(`平面圖 1:1 鎖定檢核未通過：${hardFailReasons.join(", ")}`),
+              {
+                code: "FLOORPLAN_LOCK_HARD_GATE_FAILED",
+                details: {
+                  job_id: lastExecMeta?.jobId || null,
+                  account: lastExecMeta?.accountLabel || lastExecMeta?.account || null,
+                  hard_fail_reasons: hardFailReasons,
+                  verification: v,
+                },
+              },
+            );
+          }
+
+          const outBytes = readFileSync(harnessResult.rendered_path);
+          const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
+          writeFileSync(finalPath, outBytes);
+          const actualSha = createHash("sha256").update(outBytes).digest("hex");
+
+          let overlayDiffPath = null;
+          if (v.artifacts?.overlay_diff && existsSync(v.artifacts.overlay_diff)) {
+            overlayDiffPath = join(overlayDir, `${aiTaskId}.png`);
+            copyFileSync(v.artifacts.overlay_diff, overlayDiffPath);
+          }
+
+          const outDims = imageDimensions(outBytes, "image/png");
+          const outW = outDims?.width || m.canvas_size[0] || width;
+          const outH = outDims?.height || m.canvas_size[1] || height;
+          const qualityReport = inspectGeneratedImage({
+            bytes: outBytes,
+            contentType: "image/png",
+            expectedWidth: outW,
+            expectedHeight: outH,
+            outputType: floorplanOutputType,
+          });
+          const objectLockMeta = {
+            engine: "comfy_harness",
+            backend_id: VIDEOMCP_BACKEND_NAME,
+            workflow_version: FLOORPLAN_LOCK_WORKFLOW_VERSION,
+            attempts: harnessResult.final_attempt,
+            passed: Boolean(v.passed),
+            canvas_lock_passed: Boolean(v.canvas_lock_passed),
+            aspect_drift: v.aspect_drift,
+            edge_recall_tol2: v.edge_recall_tol2,
+            edge_recall_tol3: v.edge_recall_tol3,
+            quadrant_min: v.quadrant_recalls?.min_recall_tol3 ?? null,
+            quadrant_mean: v.quadrant_recalls?.mean_recall_tol3 ?? null,
+            luma_std: v.colorization_luma_std,
+            chroma_mean: v.colorization_chroma_mean,
+            failure_reasons: Array.isArray(v.failure_reasons) ? v.failure_reasons : [],
+            crop_box: m.crop_box,
+            canvas_size: m.canvas_size,
+            overlay_diff_path: overlayDiffPath,
+          };
+          const gpuHardwareStr = formatGpuHardware(lastExecMeta?.gpuHardware ?? lastExecMeta?.rotation?.gpu_hardware);
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(
+              lastExecMeta?.jobId || null,
+              FLOORPLAN_LOCK_WORKFLOW_VERSION,
+              VIDEOMCP_BACKEND_NAME,
+              outW,
+              outH,
+              finalPath,
+              "image/png",
+              actualSha,
+              JSON.stringify(qualityReport),
+              JSON.stringify({
+                ...baseMeta,
+                job_id: lastExecMeta?.jobId || null,
+                account: lastExecMeta?.account || null,
+                account_label: lastExecMeta?.accountLabel || null,
+                supplied_accounts: lastExecMeta?.suppliedAccounts || null,
+                rotation: lastExecMeta?.rotation || null,
+                ...(gpuHardwareStr ? { gpu_hardware: gpuHardwareStr } : {}),
+                steps: harnessResult.job_spec?.lock_profile?.steps ?? null,
+                cfg: harnessResult.job_spec?.lock_profile?.cfg ?? null,
+                denoise: harnessResult.job_spec?.lock_profile?.denoise ?? null,
+                width: outW,
+                height: outH,
+                bytes: outBytes.length,
+                sha256: actualSha,
+                object_lock: objectLockMeta,
+              }),
+              now(),
+              aiTaskId,
+            );
+          finishUsageCost({
+            status: "completed",
+            provider: "vgpumcp",
+            modelName: VIDEOMCP_BACKEND_NAME,
+            colabAccount: lastExecMeta?.accountLabel || null,
+            receipt: {
+              compute_units: lastExecMeta?.spendUnits ?? 0,
+              ...(lastExecMeta?.backendResult?.data?.result || {}),
+            },
+            imageCount: 1,
+          });
+        } catch (error) {
+          const safeMessage = formatUserErrorMessage(error);
+          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(
+              safeMessage,
+              JSON.stringify({
+                ...baseMeta,
+                error_code: error?.code || "FLOORPLAN_LOCK_FAILED",
+                job_id: error?.details?.job_id || lastExecMeta?.jobId || null,
+                outcome_class: error?.details?.outcome_class || null,
+                ...(error?.details?.outcome ? { outcome: error.details.outcome } : {}),
+                ...(error?.details?.phase ? { phase: error.details.phase } : {}),
+                ...(error?.details?.verification ? { object_lock: { engine: "comfy_harness", backend_id: VIDEOMCP_BACKEND_NAME, workflow_version: FLOORPLAN_LOCK_WORKFLOW_VERSION, hard_fail_reasons: error.details.hard_fail_reasons || [], passed: false, canvas_lock_passed: error.details.verification.canvas_lock_passed, aspect_drift: error.details.verification.aspect_drift, edge_recall_tol2: error.details.verification.edge_recall_tol2, edge_recall_tol3: error.details.verification.edge_recall_tol3, luma_std: error.details.verification.colorization_luma_std, chroma_mean: error.details.verification.colorization_chroma_mean, failure_reasons: error.details.verification.failure_reasons || [] } } : {}),
+              }),
+              now(),
+              aiTaskId,
+            );
+          const refundRes = refundMemberPointsOnFailure(safeMessage || "平面圖 1:1 鎖定彩現失敗自動退回點數");
+          finishUsageCost({
+            status: refundRes?.refunded ? "refunded" : "failed",
+            pointsRefunded: refundRes?.refunded ? refundRes.amount : 0,
+            provider: "vgpumcp",
+            modelName: VIDEOMCP_BACKEND_NAME,
+            colabAccount: error?.details?.account || lastExecMeta?.accountLabel || null,
+          });
+        } finally {
+          try { rmSync(lockWorkDir, { recursive: true, force: true }); } catch { /* best-effort scratch cleanup */ }
+        }
+      })();
+      return {
+        task: serializeImageTask(db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId)),
+        created: true,
+        ...pointMeta(),
+      };
+    }
+    if (topdownEngine && topdownEngine.code && !topdownEngine.fallbackRoute) {
+      fail(topdownEngine.error, topdownEngine.code, 503);
+    }
+    const floorplanRoute = topdownEngine?.fallbackRoute || resolveFloorplanProvider();
     if (!floorplanRoute.disabled) {
       if (!floorplanRoute.provider) fail(floorplanRoute.error, floorplanRoute.code, 503);
       if (!sourceMedia) fail("請先上傳平面圖（JPG／PNG／PDF）。", "FLOORPLAN_SOURCE_REQUIRED", 400);
@@ -3233,6 +3510,7 @@ async function createImageTask(payload, ctx) {
           let rawGeneratedBytes = null;
           let usedBackend = VGPUMCP_TXT2IMG_BACKEND;
           let jobId = null;
+          let renderJobId = null;
           let colabAccount = null;
           let accountId = null;
           let accountLabel = null;
@@ -3283,6 +3561,7 @@ async function createImageTask(payload, ctx) {
                 rawGeneratedBytes = rendered.imgOut.bytes;
                 usedBackend = initialPanoBackend;
                 jobId = rendered.createdRender.videomcp_job_id || rendered.createdRender.render_id;
+                renderJobId = rendered.createdRender.render_id || null;
                 const extracted = extractVideoRenderMeta(rendered.renderStat, rendered.createdRender);
                 colabAccount = extracted.account_label;
                 accountLabel = extracted.account_label;
@@ -3294,7 +3573,14 @@ async function createImageTask(payload, ctx) {
               } else if (!ORIG_COMFY_PARITY && rendered.lowChange && txt2imgReady) {
                 fallbackNote = `${initialPanoBackend} returned low_change; fell back to txt2img-sdxl-colab`;
               } else {
-                throw Object.assign(new Error(`${initialPanoBackend} returned low_change`), { code: "VGPUMCP_PANORAMA_LOW_CHANGE", details: { job_id: rendered.createdRender?.videomcp_job_id } });
+                throw Object.assign(new Error(`${initialPanoBackend} returned low_change`), {
+                  code: "VGPUMCP_PANORAMA_LOW_CHANGE",
+                  details: {
+                    job_id: rendered.createdRender?.videomcp_job_id || null,
+                    render_id: rendered.createdRender?.render_id || null,
+                    createdRender: rendered.createdRender || null,
+                  },
+                });
               }
             } catch (panoVideoErr) {
               if (!ORIG_COMFY_PARITY && txt2imgReady && VGPUMCP_PRE_S1_FALLBACK_CODES.has(panoVideoErr?.code) && panoVideoErr?.details?.outcome_class !== "indeterminate") {
@@ -3375,6 +3661,7 @@ async function createImageTask(payload, ctx) {
               JSON.stringify({
                 ...panoMetaBase,
                 backend: usedBackend,
+                ...(renderJobId ? { render_id: renderJobId } : {}),
                 job_id: jobId,
                 account: colabAccount,
                 account_label: accountLabel,
@@ -3410,8 +3697,10 @@ async function createImageTask(payload, ctx) {
           }
         } catch (error) {
           const safeMessage = formatUserErrorMessage(error);
-          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
-            .run(safeMessage, JSON.stringify({ ...panoMetaBase, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", job_id: error?.details?.job_id || null, account: error?.details?.account || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
+          const failedRenderId = error?.details?.render_id || error?.details?.createdRender?.render_id || renderJobId || null;
+          const failedJobId = error?.details?.job_id || error?.details?.createdRender?.videomcp_job_id || null;
+          db.prepare("UPDATE ai_image_tasks SET status='failed',prompt_id=COALESCE(prompt_id,?),error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(failedJobId || failedRenderId, safeMessage, JSON.stringify({ ...panoMetaBase, error_code: error?.code || "VGPUMCP_PANORAMA_FAILED", render_id: failedRenderId, job_id: failedJobId, account: error?.details?.account || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
           const refundRes = refundMemberPointsOnFailure(safeMessage || "360° 全景生圖失敗自動退回點數");
           finishUsageCost({
             status: refundRes?.refunded ? "refunded" : "failed",
@@ -3709,7 +3998,14 @@ async function createImageTask(payload, ctx) {
                     return;
                   }
                 }
-                throw Object.assign(new Error(`${route.backend} 局部或畫面變化幅度過小，請嘗試調整提示詞後再試。`), { code: "VGPUMCP_LOW_CHANGE", details: { job_id: primaryRes.createdRender?.videomcp_job_id } });
+                throw Object.assign(new Error(`${route.backend} 局部或畫面變化幅度過小，請嘗試調整提示詞後再試。`), {
+                  code: "VGPUMCP_LOW_CHANGE",
+                  details: {
+                    job_id: primaryRes.createdRender?.videomcp_job_id || null,
+                    render_id: primaryRes.createdRender?.render_id || null,
+                    createdRender: primaryRes.createdRender || null,
+                  },
+                });
               }
             } catch (videoErr) {
               if (!ORIG_COMFY_PARITY && !isMaskedEdit && txt2imgReady && VGPUMCP_PRE_S1_FALLBACK_CODES.has(videoErr?.code) && videoErr?.details?.outcome_class !== "indeterminate") {
@@ -3723,8 +4019,10 @@ async function createImageTask(payload, ctx) {
           }
         } catch (error) {
           const safeMessage = formatUserErrorMessage(error);
-          db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
-            .run(safeMessage, JSON.stringify({ ...sourceMetaBase, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", job_id: error?.details?.job_id || null, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
+          const failedRenderId = error?.details?.render_id || error?.details?.createdRender?.render_id || null;
+          const failedJobId = error?.details?.job_id || error?.details?.createdRender?.videomcp_job_id || null;
+          db.prepare("UPDATE ai_image_tasks SET status='failed',prompt_id=COALESCE(prompt_id,?),error=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(failedJobId || failedRenderId, safeMessage, JSON.stringify({ ...sourceMetaBase, error_code: error?.code || "VGPUMCP_IMG2IMG_FAILED", render_id: failedRenderId, job_id: failedJobId, outcome_class: error?.details?.outcome_class || null }), now(), aiTaskId);
           const refundRes = refundMemberPointsOnFailure(safeMessage || "參考圖生成失敗自動退回點數");
           finishUsageCost({
             status: refundRes?.refunded ? "refunded" : "failed",
@@ -5441,6 +5739,7 @@ const server = createServer(async (req, res) => {
         ? (videoCaps.run_enabled ? (ORIG_COMFY_PARITY ? "vgpumcp_sdxl_parity" : "vgpumcp_restyle_and_sdxl") : "vgpumcp_txt2img")
         : AI_IMAGE_PROVIDER;
       const floorplanRoute = resolveFloorplanProvider();
+      const topdownEngine = resolveFloorplanTopdownEngine({ videoRunReady: Boolean(videoCaps.run_enabled) });
       const geminiFpCfg = geminiFloorplanConfig();
       const vertexFpCfg = vertexGeminiConfig();
       return send(req, res, 200, {
@@ -5464,6 +5763,13 @@ const server = createServer(async (req, res) => {
           restyle_backend: videoCaps.backend,
           staging_backend: videoCaps.staging_backend,
           run_enabled: Boolean(videoCaps.run_enabled),
+        },
+        floorplan_topdown_lock: {
+          enabled: topdownEngine.engine === "comfy_harness",
+          engine: topdownEngine.engine,
+          mode: topdownEngine.mode,
+          backend: VIDEOMCP_BACKEND_NAME,
+          workflow_version: FLOORPLAN_LOCK_WORKFLOW_VERSION,
         },
         floorplan_image: {
           configured: Boolean(floorplanRoute.provider),

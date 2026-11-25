@@ -901,3 +901,93 @@ test("discovers gcloud/application_default_credentials.json, resolves canonical 
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("video_job_status exits on poll #1 on settled/indeterminate/terminal outcomes without 900s timeout or retry", async () => {
+  const tempDir = join(__dirname, "data", `test_vgpu_${Date.now()}_settled_indet`);
+  mkdirSync(tempDir, { recursive: true });
+
+  try {
+    for (const tc of [
+      {
+        label: "phase=settled final=true outcome=indeterminate VMCP_REMOTE_UNDECIDED",
+        statusRes: {
+          status: "ok",
+          code: "VMCP_OK",
+          data: { phase: "settled", final: true, outcome: "indeterminate", code: "VMCP_REMOTE_UNDECIDED", message: "colab dropped" },
+        },
+        expectedCode: "VMCP_REMOTE_UNDECIDED",
+        expectedOutcome: "indeterminate",
+        expectedOutcomeClass: "indeterminate",
+        expectedPhase: "settled",
+      },
+      {
+        label: "phase=settled without final flag VMCP_SESSION_CREATE_UNDECIDED",
+        statusRes: {
+          status: "ok",
+          code: "VMCP_OK",
+          data: { phase: "settled", outcome: "indeterminate", code: "VMCP_SESSION_CREATE_UNDECIDED", message: "session create undecided" },
+        },
+        expectedCode: "VMCP_SESSION_CREATE_UNDECIDED",
+        expectedOutcome: "indeterminate",
+        expectedOutcomeClass: "indeterminate",
+        expectedPhase: "settled",
+      },
+      {
+        label: "phase=settled outcome=cancelled VMCP_CANCELLED",
+        statusRes: {
+          status: "ok",
+          code: "VMCP_OK",
+          data: { phase: "settled", final: true, outcome: "cancelled", code: "VMCP_CANCELLED", message: "job cancelled" },
+        },
+        expectedCode: "VMCP_CANCELLED",
+        expectedOutcome: "cancelled",
+        expectedOutcomeClass: "cancelled",
+        expectedPhase: "settled",
+      },
+    ]) {
+      let createCalls = 0;
+      let statusPollCount = 0;
+      const provider = createVgpuTxt2ImgProvider({
+        dataDir: tempDir,
+        pollIntervalMs: 1,
+        sleep: async () => {},
+        loadAccountCredentials: makeCredLoader(["kinmencabin", "braworm"]),
+        executor: {
+          async callTool(name) {
+            if (name === "video_job_create") {
+              createCalls += 1;
+              return { status: "ok", data: { job_id: `job_${tc.expectedCode}` } };
+            }
+            if (name === "video_consent_request") return { status: "ok", data: { token: "tok" } };
+            if (name === "video_job_run") return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+            if (name === "video_job_status") {
+              statusPollCount += 1;
+              return tc.statusRes;
+            }
+            throw new Error(`Unexpected tool ${name}`);
+          },
+        },
+      });
+
+      const t0 = Date.now();
+      await assert.rejects(
+        () => provider.generate({ prompt: "minimalist room", execTimeoutSeconds: 900 }),
+        (err) => {
+          assert.equal(err.code, tc.expectedCode, `${tc.label}: code`);
+          assert.notEqual(err.code, "VGPUMCP_POLL_TIMEOUT_UNKNOWN", `${tc.label}: must not time out`);
+          assert.equal(err.details?.job_id, `job_${tc.expectedCode}`, `${tc.label}: job_id`);
+          assert.equal(err.details?.outcome, tc.expectedOutcome, `${tc.label}: outcome`);
+          assert.equal(err.details?.outcome_class, tc.expectedOutcomeClass, `${tc.label}: outcome_class`);
+          assert.equal(err.details?.phase, tc.expectedPhase, `${tc.label}: phase`);
+          return true;
+        },
+      );
+      const elapsedMs = Date.now() - t0;
+      assert.equal(statusPollCount, 1, `${tc.label}: must exit on poll #1`);
+      assert.equal(createCalls, 1, `${tc.label}: must not retry/failover post-acceptance`);
+      assert.ok(elapsedMs < 1000, `${tc.label}: elapsed ${elapsedMs}ms must be < 1000ms`);
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
