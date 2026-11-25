@@ -1119,3 +1119,123 @@ test("WebDAV 507 VMCP_WORKSPACE_FULL triggers workspace close+rotate+retry, pers
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("videomcp-adapter: warmRenew, warmStop, and warm receipt propagation in status() + LOCK", async () => {
+  const dir = mkdtempSync(join(scratchRoot, "warm-adapter-"));
+  const db = await openDb();
+  let mode = "ok";
+  try {
+    const outPng = spawnSync("convert", ["-size", "1216x832", "xc:blue", "PNG:-"]).stdout;
+    const outPath = join(dir, "out.png");
+    writeFileSync(outPath, outPng);
+    const outSha = createHash("sha256").update(outPng).digest("hex");
+    const inPng = spawnSync("convert", ["-size", "1216x832", "xc:gray", "PNG:-"]).stdout;
+    const inPath = join(dir, "in.png");
+    writeFileSync(inPath, inPng);
+
+    const adapter = createVideoMcpAdapter(db, {
+      dataDir: dir,
+      exportDir: dir,
+      davSocketPath: null,
+      runEnabled: true,
+      callTool: async (name, body) => {
+        if (name === "video_warm_renew") {
+          if (mode === "unsupported") throw Object.assign(new Error("Unknown tool video_warm_renew"), { code: "-32601" });
+          if (mode === "empty") return { status: "empty", code: "VMCP_WARM_EMPTY", renewed: [] };
+          return {
+            status: "ok",
+            code: "VMCP_OK",
+            renewed: [{ lease_id: "lease_adp_1", account_id: "acct-a", warm_family: "sdxl-l4", runtime_id: "rt_adp_1", state: "warm", idle_remaining_seconds: 14000 }],
+          };
+        }
+        if (name === "video_warm_stop") {
+          return {
+            status: "ok",
+            code: "VMCP_OK",
+            stopped: [{ lease_id: body.lease_id || "lease_adp_1", account_id: "acct-a", warm_family: "sdxl-l4", runtime_id: "rt_adp_1", teardown_status: body.stop_after_current ? "stop_after_current_scheduled" : "ok" }],
+          };
+        }
+        if (name === "video_job_create") return { status: "ok", data: { job_id: "job_warm_adp_1" } };
+        if (name === "video_consent_request") return { status: "ok", data: { request_id: "req_warm_1", disclosure: { account_id: "acct-a" } } };
+        if (name === "video_consent_grant") return { status: "ok", data: { token: "tok_warm_1" } };
+        if (name === "video_job_run") return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+        if (name === "video_job_status") {
+          return {
+            status: "ok",
+            data: {
+              final: true,
+              phase: "settled",
+              outcome: "ok",
+              result: {
+                status: "ok",
+                code: "VMCP_OK",
+                data: {
+                  account_id: "acct-a",
+                  clips: [{ index: 1, status: "ok", path: outPath, sha256: outSha }],
+                  spend: { status: "ok", data: { spent_units: 1.2 } },
+                  warm_reused: true,
+                  warm_retained: true,
+                  warm_lease_id: "lease_adp_1",
+                  warm_family: "sdxl-l4",
+                  runtime_id: "rt_adp_1",
+                  prep_skipped: true,
+                  prep_seconds: 0.25,
+                  warm_queue_wait_ms: 8,
+                  warm_idle_deadline: "2026-11-26T04:00:00Z",
+                  warm_effective_stop_at: "2026-11-26T03:55:00Z",
+                  teardown_deferred: true,
+                },
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected tool ${name}`);
+      },
+    });
+
+    const rOk = await adapter.warmRenew();
+    assert.equal(rOk.status, "ok");
+    assert.equal(rOk.renewed[0].lease_id, "lease_adp_1");
+    const sOk = await adapter.warmStop({ leaseId: "lease_adp_1", stopAfterCurrent: false });
+    assert.equal(sOk.status, "ok");
+    assert.equal(sOk.stopped[0].teardown_status, "ok");
+    mode = "empty";
+    assert.equal((await adapter.warmRenew()).status, "empty");
+    mode = "unsupported";
+    assert.equal((await adapter.warmRenew()).status, "unsupported");
+
+    const created = await adapter.create({ reference_image: `data:image/png;base64,${inPng.toString("base64")}`, prompt: "warm nordic room" }, member, { authenticated: true });
+    await adapter.authorizeAndRun(created.render_id, member, { authenticated: true }, { bypassDailyQuota: true, bypassTrialBudget: true });
+    const stat = await adapter.status(created.render_id, member, { authenticated: true });
+    assert.equal(stat.status, "completed");
+    assert.equal(stat.warm_reused, true);
+    assert.equal(stat.warm_retained, true);
+    assert.equal(stat.warm_lease_id, "lease_adp_1");
+    assert.equal(stat.warm_family, "sdxl-l4");
+    assert.equal(stat.runtime_id, "rt_adp_1");
+    assert.equal(stat.prep_skipped, true);
+    assert.equal(stat.prep_seconds, 0.25);
+    assert.equal(stat.warm_queue_wait_ms, 8);
+    assert.equal(stat.warm_idle_deadline, "2026-11-26T04:00:00Z");
+    assert.equal(stat.warm_effective_stop_at, "2026-11-26T03:55:00Z");
+    assert.equal(stat.teardown_deferred, true);
+
+    const lockRes = await adapter.runFloorplanComfyLockJob({
+      taskId: "lock_warm_1",
+      workDir: join(dir, "lock"),
+      pollIntervalMs: 5,
+      jobSpec: {
+        backend_id: "interior-restyle-colab",
+        reference_images: [inPath],
+        vgpumcp_clip: { prompt: "lock", denoise: 0.7 },
+        vgpumcp_render: { steps: 20, cfg: 6 },
+      },
+    });
+    assert.equal(lockRes.warm_reused, true);
+    assert.equal(lockRes.warm_lease_id, "lease_adp_1");
+    assert.equal(lockRes.runtime_id, "rt_adp_1");
+    assert.equal(lockRes.prep_skipped, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

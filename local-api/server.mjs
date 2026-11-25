@@ -36,7 +36,8 @@ import { scheduleRetentionPurge } from "./retention-purge.mjs";
 import { createSupportService, supportConfigFromEnv } from "./support-chat.mjs";
 import { mailConfigFromEnv, renderCodeEmail, renderStyleTestResultEmail, buildMimeMessage as buildTemplateMime } from "./email-templates.mjs";
 import { createStyleTestDeliveryQueue, STYLE_TEST_IMAGE_TOTAL } from "./style-test-delivery-queue.mjs";
-import { createVgpuTxt2ImgProvider, formatUserErrorMessage, VGPUMCP_TXT2IMG_BACKEND, FIXED_TXT2IMG_CANVAS } from "./vgpumcp-txt2img-provider.mjs";
+import { createVgpuTxt2ImgProvider, extractWarmReceiptFields, formatUserErrorMessage, VGPUMCP_TXT2IMG_BACKEND, FIXED_TXT2IMG_CANVAS } from "./vgpumcp-txt2img-provider.mjs";
+import { createSiteTrafficTracker, createWarmManager, resolveWarmRenewConfig } from "./vgpu-warm-policy.mjs";
 import { ensurePanorama2to1Png, compositeKnownPixelsOnEquirectangular, extractNodeImageTraits } from "./png-utils.mjs";
 import { estimateRenovationBudget } from "./budget-estimator.mjs";
 import { imageDimensions } from "./ai-quality.mjs";
@@ -1015,6 +1016,22 @@ function persistFieldMedia(mediaId, dataUrl, filename, declaredMimeType) {
 const fieldEvidence = createFieldEvidenceService({ db, now, uid, sha256, fail, persistMedia: persistFieldMedia });
 const videoMcp = createVideoMcpAdapter(db, { dataDir });
 const pointsLedger = createPointsLedger(db, { now, uid });
+const siteTrafficTracker = createSiteTrafficTracker({ db });
+const warmRenewConfig = resolveWarmRenewConfig(process.env, { isVgpuConfigured: vgpuTxt2ImgProvider.isConfigured() });
+const warmManager = createWarmManager({
+  provider: vgpuTxt2ImgProvider,
+  trafficTracker: siteTrafficTracker,
+  enabled: warmRenewConfig.enabled,
+  intervalMs: warmRenewConfig.intervalMs,
+  policyCheckIntervalMs: warmRenewConfig.policyCheckIntervalMs,
+});
+function recordWarmSettlement(warmFields) {
+  if (warmFields && Object.keys(warmFields).length) {
+    warmManager.recordJobWarmReceipt(warmFields);
+  } else {
+    warmManager.recordJobSettled();
+  }
+}
 // Admin-only preview of every persisted customer output (ai_image_tasks + videomcp renders); read-only.
 const adminOutputs = createAdminOutputs(db, {
   readImageTaskOutput: (task) => readImageTaskOutput(task),
@@ -1778,8 +1795,10 @@ function createExternalRenderRoundTrip(connectionId, payload, ctx) {
             onSlotAcquired: () => db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId),
           });
           const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: "perspective_draft" });
-          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,updated_at=? WHERE ai_task_id=?")
-            .run(generated.jobId, generated.outputPath, generated.mimeType, generated.sha256, JSON.stringify(qualityReport), now(), aiTaskId);
+          const warm = extractWarmReceiptFields(generated);
+          recordWarmSettlement(warm);
+          db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
+            .run(generated.jobId, generated.outputPath, generated.mimeType, generated.sha256, JSON.stringify(qualityReport), JSON.stringify({ backend: generated.backend || VGPUMCP_TXT2IMG_BACKEND, job_id: generated.jobId, ...warm }), now(), aiTaskId);
         } catch (err) {
           db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run(formatUserErrorMessage(err), now(), aiTaskId);
         }
@@ -3094,12 +3113,20 @@ function extractVideoRenderMeta(renderStat = {}, createdRender = {}) {
     ?? renderStat?.backend?.data?.rotation?.gpu_hardware
     ?? renderStat?.backend?.data?.result?.data?.gpu_hardware
     ?? null;
+  const warm = extractWarmReceiptFields(
+    renderStat,
+    renderStat?.backend?.data?.result?.data,
+    renderStat?.backend?.data?.result,
+    renderStat?.backend?.data,
+    renderStat?.backend,
+  );
   return {
     account: renderStat?.account || null,
     account_label: renderStat?.account_label || createdRender?.client_account || renderStat?.account || null,
     supplied_accounts: renderStat?.supplied_accounts || null,
     rotation,
     gpu_hardware: formatGpuHardware(gpuHardwareRaw),
+    warm,
   };
 }
 
@@ -3117,6 +3144,13 @@ async function runVideoMcpImageRender({ createPayload, videoCtx, videoAuth, aiTa
       renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
     }
     if (renderStat.status === "completed") {
+      recordWarmSettlement(extractWarmReceiptFields(
+        renderStat,
+        renderStat?.backend?.data?.result?.data,
+        renderStat?.backend?.data?.result,
+        renderStat?.backend?.data,
+        renderStat?.backend,
+      ));
       const imgOut = videoMcp.readImage(createdRender.render_id, videoCtx, "after", videoAuth);
       return { ok: true, createdRender, renderStat, imgOut };
     }
@@ -3482,6 +3516,14 @@ async function createImageTask(payload, ctx) {
             overlay_diff_path: overlayDiffPath,
           };
           const gpuHardwareStr = formatGpuHardware(lastExecMeta?.gpuHardware ?? lastExecMeta?.rotation?.gpu_hardware);
+          const lockWarm = extractWarmReceiptFields(
+            lastExecMeta,
+            lastExecMeta?.backendResult?.data?.result?.data,
+            lastExecMeta?.backendResult?.data?.result,
+            lastExecMeta?.backendResult?.data,
+            lastExecMeta?.backendResult,
+          );
+          recordWarmSettlement(lockWarm);
           db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(
               lastExecMeta?.jobId || null,
@@ -3500,6 +3542,7 @@ async function createImageTask(payload, ctx) {
                 account_label: lastExecMeta?.accountLabel || null,
                 supplied_accounts: lastExecMeta?.suppliedAccounts || null,
                 rotation: lastExecMeta?.rotation || null,
+                ...lockWarm,
                 ...(gpuHardwareStr ? { gpu_hardware: gpuHardwareStr } : {}),
                 steps: harnessResult.job_spec?.lock_profile?.steps ?? null,
                 cfg: harnessResult.job_spec?.lock_profile?.cfg ?? null,
@@ -3755,6 +3798,7 @@ async function createImageTask(payload, ctx) {
           let suppliedAccounts = null;
           let rotation = null;
           let gpuHardware = null;
+          let warmMeta = {};
           let receipt = null;
           let fallbackNote = null;
           let cubemapResult = null;
@@ -3786,6 +3830,7 @@ async function createImageTask(payload, ctx) {
               suppliedAccounts = extracted.supplied_accounts;
               rotation = extracted.rotation;
               gpuHardware = extracted.gpu_hardware;
+              warmMeta = extracted.warm || {};
               const stageUnits = [cubemapResult.stage1Rendered, cubemapResult.zenithRendered, cubemapResult.nadirRendered]
                 .filter(Boolean)
                 .reduce((sum, r) => sum + (Number(r.renderStat?.actual_cost_units) || 0), 0);
@@ -3846,6 +3891,7 @@ async function createImageTask(payload, ctx) {
                 suppliedAccounts = extracted.supplied_accounts;
                 rotation = extracted.rotation;
                 gpuHardware = extracted.gpu_hardware;
+                warmMeta = extracted.warm || {};
                 receipt = { compute_units: rendered.renderStat.actual_cost_units, ...(rendered.renderStat.backend?.data?.result || {}) };
               } else if (!ORIG_COMFY_PARITY && rendered.lowChange && txt2imgReady) {
                 fallbackNote = `${initialPanoBackend} returned low_change; fell back to txt2img-sdxl-colab`;
@@ -3902,6 +3948,8 @@ async function createImageTask(payload, ctx) {
             suppliedAccounts = generated.suppliedAccounts || null;
             rotation = generated.rotation || null;
             gpuHardware = formatGpuHardware(generated.rotation?.gpu_hardware);
+            warmMeta = extractWarmReceiptFields(generated);
+            recordWarmSettlement(warmMeta);
             receipt = generated.receipt;
           }
 
@@ -3929,6 +3977,10 @@ async function createImageTask(payload, ctx) {
             expectedHeight: targetHeight,
             outputType: "equirectangular_2_1",
           });
+          const stageWarmEntry = (stageRendered) => {
+            if (!stageRendered) return {};
+            return extractVideoRenderMeta(stageRendered.renderStat, stageRendered.createdRender).warm || {};
+          };
           const cubemapMeta = cubemapResult ? {
             pano360_mode: "cubemap_poles_v1",
             y0_std: cubemapResult.metrics.y0_std,
@@ -3939,9 +3991,9 @@ async function createImageTask(payload, ctx) {
             wrap_ratio: cubemapResult.metrics.wrap_ratio,
             pano360_metrics: cubemapResult.metrics,
             stage_renders: [
-              { stage: "horizontal_roll", render_id: cubemapResult.stage1Rendered?.createdRender?.render_id || null, job_id: cubemapResult.stage1Rendered?.createdRender?.videomcp_job_id || null },
-              ...(cubemapResult.zenithRendered ? [{ stage: "zenith_pole", render_id: cubemapResult.zenithRendered.createdRender?.render_id || null, job_id: cubemapResult.zenithRendered.createdRender?.videomcp_job_id || null }] : []),
-              ...(cubemapResult.nadirRendered ? [{ stage: "nadir_pole", render_id: cubemapResult.nadirRendered.createdRender?.render_id || null, job_id: cubemapResult.nadirRendered.createdRender?.videomcp_job_id || null }] : []),
+              { stage: "horizontal_roll", render_id: cubemapResult.stage1Rendered?.createdRender?.render_id || null, job_id: cubemapResult.stage1Rendered?.createdRender?.videomcp_job_id || null, ...stageWarmEntry(cubemapResult.stage1Rendered) },
+              ...(cubemapResult.zenithRendered ? [{ stage: "zenith_pole", render_id: cubemapResult.zenithRendered.createdRender?.render_id || null, job_id: cubemapResult.zenithRendered.createdRender?.videomcp_job_id || null, ...stageWarmEntry(cubemapResult.zenithRendered) }] : []),
+              ...(cubemapResult.nadirRendered ? [{ stage: "nadir_pole", render_id: cubemapResult.nadirRendered.createdRender?.render_id || null, job_id: cubemapResult.nadirRendered.createdRender?.videomcp_job_id || null, ...stageWarmEntry(cubemapResult.nadirRendered) }] : []),
             ],
           } : { pano360_mode: "legacy_erp_v1" };
           db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,model_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
@@ -3963,6 +4015,7 @@ async function createImageTask(payload, ctx) {
                 account_id: accountId,
                 supplied_accounts: suppliedAccounts,
                 rotation,
+                ...warmMeta,
                 ...(gpuHardware ? { gpu_hardware: gpuHardware } : {}),
                 fallback_note: fallbackNote,
                 postprocessed: cubemapResult ? true : !ORIG_COMFY_PARITY,
@@ -4150,6 +4203,7 @@ async function createImageTask(payload, ctx) {
                 account_label: extracted.account_label,
                 supplied_accounts: extracted.supplied_accounts,
                 rotation: extracted.rotation,
+                ...(extracted.warm || {}),
                 ...(extracted.gpu_hardware ? { gpu_hardware: extracted.gpu_hardware } : {}),
                 width: outW,
                 height: outH,
@@ -4189,6 +4243,8 @@ async function createImageTask(payload, ctx) {
           });
           const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: payload.output_type || "perspective_draft" });
           const txtBackend = generated.backend || VGPUMCP_TXT2IMG_BACKEND;
+          const synthWarm = extractWarmReceiptFields(generated);
+          recordWarmSettlement(synthWarm);
           db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,workflow_version=?,model_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(
               generated.jobId,
@@ -4200,7 +4256,7 @@ async function createImageTask(payload, ctx) {
               generated.mimeType,
               generated.sha256,
               JSON.stringify(qualityReport),
-              JSON.stringify({ ...sourceMetaBase, backend: txtBackend, mode: "reference_conditioned_txt2img", fallback_note: reasonNote || null, job_id: generated.jobId, account: generated.account, account_id: generated.accountId, supplied_accounts: generated.suppliedAccounts || null, rotation: generated.rotation || null, gpu_hardware: formatGpuHardware(generated.rotation?.gpu_hardware), bytes: generated.bytesLength, sha256: generated.sha256 }),
+              JSON.stringify({ ...sourceMetaBase, backend: txtBackend, mode: "reference_conditioned_txt2img", fallback_note: reasonNote || null, job_id: generated.jobId, account: generated.account, account_id: generated.accountId, supplied_accounts: generated.suppliedAccounts || null, rotation: generated.rotation || null, ...synthWarm, gpu_hardware: formatGpuHardware(generated.rotation?.gpu_hardware), bytes: generated.bytesLength, sha256: generated.sha256 }),
               now(),
               aiTaskId
             );
@@ -4407,6 +4463,8 @@ async function createImageTask(payload, ctx) {
           outputType: payload.output_type || "perspective_draft",
         });
         const gpuHardware = formatGpuHardware(generated.rotation?.gpu_hardware);
+        const txtWarm = extractWarmReceiptFields(generated);
+        recordWarmSettlement(txtWarm);
         db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,width=?,height=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
           .run(
             generated.jobId,
@@ -4424,6 +4482,7 @@ async function createImageTask(payload, ctx) {
               account_id: generated.accountId,
               supplied_accounts: generated.suppliedAccounts || null,
               rotation: generated.rotation || null,
+              ...txtWarm,
               ...(gpuHardware ? { gpu_hardware: gpuHardware } : {}),
               width: actualW,
               height: actualH,
@@ -5981,6 +6040,7 @@ async function readRawBody(req) { const chunks = []; for await (const chunk of r
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`); const ctx = requestContext(req);
   if (req.method === "OPTIONS") return send(req, res, 204, {});
+  siteTrafficTracker.recordRequest(req.method, url.pathname);
   try {
     if (req.method === "POST" && url.pathname === "/api/v1/payments/stripe/webhook") {
       const rawBody = await readRawBody(req);
@@ -6058,6 +6118,7 @@ const server = createServer(async (req, res) => {
           restyle_backend: videoCaps.backend,
           staging_backend: videoCaps.staging_backend,
           run_enabled: Boolean(videoCaps.run_enabled),
+          ...warmManager.getHealthState(),
         },
         floorplan_topdown_lock: {
           enabled: topdownEngine.engine === "comfy_harness",
@@ -6493,6 +6554,25 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/v1/admin/outputs") {
       assertAdminUser(req);
       return send(req, res, 200, adminOutputs.list(Object.fromEntries(url.searchParams)));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/admin/vgpu/warm-renew") {
+      assertAdminUser(req);
+      const body = await readBody(req);
+      const result = await warmManager.manualRenew({
+        leaseId: typeof body?.lease_id === "string" ? body.lease_id : undefined,
+      });
+      return send(req, res, result.status === "error" ? 502 : 200, result);
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/admin/vgpu/warm-stop") {
+      assertAdminUser(req);
+      const body = await readBody(req);
+      const result = await warmManager.manualStop({
+        leaseId: typeof body?.lease_id === "string" ? body.lease_id : undefined,
+        stopAfterCurrent: typeof body?.stop_after_current === "boolean" ? body.stop_after_current : undefined,
+      });
+      return send(req, res, result.status === "error" ? 502 : 200, result);
     }
 
     const adminOutputImageMatch = url.pathname.match(/^\/api\/v1\/admin\/outputs\/(image_task|render)\/([^/]+)\/(image|before|thumb)$/);
@@ -7530,6 +7610,7 @@ const server = createServer(async (req, res) => {
       const statusPayload = await videoMcp.status(renderId, effectiveCtx, { authenticated: isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
       const isFailureOutcome = ["failed", "failed_verification", "low_change"].includes(statusPayload?.status);
       if (statusPayload?.status === "completed" || isFailureOutcome) {
+        recordWarmSettlement(extractWarmReceiptFields(statusPayload));
         const renderJobRow = db.prepare("SELECT user_id, client_account, account_id, created_at, settled_at, actual_cost_units, backend_result FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
         let refundRes = null;
         if (isFailureOutcome && renderJobRow?.user_id && renderJobRow.user_id !== "anonymous") {
@@ -8119,6 +8200,7 @@ sweepPointGrantExpiries();
 setInterval(sweepPointGrantExpiries, POINT_GRANT_EXPIRY_SWEEP_MS).unref();
 // Retention purge at start and every 6 h (unref'd): expired style-test leads and verification tokens older than 30 days.
 scheduleRetentionPurge(db, (leadId) => updateStyleTestLeadPrivacy(leadId, "delete", { member_tier: "headquarter" }));
+warmManager.start();
 server.listen(PORT, HOST, () => {
   // Restart policy: re-queue deliveries stuck in 'generating' (in-flight image not blindly re-submitted), then drain.
   try {

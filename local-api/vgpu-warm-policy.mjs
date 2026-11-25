@@ -1,0 +1,21 @@
+// Thin Strangler-Fig compatibility shim -> A43 (`modules/vgpu-gateway/warm-lease-manager.mjs`).
+export {
+  WARM_HARD_MIN_TIMEOUT_SECONDS,
+  WARM_HARD_MAX_TIMEOUT_SECONDS,
+  WARM_RENEW_INTERVAL_FLOOR_MS,
+  DEFAULT_WARM_RENEW_INTERVAL_MS,
+  DEFAULT_WARM_POLICY_CHECK_INTERVAL_MS,
+  WARM_EXPIRY_RENEW_LEAD_MS,
+  WARM_TRAFFIC_CONFIDENCE_SAMPLE_SIZE,
+  WARM_TRAFFIC_WINDOW_DAYS,
+  WARM_TRAFFIC_RETENTION_DAYS,
+  TAIWAN_DIURNAL_PRIOR_WEIGHTS,
+  getTaipeiDateHour,
+  resolveWarmTimeoutBounds,
+  resolveWarmRenewConfig,
+  computeDynamicWarmTimeout,
+  shouldCountSiteTraffic,
+  createSiteTrafficTracker,
+  computeLeaseIdleSeconds,
+  createWarmManager,
+} from "./modules/vgpu-gateway/warm-lease-manager.mjs";

@@ -14,11 +14,15 @@ import {
   createNodeHttpsMcpClient,
   createVgpuTxt2ImgProvider,
   DEFAULT_CANONICAL_ACCOUNT_IDS,
+  DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS,
   DEFAULT_TXT2IMG_ACCOUNT_PRIORITY,
   formatUserErrorMessage,
+  normalizeWarmRenewResult,
+  normalizeWarmStopResult,
   parseAccountPriority,
   resolveCanonicalAccountId,
   verifyPngArtifact,
+  WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS,
 } from "./vgpumcp-txt2img-provider.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -994,4 +998,323 @@ test("video_job_status exits on poll #1 on settled/indeterminate/terminal outcom
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("warmRenew & warmStop: 8-account header, sanitized output, graceful empty/unsupported handling", async () => {
+  const tempDir = join(__dirname, "data", `test-warm-helpers-${Date.now()}`);
+  mkdirSync(tempDir, { recursive: true });
+  const allAccounts = [...DEFAULT_TXT2IMG_ACCOUNT_PRIORITY];
+  const calls = [];
+  let mode = "ok";
+
+  try {
+    const provider = createVgpuTxt2ImgProvider({
+      dataDir: tempDir,
+      loadAccountCredentials: makeCredLoader(allAccounts),
+      executor: {
+        async callTool(name, args, opts) {
+          calls.push({ name, args, opts });
+          if (mode === "unsupported_rpc") {
+            const err = new Error("Tool video_warm_renew not found");
+            err.code = "-32601";
+            throw err;
+          }
+          if (mode === "unsupported_result") {
+            return { status: "error", code: "VMCP_TOOL_NOT_FOUND", message: "unknown tool" };
+          }
+          if (mode === "empty") {
+            return name === "video_warm_renew"
+              ? { status: "empty", code: "VMCP_WARM_EMPTY", renewed: [] }
+              : { status: "empty", code: "VMCP_WARM_EMPTY", stopped: [] };
+          }
+          if (name === "video_warm_renew") {
+            return {
+              status: "ok",
+              code: "VMCP_OK",
+              renewed: [
+                {
+                  lease_id: "lease_warm_1",
+                  account_id: sha256Hex(Buffer.from("kinmencabin")),
+                  warm_family: "sdxl-l4",
+                  runtime_id: "rt_nonsecret_1",
+                  state: "warm",
+                  idle_deadline: "2026-11-26T04:00:00Z",
+                  effective_stop_at: "2026-11-26T03:55:00Z",
+                  token_expires_at: 1795665600,
+                  idle_remaining_seconds: 14100,
+                  access_token: "MUST_NOT_LEAK",
+                  refresh_token: "MUST_NOT_LEAK",
+                },
+              ],
+            };
+          }
+          if (name === "video_warm_stop") {
+            return {
+              status: "ok",
+              code: "VMCP_OK",
+              stopped: [
+                {
+                  lease_id: args.lease_id || "lease_warm_1",
+                  account_id: sha256Hex(Buffer.from("kinmencabin")),
+                  warm_family: "sdxl-l4",
+                  runtime_id: "rt_nonsecret_1",
+                  teardown_status: args.stop_after_current ? "stop_after_current_scheduled" : "ok",
+                  access_token: "MUST_NOT_LEAK",
+                },
+              ],
+            };
+          }
+          throw new Error(`Unexpected tool ${name}`);
+        },
+      },
+    });
+
+    const renewOk = await provider.warmRenew();
+    assert.equal(renewOk.status, "ok");
+    assert.equal(renewOk.renewed.length, 1);
+    assert.equal(renewOk.renewed[0].lease_id, "lease_warm_1");
+    assert.equal(renewOk.renewed[0].account_label, "kinmencabin");
+    assert.equal(renewOk.renewed[0].runtime_id, "rt_nonsecret_1");
+    assert.equal(renewOk.renewed[0].idle_remaining_seconds, 14100);
+    assert.equal("access_token" in renewOk.renewed[0], false);
+    assert.equal("refresh_token" in renewOk.renewed[0], false);
+    assert.equal(calls[0].name, "video_warm_renew");
+    assert.deepEqual(calls[0].args, {});
+    assert.equal(calls[0].opts.credentials.length, 8);
+
+    const stopOk = await provider.warmStop({ leaseId: "lease_warm_1", stopAfterCurrent: true });
+    assert.equal(stopOk.status, "ok");
+    assert.equal(stopOk.stopped[0].teardown_status, "stop_after_current_scheduled");
+    assert.equal("access_token" in stopOk.stopped[0], false);
+    assert.deepEqual(calls[1].args, { lease_id: "lease_warm_1", stop_after_current: true });
+
+    mode = "empty";
+    const renewEmpty = await provider.warmRenew({ leaseId: "lease_missing" });
+    assert.equal(renewEmpty.status, "empty");
+    assert.deepEqual(renewEmpty.renewed, []);
+
+    mode = "unsupported_rpc";
+    const renewUnsupRpc = await provider.warmRenew();
+    assert.equal(renewUnsupRpc.status, "unsupported");
+    assert.deepEqual(renewUnsupRpc.renewed, []);
+
+    mode = "unsupported_result";
+    const stopUnsupRes = await provider.warmStop();
+    assert.equal(stopUnsupRes.status, "unsupported");
+    assert.deepEqual(stopUnsupRes.stopped, []);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("txt2img generate() propagates all non-secret warm receipt fields from result.json and video_job_status", async () => {
+  const tempDir = join(__dirname, "data", `test-warm-receipt-${Date.now()}`);
+  mkdirSync(tempDir, { recursive: true });
+  try {
+    const provider = createVgpuTxt2ImgProvider({
+      dataDir: tempDir,
+      pollIntervalMs: 1,
+      sleep: async () => {},
+      loadAccountCredentials: makeCredLoader(["kinmencabin"]),
+      executor: {
+        async callTool(name) {
+          if (name === "video_job_create") return { status: "ok", data: { job_id: "job_warm_txt" } };
+          if (name === "video_consent_request") return { status: "ok", data: { token: "tok", account_id: sha256Hex(Buffer.from("kinmencabin")) } };
+          if (name === "video_job_run") return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+          if (name === "video_job_status") {
+            return {
+              status: "ok",
+              code: "VMCP_OK",
+              data: {
+                final: true,
+                phase: "settled",
+                outcome: "ok",
+                result: {
+                  status: "ok",
+                  code: "VMCP_OK",
+                  data: {
+                    warm_reused: true,
+                    warm_retained: true,
+                    warm_lease_id: "lease_txt_1",
+                    warm_family: "sdxl-l4",
+                    runtime_id: "rt_txt_1",
+                    prep_skipped: true,
+                    prep_seconds: 0.4,
+                    warm_queue_wait_ms: 12,
+                    warm_idle_deadline: "2026-11-26T04:00:00Z",
+                    warm_effective_stop_at: "2026-11-26T03:55:00Z",
+                    teardown_deferred: true,
+                  },
+                },
+              },
+            };
+          }
+          throw new Error(`Unexpected tool ${name}`);
+        },
+        async readResource(uri) {
+          if (uri.endsWith("result.json")) {
+            const payload = Buffer.from(JSON.stringify({
+              clips: [{ index: 1, sha256: SAMPLE_SHA, bytes: SAMPLE_PNG.length }],
+              warm_reused: true,
+              warm_retained: true,
+              warm_lease_id: "lease_txt_1",
+              warm_family: "sdxl-l4",
+              runtime_id: "rt_txt_1",
+              prep_skipped: true,
+            }));
+            return { contents: [{ uri, text: payload.toString("utf8"), _meta: { bytes: payload.length, sha256: sha256Hex(payload) } }] };
+          }
+          return { contents: [{ uri, blob: SAMPLE_PNG.toString("base64"), _meta: { bytes: SAMPLE_PNG.length, sha256: SAMPLE_SHA } }] };
+        },
+      },
+    });
+
+    const out = await provider.generate({ prompt: "warm reuse test", execTimeoutSeconds: 900 });
+    assert.equal(out.warm_reused, true);
+    assert.equal(out.warm_retained, true);
+    assert.equal(out.warm_lease_id, "lease_txt_1");
+    assert.equal(out.warm_family, "sdxl-l4");
+    assert.equal(out.runtime_id, "rt_txt_1");
+    assert.equal(out.prep_skipped, true);
+    assert.equal(out.prep_seconds, 0.4);
+    assert.equal(out.warm_queue_wait_ms, 12);
+    assert.equal(out.warm_idle_deadline, "2026-11-26T04:00:00Z");
+    assert.equal(out.warm_effective_stop_at, "2026-11-26T03:55:00Z");
+    assert.equal(out.teardown_deferred, true);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("OAuth token cache proactively refreshes at >= 900s for jobs and < 1500s for warmRenew", async () => {
+  assert.ok(DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS >= 900);
+  assert.ok(WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS >= 1500);
+
+  const tempDir = join(__dirname, "data", `test-token-margin-${Date.now()}`);
+  const accountsRoot = join(tempDir, "accounts");
+  const gcloudDir = join(accountsRoot, "fraworm", "gcloud");
+  mkdirSync(gcloudDir, { recursive: true });
+  writeFileSync(
+    join(gcloudDir, "application_default_credentials.json"),
+    JSON.stringify({ client_id: "cid", client_secret: "csec", refresh_token: "rtok" }),
+  );
+
+  let fakeNowSec = 1_700_000_000;
+  let oauthCalls = 0;
+  const sentTokens = [];
+  const tokenCache = new Map();
+  const frawormId = DEFAULT_CANONICAL_ACCOUNT_IDS.fraworm;
+  // Seed cache with a token expiring in 500s (< 900s margin, would trigger vgpumcp token_near_expiry=600s!)
+  tokenCache.set(frawormId, { account_id: frawormId, access_token: "stale_500s_tok", expires_at: fakeNowSec + 500 });
+
+  try {
+    const provider = createVgpuTxt2ImgProvider({
+      dataDir: tempDir,
+      accountsRoot,
+      accountPriority: ["fraworm"],
+      bearerPath: join(tempDir, "bearer"),
+      caPath: join(tempDir, "ca.pem"),
+      serviceBearer: "svc_bearer",
+      caPem: "dummy_ca",
+      tokenCache,
+      nowSec: () => fakeNowSec,
+      pollIntervalMs: 1,
+      sleep: async () => {},
+      fetch: async (url) => {
+        assert.equal(url, "https://oauth2.googleapis.com/token");
+        oauthCalls += 1;
+        return new Response(JSON.stringify({ access_token: `fresh_tok_${oauthCalls}`, expires_in: 3600 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      executor: {
+        async callTool(name, _args, opts) {
+          sentTokens.push({ name, token: opts.credentials[0].access_token, expires_at: opts.credentials[0].expires_at });
+          if (name === "video_job_create") return { status: "ok", data: { job_id: "job_margin_1" } };
+          if (name === "video_consent_request") return { status: "ok", data: { token: "consent_tok", account_id: frawormId } };
+          if (name === "video_job_run") return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+          if (name === "video_job_status") {
+            return { status: "ok", code: "VMCP_OK", data: { final: true, phase: "settled", outcome: "ok", result: { status: "ok", code: "VMCP_OK", data: { warm_retained: true } } } };
+          }
+          if (name === "video_warm_renew") {
+            return {
+              status: "ok",
+              code: "VMCP_OK",
+              data: {
+                renewed: [{
+                  lease_id: "wl_margin_1",
+                  account_id: frawormId,
+                  token_expires_at: opts.credentials[0].expires_at,
+                  idle_remaining_seconds: 14000,
+                }],
+              },
+            };
+          }
+          throw new Error(`Unexpected tool ${name}`);
+        },
+        async readResource(uri) {
+          if (uri.endsWith("result.json")) {
+            const payload = Buffer.from(JSON.stringify({ clips: [{ index: 1, sha256: SAMPLE_SHA, bytes: SAMPLE_PNG.length }] }));
+            return { contents: [{ uri, text: payload.toString("utf8"), _meta: { bytes: payload.length, sha256: sha256Hex(payload) } }] };
+          }
+          return { contents: [{ uri, blob: SAMPLE_PNG.toString("base64"), _meta: { bytes: SAMPLE_PNG.length, sha256: SAMPLE_SHA } }] };
+        },
+      },
+    });
+
+    // 1. 500s token MUST be proactively refreshed before video_job_create (never sent!)
+    await provider.generate({ prompt: "margin test", execTimeoutSeconds: 900 });
+    assert.equal(oauthCalls, 1);
+    assert.equal(sentTokens[0].token, "fresh_tok_1");
+    assert.equal(sentTokens[0].expires_at, fakeNowSec + 3600);
+
+    // 2. Advance 2400s -> 1200s remaining (> 900s, < 1500s): warmRenew MUST refresh so token_expires_at advances!
+    fakeNowSec += 2400;
+    const renewRes = await provider.warmRenew();
+    assert.equal(renewRes.status, "ok");
+    assert.equal(oauthCalls, 2);
+    const renewCall = sentTokens.find((c) => c.name === "video_warm_renew");
+    assert.equal(renewCall.token, "fresh_tok_2");
+    assert.equal(renewCall.expires_at, fakeNowSec + 3600);
+    assert.equal(renewRes.renewed[0].token_expires_at, fakeNowSec + 3600);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("MCP response envelope parsing: structuredContent and content[0].text with data.renewed/data.stopped", () => {
+  const scEnvelope = {
+    structuredContent: {
+      status: "ok",
+      code: "VMCP_OK",
+      data: {
+        renewed: [{ lease_id: "wl-sc-1", account_id: "aaaa", warm_family: "sdxl-base", runtime_id: "rt-1", idle_remaining_seconds: 14100 }],
+      },
+    },
+  };
+  const parsedSc = normalizeWarmRenewResult(scEnvelope);
+  assert.equal(parsedSc.status, "ok");
+  assert.equal(parsedSc.renewed.length, 1);
+  assert.equal(parsedSc.renewed[0].lease_id, "wl-sc-1");
+
+  const textEnvelope = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          status: "ok",
+          code: "VMCP_OK",
+          data: {
+            stopped: [{ lease_id: "wl-txt-1", account_id: "bbbb", warm_family: "interior-restyle", runtime_id: "rt-2", teardown_status: "ok" }],
+          },
+        }),
+      },
+    ],
+  };
+  const parsedText = normalizeWarmStopResult(textEnvelope);
+  assert.equal(parsedText.status, "ok");
+  assert.equal(parsedText.stopped.length, 1);
+  assert.equal(parsedText.stopped[0].lease_id, "wl-txt-1");
+  assert.equal(parsedText.stopped[0].teardown_status, "ok");
 });
