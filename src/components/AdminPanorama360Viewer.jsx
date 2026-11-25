@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Maximize2, Minimize2, Minus, Plus, RotateCcw, RotateCw } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { fetchAdminOutputImage } from "@/lib/structuredSpaceApi";
 
 const MIN_FOV = 35;
@@ -106,6 +106,7 @@ export default function AdminPanorama360Viewer({
   loadImage = defaultLoadImage,
   alt = "360° 互動環景預覽",
   title = "360° 互動環景",
+  className = "",
 }) {
   const viewerRef = useRef(null);
   const canvasRef = useRef(null);
@@ -447,7 +448,7 @@ export default function AdminPanorama360Viewer({
       ref={viewerRef}
       data-testid="admin-panorama-360-viewer"
       className={`relative w-full overflow-hidden rounded-lg border border-stone-200 bg-stone-950 select-none ${
-        isFullscreen ? "h-screen rounded-none border-0" : "h-[420px] sm:h-[520px]"
+        isFullscreen ? "h-screen rounded-none border-0" : className || "h-[420px] sm:h-[520px]"
       }`}
     >
       {webglFallback && objectSrc ? (
@@ -482,71 +483,63 @@ export default function AdminPanorama360Viewer({
           </div>
 
           <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-white/15 bg-stone-950/80 p-1 text-white shadow-lg backdrop-blur-md">
-            <Button
-              type="button"
-              size="icon"
+            <IconTooltipButton
               variant="ghost"
+              size="icon"
               className="h-8 w-8 text-white hover:bg-white/15 hover:text-white disabled:opacity-40"
               onClick={() => syncFov(cameraRef.current.fov - 10)}
               disabled={displayFov <= MIN_FOV}
-              aria-label="放大"
-              title="放大 (+)"
-            >
-              <Plus className="h-4 w-4" />
-            </Button>
+              label="放大"
+              shortcut="+"
+              portalContainer={isFullscreen ? viewerRef.current : undefined}
+              icon={<Plus className="h-4 w-4" />}
+            />
             <span className="min-w-[3.25rem] text-center font-mono text-[11px] text-stone-200" aria-label="目前視角">
               {displayFov}°
             </span>
-            <Button
-              type="button"
-              size="icon"
+            <IconTooltipButton
               variant="ghost"
+              size="icon"
               className="h-8 w-8 text-white hover:bg-white/15 hover:text-white disabled:opacity-40"
               onClick={() => syncFov(cameraRef.current.fov + 10)}
               disabled={displayFov >= MAX_FOV}
-              aria-label="縮小"
-              title="縮小 (-)"
-            >
-              <Minus className="h-4 w-4" />
-            </Button>
+              label="縮小"
+              shortcut="-"
+              portalContainer={isFullscreen ? viewerRef.current : undefined}
+              icon={<Minus className="h-4 w-4" />}
+            />
             <span className="mx-0.5 h-4 w-px bg-white/20" aria-hidden="true" />
-            <Button
-              type="button"
-              size="sm"
+            <IconTooltipButton
               variant="ghost"
+              size="icon"
               aria-pressed={autoRotate}
-              className={`h-8 gap-1 px-2.5 text-xs ${
+              className={`h-8 w-8 ${
                 autoRotate ? "bg-amber-500 text-stone-950 hover:bg-amber-400 hover:text-stone-950" : "text-white hover:bg-white/15 hover:text-white"
               }`}
               onClick={() => setAutoRotate((v) => !v)}
-              title={autoRotate ? "暫停自動旋轉" : "自動旋轉"}
-            >
-              <RotateCw className={`h-3.5 w-3.5 ${autoRotate && !isDragging ? "animate-spin" : ""}`} style={{ animationDuration: "6s" }} />
-              <span className="hidden sm:inline">自動旋轉</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
+              label={autoRotate ? "暫停自動旋轉" : "自動旋轉"}
+              portalContainer={isFullscreen ? viewerRef.current : undefined}
+              icon={<RotateCw className={`h-4 w-4 ${autoRotate && !isDragging ? "animate-spin" : ""}`} style={{ animationDuration: "6s" }} />}
+            />
+            <IconTooltipButton
               variant="ghost"
-              className="h-8 gap-1 px-2.5 text-xs text-white hover:bg-white/15 hover:text-white"
-              onClick={resetView}
-              title="重設視角"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">重設視角</span>
-            </Button>
-            <Button
-              type="button"
               size="icon"
+              className="h-8 w-8 text-white hover:bg-white/15 hover:text-white"
+              onClick={resetView}
+              label="重設視角"
+              portalContainer={isFullscreen ? viewerRef.current : undefined}
+              icon={<RotateCcw className="h-4 w-4" />}
+            />
+            <IconTooltipButton
               variant="ghost"
+              size="icon"
               aria-pressed={isFullscreen}
               className="h-8 w-8 text-white hover:bg-white/15 hover:text-white"
               onClick={toggleFullscreen}
-              aria-label={isFullscreen ? "退出全螢幕" : "全螢幕"}
-              title={isFullscreen ? "退出全螢幕" : "全螢幕"}
-            >
-              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-            </Button>
+              label={isFullscreen ? "退出全螢幕" : "全螢幕"}
+              portalContainer={isFullscreen ? viewerRef.current : undefined}
+              icon={isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            />
           </div>
         </>
       )}

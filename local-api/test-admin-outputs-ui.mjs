@@ -76,6 +76,22 @@ const realShapedItem = {
   before_image_url: null,
 };
 
+function extractButtonByAriaLabel(html, label) {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = html.match(new RegExp(`<button\\b[^>]*aria-label="${escaped}"[^>]*>([\\s\\S]*?)</button>`));
+  assert.ok(match, `Expected button with aria-label="${label}"`);
+  return match[0];
+}
+
+function assertIconOnlyButton(html, label) {
+  const btnHtml = extractButtonByAriaLabel(html, label);
+  assert.doesNotMatch(btnHtml, /\btitle="/, `Button "${label}" must not emit native title attribute`);
+  assert.match(btnHtml, /<svg\b/, `Button "${label}" must render an icon SVG`);
+  const inner = btnHtml.replace(/^<button\b[^>]*>/, "").replace(/<\/button>$/, "");
+  const withoutSvg = inner.replace(/<svg\b[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "").trim();
+  assert.equal(withoutSvg, "", `Button "${label}" must not render visible text next to its icon (got "${withoutSvg}")`);
+}
+
 test("AdminOutputs expanded body renders real-shaped vgpumcp metadata (object gpu_hardware, object style) without throwing", async (t) => {
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const { page, React, renderToStaticMarkup } = await loadPage();
@@ -83,7 +99,8 @@ test("AdminOutputs expanded body renders real-shaped vgpumcp metadata (object gp
   assert.match(html, /NVIDIA L4/);
   assert.match(html, /23034 MiB/);
   assert.match(html, /kinmencabin/);
-  assert.match(html, /收折詳細資訊/);
+  assertIconOnlyButton(html, "收折詳細資訊");
+  assertIconOnlyButton(html, "開新分頁看原圖");
   assert.doesNotMatch(html, /\[object Object\]/);
 });
 
@@ -150,7 +167,7 @@ test("AdminOutputs collapses technical metadata by default while keeping error b
     provider: { ...realShapedItem.provider, error_code: "VGPU_TIMEOUT" },
   };
   const html = renderToStaticMarkup(React.createElement(page.MessageBody, { item: failedItem }));
-  assert.match(html, /展開詳細資訊/);
+  assertIconOnlyButton(html, "展開詳細資訊");
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /VGPU_TIMEOUT: generation timed out/);
   assert.doesNotMatch(html, /<dl/);
@@ -169,8 +186,8 @@ test("AdminOutputs renders Prev/Next navigation buttons, position indicator, and
     onNext: () => {},
   }));
   assert.match(midHtml, /第 3 \/ 50 則/);
-  assert.match(midHtml, /上一則/);
-  assert.match(midHtml, /下一則/);
+  assertIconOnlyButton(midHtml, "上一則");
+  assertIconOnlyButton(midHtml, "下一則");
 
   const firstHtml = renderToStaticMarkup(React.createElement(page.MessageBody, {
     item: realShapedItem,
@@ -179,7 +196,8 @@ test("AdminOutputs renders Prev/Next navigation buttons, position indicator, and
     onPrev: () => {},
     onNext: () => {},
   }));
-  assert.match(firstHtml, /disabled="" aria-label="上一則"/);
+  assertIconOnlyButton(firstHtml, "上一則");
+  assert.match(extractButtonByAriaLabel(firstHtml, "上一則"), /\bdisabled=""/);
 
   const lastHtml = renderToStaticMarkup(React.createElement(page.MessageBody, {
     item: realShapedItem,
@@ -190,8 +208,9 @@ test("AdminOutputs renders Prev/Next navigation buttons, position indicator, and
     hasMore: true,
     onLoadMore: () => {},
   }));
-  assert.match(lastHtml, /disabled="" aria-label="下一則"/);
-  assert.match(lastHtml, /載入更多/);
+  assertIconOnlyButton(lastHtml, "下一則");
+  assert.match(extractButtonByAriaLabel(lastHtml, "下一則"), /\bdisabled=""/);
+  assert.match(lastHtml, />載入更多<\/button>/);
 });
 
 test("AdminOutputs renders 360 interactive panorama viewer and mode switch for equirectangular/panorama items", async (t) => {
@@ -212,13 +231,17 @@ test("AdminOutputs renders 360 interactive panorama viewer and mode switch for e
   assert.equal(page.isPanorama360Item(realShapedItem), false);
 
   const html = renderToStaticMarkup(React.createElement(page.MessageBody, { item: panoItem }));
-  assert.match(html, /360° 互動環景/);
-  assert.match(html, /Before \/ After 平面圖/);
-  assert.match(html, /開新分頁看原圖/);
+  assertIconOnlyButton(html, "360° 環景檢視");
+  assertIconOnlyButton(html, "平面檢視");
+  assertIconOnlyButton(html, "開新分頁看原圖（Before）");
+  assertIconOnlyButton(html, "開新分頁看原圖");
   assert.match(html, /data-testid="admin-panorama-360-viewer"/);
   assert.match(html, /<canvas/);
-  assert.match(html, /自動旋轉/);
-  assert.match(html, /重設視角/);
+  assertIconOnlyButton(html, "放大");
+  assertIconOnlyButton(html, "縮小");
+  assertIconOnlyButton(html, "自動旋轉");
+  assertIconOnlyButton(html, "重設視角");
+  assertIconOnlyButton(html, "全螢幕");
   assert.doesNotMatch(html, /\[object Object\]/);
 });
 
@@ -265,4 +288,121 @@ test("AdminOutputs defaults filter to completed and renders 已退點 badge and 
   assert.match(detailHtml, /rnd_paired_1/);
   assert.match(detailHtml, /UNDECIDED_TIMEOUT/);
   assert.doesNotMatch(detailHtml, /\[object Object\]/);
+});
+
+test("useIsDesktop handles missing window/matchMedia safely and reads (min-width: 1024px)", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { page, React, renderToStaticMarkup } = await loadPage();
+  const prevMatchMedia = globalThis.window.matchMedia;
+  const prevWindow = globalThis.window;
+  const Probe = () => React.createElement("span", { "data-desktop": String(page.useIsDesktop()) });
+
+  try {
+    delete globalThis.window.matchMedia;
+    assert.match(renderToStaticMarkup(React.createElement(Probe)), /data-desktop="false"/);
+
+    globalThis.window.matchMedia = (query) => ({
+      matches: query === "(min-width: 1024px)",
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    assert.match(renderToStaticMarkup(React.createElement(Probe)), /data-desktop="true"/);
+
+    globalThis.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    assert.match(renderToStaticMarkup(React.createElement(Probe)), /data-desktop="false"/);
+
+    globalThis.window = undefined;
+    assert.match(renderToStaticMarkup(React.createElement(Probe)), /data-desktop="false"/);
+  } finally {
+    globalThis.window = prevWindow;
+    if (prevMatchMedia === undefined) delete globalThis.window.matchMedia;
+    else globalThis.window.matchMedia = prevMatchMedia;
+  }
+});
+
+test("AdminOutputsBrowser renders single pinned-top stage on desktop, none when collapsed, and inline accordion on mobile", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { page, React, renderToStaticMarkup } = await loadPage();
+  const panoItem = {
+    ...realShapedItem,
+    id: "aitask_pano_2",
+    feature_key: "ai_panorama_360",
+    output_type: "equirectangular_2_1",
+    before_image_url: "/api/v1/admin/outputs/image_task/aitask_pano_2/before",
+    image_url: "/api/v1/admin/outputs/image_task/aitask_pano_2/image",
+  };
+  const twoItems = [realShapedItem, panoItem];
+  const countMatches = (html, pattern) => (html.match(pattern) || []).length;
+
+  // 1) Desktop with active selection: pinned upper preview + independent scrollable list + single MessageBody + close button.
+  const desktopOpenHtml = renderToStaticMarkup(React.createElement(page.AdminOutputsBrowser, {
+    items: twoItems,
+    expandedKey: "image_task:aitask_real",
+    isDesktop: true,
+    readKeys: new Set(["image_task:aitask_real"]),
+  }));
+  assert.match(desktopOpenHtml, /data-testid="admin-outputs-desktop-preview"/);
+  assert.match(desktopOpenHtml, /data-testid="admin-outputs-desktop-list"/);
+  assert.match(desktopOpenHtml, /overflow-y-auto/);
+  assert.match(desktopOpenHtml, /data-testid="admin-outputs-close-preview"/);
+  assertIconOnlyButton(desktopOpenHtml, "收合預覽");
+  assertIconOnlyButton(desktopOpenHtml, "上一則");
+  assertIconOnlyButton(desktopOpenHtml, "下一則");
+  assert.match(desktopOpenHtml, /第 1 \/ 2 則/);
+  assert.equal(countMatches(desktopOpenHtml, /data-testid="admin-outputs-desktop-preview"/g), 1);
+  assert.equal(countMatches(desktopOpenHtml, /data-testid="admin-output-message-body"/g), 1);
+  // Ensure the upper preview precedes the lower list and no MessageBody sits inside <ul>.
+  const previewPos = desktopOpenHtml.indexOf('data-testid="admin-outputs-desktop-preview"');
+  const listPos = desktopOpenHtml.indexOf('data-testid="admin-outputs-desktop-list"');
+  const bodyPos = desktopOpenHtml.indexOf('data-testid="admin-output-message-body"');
+  assert.ok(previewPos >= 0 && bodyPos > previewPos && listPos > bodyPos);
+  assert.doesNotMatch(desktopOpenHtml.slice(listPos), /data-testid="admin-output-message-body"/);
+
+  // 2) Desktop with panorama active: exactly ONE WebGL panorama viewer mounts.
+  const desktopPanoHtml = renderToStaticMarkup(React.createElement(page.AdminOutputsBrowser, {
+    items: twoItems,
+    expandedKey: "image_task:aitask_pano_2",
+    isDesktop: true,
+  }));
+  assert.equal(countMatches(desktopPanoHtml, /data-testid="admin-panorama-360-viewer"/g), 1);
+  assert.equal(countMatches(desktopPanoHtml, /data-testid="admin-output-message-body"/g), 1);
+  assert.match(desktopPanoHtml, /第 2 \/ 2 則/);
+
+  // 3) Desktop with no selection (expandedKey === ""): no empty preview box, full-height list.
+  const desktopClosedHtml = renderToStaticMarkup(React.createElement(page.AdminOutputsBrowser, {
+    items: twoItems,
+    expandedKey: "",
+    isDesktop: true,
+  }));
+  assert.doesNotMatch(desktopClosedHtml, /data-testid="admin-outputs-desktop-preview"/);
+  assert.doesNotMatch(desktopClosedHtml, /data-testid="admin-outputs-desktop-list"/);
+  assert.match(desktopClosedHtml, /data-testid="admin-outputs-list"/);
+  assert.equal(countMatches(desktopClosedHtml, /data-testid="admin-output-message-body"/g), 0);
+
+  // 4) Mobile (< 1024px) fallback: no desktop preview stage; inline accordion renders inside the expanded row.
+  const mobileOpenHtml = renderToStaticMarkup(React.createElement(page.AdminOutputsBrowser, {
+    items: twoItems,
+    expandedKey: "image_task:aitask_real",
+    isDesktop: false,
+  }));
+  assert.doesNotMatch(mobileOpenHtml, /data-testid="admin-outputs-desktop-preview"/);
+  assert.match(mobileOpenHtml, /data-testid="admin-outputs-list"/);
+  assert.equal(countMatches(mobileOpenHtml, /data-testid="admin-output-message-body"/g), 1);
+  const ulStart = mobileOpenHtml.indexOf("<ul");
+  assert.ok(ulStart >= 0);
+  assert.match(mobileOpenHtml.slice(ulStart), /data-testid="admin-output-message-body"/);
+});
+
+test("AdminOutputsFilterBar renders icon-only 搜尋 and 重新整理 buttons with aria-label and no visible text", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { page, React, renderToStaticMarkup } = await loadPage();
+  const filterHtml = renderToStaticMarkup(React.createElement(page.AdminOutputsFilterBar, {
+    filters: page.DEFAULT_ADMIN_OUTPUTS_FILTERS,
+    loading: false,
+    itemCount: 3,
+    hasMore: false,
+  }));
+  assertIconOnlyButton(filterHtml, "搜尋");
+  assertIconOnlyButton(filterHtml, "重新整理");
+  assert.match(filterHtml, /已載入 3 筆/);
 });

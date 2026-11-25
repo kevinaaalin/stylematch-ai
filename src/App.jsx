@@ -6,6 +6,7 @@ import PageNotFound from './lib/PageNotFound';
 import BusinessAccessGate from './components/auth/BusinessAccessGate';
 import { AuthProvider } from './lib/authContext';
 import AuthModal from './components/auth/AuthModal';
+import { IconTooltipProvider } from './components/IconTooltipButton';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -107,11 +108,13 @@ const LocalApp = () => {
 function App() {
   return (
     <Router>
-      <AuthProvider>
-        <LocalApp />
-        <AuthModal />
-        <Toaster />
-      </AuthProvider>
+      <IconTooltipProvider delayDuration={150}>
+        <AuthProvider>
+          <LocalApp />
+          <AuthModal />
+          <Toaster />
+        </AuthProvider>
+      </IconTooltipProvider>
     </Router>
   )
 }

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ChevronLeft, ChevronRight, Columns2, Compass, ExternalLink, Inbox, Loader2, RefreshCw, Search, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Columns2, Compass, ExternalLink, Inbox, Loader2, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import AdminPanorama360Viewer from "@/components/AdminPanorama360Viewer";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -44,6 +45,45 @@ const STATUS_OPTIONS = [
   { value: "indeterminate", label: "未定" },
   { value: "running", label: "進行中" },
 ];
+
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
+function readIsDesktop() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return Boolean(window.matchMedia(DESKTOP_MEDIA_QUERY)?.matches);
+}
+
+/** Tracks whether the viewport meets the desktop (`>= 1024px`) breakpoint; safe in SSR/Node tests. */
+export function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(readIsDesktop);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const media = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    if (!media) return undefined;
+    const update = () => setIsDesktop(Boolean(media.matches));
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    media.addListener?.(update);
+    return () => media.removeListener?.(update);
+  }, []);
+
+  return isDesktop;
+}
+
+function scrollRowIntoContainer(container, rowEl) {
+  if (!container || !rowEl) return;
+  const containerRect = container.getBoundingClientRect();
+  const rowRect = rowEl.getBoundingClientRect();
+  if (rowRect.top < containerRect.top) {
+    container.scrollTop -= containerRect.top - rowRect.top;
+  } else if (rowRect.bottom > containerRect.bottom) {
+    container.scrollTop += rowRect.bottom - containerRect.bottom;
+  }
+}
 
 export const DEFAULT_ADMIN_OUTPUTS_FILTERS = { kind: "", status: "completed", user: "", q: "", from: "", to: "" };
 
@@ -214,16 +254,26 @@ function MetaRow({ label, value: rawValue, mono = false }) {
   );
 }
 
-function ImagePanel({ title, path, alt }) {
+function ImagePanel({ title, path, alt, compact = false }) {
   return (
     <figure className="space-y-1.5">
       <figcaption className="flex items-center justify-between text-xs font-semibold text-stone-600">
         <span>{title}</span>
-        <button type="button" onClick={() => openImageInNewTab(path)} className="inline-flex items-center gap-1 text-amber-700 hover:underline">
-          <ExternalLink className="h-3 w-3" />開新分頁看原圖
-        </button>
+        <IconTooltipButton
+          variant="ghost"
+          size="icon"
+          onClick={() => openImageInNewTab(path)}
+          label="開新分頁看原圖"
+          className="h-7 w-7 text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+          icon={<ExternalLink className="h-3.5 w-3.5" />}
+        />
       </figcaption>
-      <AuthImage path={path} alt={alt} lazy={false} className="aspect-[4/3] w-full rounded-md border border-stone-200" />
+      <AuthImage
+        path={path}
+        alt={alt}
+        lazy={false}
+        className={`w-full rounded-md border border-stone-200 ${compact ? "h-[24vh] min-h-[170px] max-h-[240px]" : "aspect-[4/3]"}`}
+      />
     </figure>
   );
 }
@@ -231,10 +281,12 @@ function ImagePanel({ title, path, alt }) {
 export function MessageBody({
   item,
   defaultShowDetails = false,
+  compactDesktop = false,
   index = null,
   totalCount = null,
   onPrev = null,
   onNext = null,
+  onClose = null,
   hasMore = false,
   loadingMore = false,
   onLoadMore = null,
@@ -257,70 +309,122 @@ export function MessageBody({
   const showNav = index !== null && totalCount !== null && totalCount > 0;
   const hasPrev = showNav && index > 0 && typeof onPrev === "function";
   const hasNext = showNav && index < totalCount - 1 && typeof onNext === "function";
+  const showHeaderBar = showNav || typeof onClose === "function";
 
   return (
-    <div className="space-y-4 border-t border-stone-200 bg-white px-4 py-4 sm:px-6">
-      {showNav && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-stone-200 bg-stone-50 px-3 py-2">
+    <div
+      data-testid="admin-output-message-body"
+      className={compactDesktop ? "space-y-2.5 bg-white px-4 py-3 sm:px-5" : "space-y-4 border-t border-stone-200 bg-white px-4 py-4 sm:px-6"}
+    >
+      {showHeaderBar && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-stone-200 bg-stone-50 px-3 py-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
             <span className="font-semibold text-stone-900">{featureLabel(item)}</span>
             <span className="text-stone-400">·</span>
             <span>{senderName(item.member)}</span>
             {item.case_code && <span className="font-mono text-stone-500">· {item.case_code}</span>}
+            {item.created_at && (
+              <>
+                <span className="text-stone-400">·</span>
+                <span className="text-stone-500">{formatTaipei(item.created_at)}</span>
+              </>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 font-mono text-xs text-stone-500" data-testid="admin-output-position">
-              第 {index + 1} / {totalCount} 則
-            </span>
-            <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={onPrev} disabled={!hasPrev} aria-label="上一則">
-              <ChevronLeft className="mr-1 h-3.5 w-3.5" />上一則
-            </Button>
-            <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={onNext} disabled={!hasNext} aria-label="下一則">
-              下一則<ChevronRight className="ml-1 h-3.5 w-3.5" />
-            </Button>
-            {!hasNext && hasMore && typeof onLoadMore === "function" && (
-              <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={onLoadMore} disabled={loadingMore}>
-                {loadingMore && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}載入更多
-              </Button>
+            {showNav && (
+              <>
+                <span className="mr-1 font-mono text-xs text-stone-500" data-testid="admin-output-position">
+                  第 {index + 1} / {totalCount} 則
+                </span>
+                <IconTooltipButton
+                  variant="outline"
+                  size="icon"
+                  className="h-7 w-7"
+                  onClick={onPrev}
+                  disabled={!hasPrev}
+                  label="上一則"
+                  shortcut="←"
+                  icon={<ChevronLeft className="h-4 w-4" />}
+                />
+                <IconTooltipButton
+                  variant="outline"
+                  size="icon"
+                  className="h-7 w-7"
+                  onClick={onNext}
+                  disabled={!hasNext}
+                  label="下一則"
+                  shortcut="→"
+                  icon={<ChevronRight className="h-4 w-4" />}
+                />
+                {!hasNext && hasMore && typeof onLoadMore === "function" && (
+                  <Button type="button" variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={onLoadMore} disabled={loadingMore}>
+                    {loadingMore && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}載入更多
+                  </Button>
+                )}
+              </>
+            )}
+            {typeof onClose === "function" && (
+              <IconTooltipButton
+                variant="outline"
+                size="icon"
+                className="h-7 w-7 text-stone-700 hover:bg-stone-100"
+                onClick={onClose}
+                label="收合預覽"
+                shortcut="Esc"
+                data-testid="admin-outputs-close-preview"
+                icon={<X className="h-4 w-4" />}
+              />
             )}
           </div>
         </div>
       )}
 
       {isPanorama && item.image_url ? (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5" role="group" aria-label="環景檢視模式">
-              <button
-                type="button"
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-stone-200 bg-stone-100 p-0.5" role="group" aria-label="環景檢視模式">
+              <IconTooltipButton
+                variant="ghost"
+                size="icon"
                 aria-pressed={panoramaMode === "360"}
                 onClick={() => setPanoramaMode("360")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition ${
-                  panoramaMode === "360" ? "bg-white text-stone-900 shadow-sm" : "text-stone-600 hover:text-stone-900"
+                label="360° 環景檢視"
+                className={`h-7 w-7 rounded-md transition ${
+                  panoramaMode === "360" ? "bg-white text-stone-900 shadow-sm hover:bg-white" : "text-stone-600 hover:bg-white/60 hover:text-stone-900"
                 }`}
-              >
-                <Compass className="h-3.5 w-3.5" />360° 互動環景
-              </button>
-              <button
-                type="button"
+                icon={<Compass className="h-4 w-4" />}
+              />
+              <IconTooltipButton
+                variant="ghost"
+                size="icon"
                 aria-pressed={panoramaMode === "flat"}
                 onClick={() => setPanoramaMode("flat")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition ${
-                  panoramaMode === "flat" ? "bg-white text-stone-900 shadow-sm" : "text-stone-600 hover:text-stone-900"
+                label="平面檢視"
+                className={`h-7 w-7 rounded-md transition ${
+                  panoramaMode === "flat" ? "bg-white text-stone-900 shadow-sm hover:bg-white" : "text-stone-600 hover:bg-white/60 hover:text-stone-900"
                 }`}
-              >
-                <Columns2 className="h-3.5 w-3.5" />Before / After 平面圖
-              </button>
+                icon={<Columns2 className="h-4 w-4" />}
+              />
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+            <div className="flex flex-wrap items-center gap-1.5">
               {item.before_image_url && (
-                <button type="button" onClick={() => openImageInNewTab(item.before_image_url)} className="inline-flex items-center gap-1 text-stone-600 hover:underline">
-                  <ExternalLink className="h-3 w-3" />開新分頁看原圖（Before）
-                </button>
+                <IconTooltipButton
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => openImageInNewTab(item.before_image_url)}
+                  label="開新分頁看原圖（Before）"
+                  className="h-7 w-7 text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+                  icon={<ExternalLink className="h-3.5 w-3.5" />}
+                />
               )}
-              <button type="button" onClick={() => openImageInNewTab(item.image_url)} className="inline-flex items-center gap-1 text-amber-700 hover:underline">
-                <ExternalLink className="h-3 w-3" />開新分頁看原圖
-              </button>
+              <IconTooltipButton
+                variant="ghost"
+                size="icon"
+                onClick={() => openImageInNewTab(item.image_url)}
+                label="開新分頁看原圖"
+                className="h-7 w-7 text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                icon={<ExternalLink className="h-3.5 w-3.5" />}
+              />
             </div>
           </div>
 
@@ -330,16 +434,17 @@ export function MessageBody({
               loadImage={loadPriorityAdminImage}
               title={`${featureLabel(item)} 360° 互動環景`}
               alt={`${featureLabel(item)} 360° 互動環景`}
+              className={compactDesktop ? "h-[24vh] min-h-[180px] max-h-[240px]" : ""}
             />
           ) : (
             <div className={`grid gap-4 ${images.length > 1 ? "md:grid-cols-2" : "max-w-3xl"}`}>
-              {images.map((img) => <ImagePanel key={img.path} title={img.title} path={img.path} alt={`${featureLabel(item)} ${img.title}`} />)}
+              {images.map((img) => <ImagePanel key={img.path} title={img.title} path={img.path} alt={`${featureLabel(item)} ${img.title}`} compact={compactDesktop} />)}
             </div>
           )}
         </div>
       ) : images.length ? (
         <div className={`grid gap-4 ${images.length > 1 ? "md:grid-cols-2" : "max-w-3xl"}`}>
-          {images.map((img) => <ImagePanel key={img.path} title={img.title} path={img.path} alt={`${featureLabel(item)} ${img.title}`} />)}
+          {images.map((img) => <ImagePanel key={img.path} title={img.title} path={img.path} alt={`${featureLabel(item)} ${img.title}`} compact={compactDesktop} />)}
         </div>
       ) : (
         <p className="rounded-md bg-stone-50 px-3 py-2 text-xs text-stone-500">此事件沒有可預覽的產出圖片（狀態：{item.status}）。</p>
@@ -355,19 +460,23 @@ export function MessageBody({
       )}
 
       <div>
-        <button
-          type="button"
+        <IconTooltipButton
+          variant="outline"
+          size="icon"
           onClick={() => setShowDetails((v) => !v)}
           aria-expanded={showDetails}
-          className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-100"
-        >
-          {showDetails ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-          <span>{showDetails ? "收折詳細資訊" : "展開詳細資訊"}</span>
-        </button>
+          label={showDetails ? "收折詳細資訊" : "展開詳細資訊"}
+          data-testid="admin-outputs-toggle-details"
+          className="h-7 w-7 border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+          icon={<ChevronDown className={`h-4 w-4 transition-transform duration-150 ${showDetails ? "rotate-180" : ""}`} />}
+        />
       </div>
 
       {showDetails && (
-        <div className="space-y-4">
+        <div
+          data-testid="admin-output-details-drawer"
+          className={`space-y-4 ${compactDesktop ? "max-h-[24vh] overflow-y-auto rounded-md border border-stone-200 bg-stone-50/60 p-3" : ""}`}
+        >
           {item.prompt_summary && (
             <div className="rounded-md bg-stone-50 px-3 py-2 text-xs text-stone-700"><span className="font-semibold text-stone-500">Prompt：</span>{item.prompt_summary}</div>
           )}
@@ -427,6 +536,7 @@ class BodyErrorBoundary extends React.Component {
 export function InboxRow({
   item,
   expanded,
+  showInlineBody = true,
   read,
   onToggle,
   rowRef = null,
@@ -443,8 +553,13 @@ export function InboxRow({
   const rel = relativeTime(item.created_at);
   const { charged, refunded } = refundSummary(item);
   const showRefundedBadge = item.status_group !== "completed" && refunded;
+  const rowHighlightClass = expanded
+    ? showInlineBody
+      ? "bg-amber-50/40"
+      : "border-l-2 border-l-amber-500 bg-amber-50/70"
+    : "";
   return (
-    <li ref={rowRef} className={`border-b border-stone-200 last:border-0 ${expanded ? "bg-amber-50/40" : ""}`}>
+    <li ref={rowRef} className={`border-b border-stone-200 last:border-0 ${rowHighlightClass}`}>
       <button type="button" onClick={onToggle} aria-expanded={expanded} className={`flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-stone-50 sm:px-4 ${read ? "" : "font-semibold"}`}>
         {expanded ? <ChevronDown className="h-4 w-4 shrink-0 text-stone-400" /> : <ChevronRight className="h-4 w-4 shrink-0 text-stone-400" />}
         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dot}`} title={`${meta.label}（${item.status}）`} />
@@ -471,7 +586,7 @@ export function InboxRow({
           {rel && <span className="hidden text-[10px] text-stone-400 sm:block">{formatTaipei(item.created_at)}</span>}
         </span>
       </button>
-      {expanded && (
+      {expanded && showInlineBody && (
         <BodyErrorBoundary>
           <MessageBody
             item={item}
@@ -489,10 +604,147 @@ export function InboxRow({
   );
 }
 
+/** Renders either the desktop pinned-top preview + scrollable list split or the mobile inline accordion list. */
+export function AdminOutputsBrowser({
+  items = [],
+  loading = false,
+  expandedKey = "",
+  isDesktop = false,
+  readKeys = null,
+  onToggle = () => {},
+  onClose = () => {},
+  onSelectIndex = () => {},
+  hasMore = false,
+  onLoadMore = null,
+  setRowRef = null,
+  listContainerRef = null,
+}) {
+  const expandedIndex = expandedKey ? items.findIndex((item) => `${item.kind}:${item.id}` === expandedKey) : -1;
+  const expandedItem = expandedIndex >= 0 ? items[expandedIndex] : null;
+  const showDesktopPreview = Boolean(isDesktop && expandedItem);
+
+  return (
+    <>
+      {showDesktopPreview && (
+        <section
+          aria-label="桌面版產出預覽"
+          data-testid="admin-outputs-desktop-preview"
+          className="border-b border-stone-200 bg-white shadow-xs lg:sticky lg:top-16 lg:z-20 lg:max-h-[44vh] lg:overflow-y-auto"
+        >
+          <BodyErrorBoundary key={`${expandedItem.kind}:${expandedItem.id}`}>
+            <MessageBody
+              item={expandedItem}
+              compactDesktop
+              index={expandedIndex}
+              totalCount={items.length}
+              onPrev={() => onSelectIndex(expandedIndex - 1)}
+              onNext={() => onSelectIndex(expandedIndex + 1)}
+              onClose={onClose}
+              hasMore={hasMore}
+              loadingMore={loading}
+              onLoadMore={onLoadMore}
+            />
+          </BodyErrorBoundary>
+        </section>
+      )}
+
+      {items.length === 0 && !loading ? (
+        <p className="px-4 py-12 text-center text-sm text-stone-500">沒有符合條件的產出紀錄。</p>
+      ) : (
+        <div
+          ref={listContainerRef}
+          data-testid={showDesktopPreview ? "admin-outputs-desktop-list" : "admin-outputs-list"}
+          className={showDesktopPreview ? "lg:max-h-[32vh] lg:min-h-[220px] lg:overflow-y-auto" : ""}
+        >
+          <ul>
+            {items.map((item, index) => {
+              const key = `${item.kind}:${item.id}`;
+              return (
+                <InboxRow
+                  key={key}
+                  item={item}
+                  expanded={expandedKey === key}
+                  showInlineBody={!isDesktop}
+                  read={readKeys?.has?.(key) ?? false}
+                  onToggle={() => onToggle(key)}
+                  rowRef={setRowRef ? setRowRef(key) : null}
+                  index={index}
+                  totalCount={items.length}
+                  onPrev={() => onSelectIndex(index - 1)}
+                  onNext={() => onSelectIndex(index + 1)}
+                  hasMore={hasMore}
+                  loadingMore={loading}
+                  onLoadMore={onLoadMore}
+                />
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+const FILTER_SELECT_CLASS = "h-9 rounded-md border border-stone-300 bg-white px-2 text-sm text-stone-800";
+
+/** Filter bar for AdminOutputs; exported for unit tests. */
+export function AdminOutputsFilterBar({
+  filters = DEFAULT_ADMIN_OUTPUTS_FILTERS,
+  onFiltersChange = () => {},
+  onApplyFilters = () => {},
+  onSubmit = () => {},
+  onRefresh = () => {},
+  loading = false,
+  itemCount = 0,
+  hasMore = false,
+}) {
+  return (
+    <form
+      className="flex flex-wrap items-center gap-2 border-b border-stone-200 px-3 py-3 sm:px-4"
+      onSubmit={(e) => { e.preventDefault(); onSubmit(); }}
+    >
+      <div className="relative min-w-[12rem] flex-1">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-stone-400" />
+        <Input value={filters.q} onChange={(e) => onFiltersChange({ q: e.target.value })} placeholder="搜尋會員、Prompt、案件編號、ID" className="h-9 pl-8" />
+      </div>
+      <Input value={filters.user} onChange={(e) => onFiltersChange({ user: e.target.value })} placeholder="會員 Email / 名稱" className="h-9 w-44" />
+      <select aria-label="產出類型" className={FILTER_SELECT_CLASS} value={filters.kind} onChange={(e) => onApplyFilters({ kind: e.target.value })}>
+        {KIND_OPTIONS.map((o) => <option key={o.value || "all"} value={o.value}>{o.label}</option>)}
+      </select>
+      <select aria-label="狀態" className={FILTER_SELECT_CLASS} value={filters.status} onChange={(e) => onApplyFilters({ status: e.target.value })}>
+        {STATUS_OPTIONS.map((o) => <option key={o.value || "all"} value={o.value}>{o.label}</option>)}
+      </select>
+      <label className="flex items-center gap-1 text-xs text-stone-500">自<input type="date" className={FILTER_SELECT_CLASS} value={filters.from} onChange={(e) => onApplyFilters({ from: e.target.value })} /></label>
+      <label className="flex items-center gap-1 text-xs text-stone-500">至<input type="date" className={FILTER_SELECT_CLASS} value={filters.to} onChange={(e) => onApplyFilters({ to: e.target.value })} /></label>
+      <IconTooltipButton
+        type="submit"
+        variant="default"
+        size="icon"
+        className="h-9 w-9 bg-stone-900 text-white hover:bg-stone-800"
+        label="搜尋"
+        data-testid="admin-outputs-search-btn"
+        icon={<Search className="h-4 w-4" />}
+      />
+      <IconTooltipButton
+        variant="outline"
+        size="icon"
+        className="h-9 w-9"
+        onClick={onRefresh}
+        disabled={loading}
+        label="重新整理"
+        data-testid="admin-outputs-refresh-btn"
+        icon={loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+      />
+      <span className="ml-auto text-xs text-stone-500">已載入 {itemCount} 筆{hasMore ? "（還有更多）" : ""}</span>
+    </form>
+  );
+}
+
 const PAGE_SIZE = 50;
 
 export default function AdminOutputs() {
   const { user, isAuthenticated, isAdmin, loading: authLoading, openAuthModal } = useAuth();
+  const isDesktop = useIsDesktop();
   const [filters, setFilters] = useState(DEFAULT_ADMIN_OUTPUTS_FILTERS);
   const [items, setItems] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
@@ -501,6 +753,7 @@ export default function AdminOutputs() {
   const [expandedKey, setExpandedKey] = useState("");
   const [readKeys, setReadKeys] = useState(() => new Set());
   const rowRefs = useRef(new Map());
+  const listContainerRef = useRef(null);
   const pendingScrollKeyRef = useRef("");
 
   const setRowRef = useCallback((key) => (el) => {
@@ -536,9 +789,16 @@ export default function AdminOutputs() {
   };
 
   const toggle = (key) => {
-    setExpandedKey((current) => (current === key ? "" : key));
+    const nextKey = expandedKey === key ? "" : key;
+    if (nextKey && isDesktop) pendingScrollKeyRef.current = nextKey;
+    setExpandedKey(nextKey);
     setReadKeys((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
+
+  const closePreview = useCallback(() => {
+    pendingScrollKeyRef.current = "";
+    setExpandedKey("");
+  }, []);
 
   const openByIndex = useCallback((targetIndex) => {
     if (targetIndex < 0 || targetIndex >= items.length) return;
@@ -552,15 +812,27 @@ export default function AdminOutputs() {
   useEffect(() => {
     if (!expandedKey || pendingScrollKeyRef.current !== expandedKey) return;
     pendingScrollKeyRef.current = "";
-    rowRefs.current.get(expandedKey)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-  }, [expandedKey]);
+    const rowEl = rowRefs.current.get(expandedKey);
+    if (!rowEl) return;
+    if (isDesktop && listContainerRef.current) {
+      scrollRowIntoContainer(listContainerRef.current, rowEl);
+    } else {
+      rowEl.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }
+  }, [expandedKey, isDesktop]);
 
   useEffect(() => {
     if (!expandedKey) return undefined;
     const handleKeyDown = (event) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if ((event.defaultPrevented && !event.__iconTooltipDismissed) || event.metaKey || event.ctrlKey || event.altKey) return;
       const tag = event.target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || event.target?.isContentEditable) return;
+      if (event.key === "Escape") {
+        if (typeof document !== "undefined" && document.fullscreenElement) return;
+        event.preventDefault();
+        closePreview();
+        return;
+      }
       const currentIndex = items.findIndex((item) => `${item.kind}:${item.id}` === expandedKey);
       if (currentIndex < 0) return;
       if (event.key === "ArrowLeft" && currentIndex > 0) {
@@ -573,7 +845,7 @@ export default function AdminOutputs() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [expandedKey, items, openByIndex]);
+  }, [expandedKey, items, openByIndex, closePreview]);
 
   if (authLoading) {
     return <div className="flex min-h-[60vh] items-center justify-center text-stone-500"><Loader2 className="mr-2 h-5 w-5 animate-spin text-amber-600" />載入管理員驗證狀態中...</div>;
@@ -599,7 +871,6 @@ export default function AdminOutputs() {
     );
   }
 
-  const selectClass = "h-9 rounded-md border border-stone-300 bg-white px-2 text-sm text-stone-800";
   return (
     <div className="min-h-screen bg-stone-50 py-6">
       <div className="mx-auto max-w-7xl space-y-4 px-3 sm:px-6 lg:px-8">
@@ -613,58 +884,33 @@ export default function AdminOutputs() {
         </header>
 
         <div className="rounded-lg border border-stone-200 bg-white shadow-sm">
-          <form
-            className="flex flex-wrap items-center gap-2 border-b border-stone-200 px-3 py-3 sm:px-4"
-            onSubmit={(e) => { e.preventDefault(); load({ activeFilters: filters }); }}
-          >
-            <div className="relative min-w-[12rem] flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-stone-400" />
-              <Input value={filters.q} onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))} placeholder="搜尋會員、Prompt、案件編號、ID" className="h-9 pl-8" />
-            </div>
-            <Input value={filters.user} onChange={(e) => setFilters((f) => ({ ...f, user: e.target.value }))} placeholder="會員 Email / 名稱" className="h-9 w-44" />
-            <select aria-label="產出類型" className={selectClass} value={filters.kind} onChange={(e) => applyFilters({ kind: e.target.value })}>
-              {KIND_OPTIONS.map((o) => <option key={o.value || "all"} value={o.value}>{o.label}</option>)}
-            </select>
-            <select aria-label="狀態" className={selectClass} value={filters.status} onChange={(e) => applyFilters({ status: e.target.value })}>
-              {STATUS_OPTIONS.map((o) => <option key={o.value || "all"} value={o.value}>{o.label}</option>)}
-            </select>
-            <label className="flex items-center gap-1 text-xs text-stone-500">自<input type="date" className={selectClass} value={filters.from} onChange={(e) => applyFilters({ from: e.target.value })} /></label>
-            <label className="flex items-center gap-1 text-xs text-stone-500">至<input type="date" className={selectClass} value={filters.to} onChange={(e) => applyFilters({ to: e.target.value })} /></label>
-            <Button type="submit" size="sm" className="bg-stone-900 text-white hover:bg-stone-800"><Search className="mr-1 h-4 w-4" />搜尋</Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => load({ activeFilters: filters })} disabled={loading}>
-              {loading ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-1 h-4 w-4" />}重新整理
-            </Button>
-            <span className="ml-auto text-xs text-stone-500">已載入 {items.length} 筆{nextCursor ? "（還有更多）" : ""}</span>
-          </form>
+          <AdminOutputsFilterBar
+            filters={filters}
+            onFiltersChange={(patch) => setFilters((f) => ({ ...f, ...patch }))}
+            onApplyFilters={applyFilters}
+            onSubmit={() => load({ activeFilters: filters })}
+            onRefresh={() => load({ activeFilters: filters })}
+            loading={loading}
+            itemCount={items.length}
+            hasMore={Boolean(nextCursor)}
+          />
 
           {error && <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">{error}</div>}
 
-          {items.length === 0 && !loading ? (
-            <p className="px-4 py-12 text-center text-sm text-stone-500">沒有符合條件的產出紀錄。</p>
-          ) : (
-            <ul>
-              {items.map((item, index) => {
-                const key = `${item.kind}:${item.id}`;
-                return (
-                  <InboxRow
-                    key={key}
-                    item={item}
-                    expanded={expandedKey === key}
-                    read={readKeys.has(key)}
-                    onToggle={() => toggle(key)}
-                    rowRef={setRowRef(key)}
-                    index={index}
-                    totalCount={items.length}
-                    onPrev={() => openByIndex(index - 1)}
-                    onNext={() => openByIndex(index + 1)}
-                    hasMore={Boolean(nextCursor)}
-                    loadingMore={loading}
-                    onLoadMore={() => load({ append: true, cursor: nextCursor, activeFilters: filters })}
-                  />
-                );
-              })}
-            </ul>
-          )}
+          <AdminOutputsBrowser
+            items={items}
+            loading={loading}
+            expandedKey={expandedKey}
+            isDesktop={isDesktop}
+            readKeys={readKeys}
+            onToggle={toggle}
+            onClose={closePreview}
+            onSelectIndex={openByIndex}
+            hasMore={Boolean(nextCursor)}
+            onLoadMore={() => load({ append: true, cursor: nextCursor, activeFilters: filters })}
+            setRowRef={setRowRef}
+            listContainerRef={listContainerRef}
+          />
 
           {(nextCursor || loading) && (
             <div className="flex justify-center border-t border-stone-200 px-4 py-3">
