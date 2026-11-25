@@ -154,3 +154,31 @@ Runtime: Node 24 (`/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test`).
   - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
   - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
   - `local-api/server.mjs`: `fddd2444cb2c3f85f65ebf67575933c4b6b552576f61a1f1d6d2cf248c5332db` (unchanged)
+
+## Slice 2 Report: A3 Design Media + A5 Pluggable Pipelines & GRAFCET S0-S7 (2026-11-26)
+
+### 1. Extracted `local-api/modules/media/` & `local-api/modules/pipelines/` Modules
+
+| File | Role | LOC | Ceiling / Baseline |
+| --- | --- | --- | --- |
+| `local-api/modules/media/media-facade.mjs` | A3 Design Media Facade | 125 | `<= 500` (facade) |
+| `local-api/modules/media/source-media-resolver.mjs` | URL / dataURL / PDF -> PNG resolution, `/before` source persistence, task output reader | 269 | `<= 1000` (leaf) |
+| `local-api/modules/media/canvas-normalizer.mjs` | EXIF strip, 64px SDXL bounds, 2:1 equirectangular canvas & direction prep | 297 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/job-runner.mjs` | A5 Unified GRAFCET `S0`–`S7` orchestrator & mode dispatcher | 394 | `<= 500` (facade) |
+| `local-api/modules/pipelines/task-dispatch-helpers.mjs` | SQLite task store, lineage/input validator, receipt metrics, Gemini & ComfyUI sync/queue helpers | 424 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/txt2img-pipeline.mjs` | A51 `txt2img` `buildComputeSpec()`, vgpumcp/Gemini/ComfyUI executors | 417 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/img2img-pipeline.mjs` | A52 `sdxl_img2img` / `sdxl_ipadapter` / `interior-restyle-colab` (`render.width`/`height` + IP-Adapter) | 617 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/inpaint-pipeline.mjs` | A53 `sdxl_inpaint` (`grow_mask_by` / `inpaint_mode`, forbids `render.width`/`render.height`) | 234 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/floorplan-lock-pipeline.mjs` | A54 Floorplan 1:1 object-lock (`floorplan-object-lock-harness.mjs`) + Gemini/Vertex fallback | 495 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/pano360-cubemap-pipeline.mjs` | A55 360° Option A 3-stage cubemap poles (forbids `render.width`/`height` on polar passes) + `PANO360_CUBEMAP_POLES=0` rollback | 810 | `<= 1000` (leaf) |
+| `local-api/modules/pipelines/style-test-proposal-pipeline.mjs` | A56 StyleTest background 4-image queue, SMTP / `data/email-outbox` delivery, lead privacy lifecycle | 582 | `<= 1000` (leaf) |
+| `local-api/server.mjs` | Delegates `createImageTask`, media resolution, and StyleTest delivery to A3 + A5 | 5727 | down from 8,213 LOC (`-2,486`) |
+
+### 2. Verification Gate (Node 24)
+
+- `local-api/test-architecture-boundaries.mjs`: `7/7` pass (`0 fail`), `modules=18, edges=114, server.mjs=5727 LOC` (`0` DAG violations, `0` `ARCH_VGPU_TRANSPORT_LEAK`, `0` `ARCH_LEDGER_MUTATION_LEAK`).
+- `local-api/test-pipelines.mjs`: `8/8` pass (`0 fail`) — pure `buildComputeSpec()` for all 5 modes (`inpaint` and `pano360` polar passes forbid `render.width`/`render.height`, `img2img`/`ipadapter` set them), A3 media facade, and `job-runner.mjs` GRAFCET `S0`–`S7` hold -> commit & S4/S5 failure -> S7 atomic refund.
+- **All 35 offline suites** (34 prior green `local-api/test-*.mjs` suites + `test-pipelines.mjs`): `35/35` suites passed, `255/255` tests passed (`50 + 197 + 8`), `0 fail`.
+- **Immutable SHA-256 verification**:
+  - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
+  - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)

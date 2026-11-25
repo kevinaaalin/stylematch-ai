@@ -15,12 +15,12 @@
 
 ## Slice 2: A5 Pluggable Generation Pipelines & GRAFCET S0-S7 Job Runner
 
-- [ ] 2.1 Extract `A3` media modules (`media-facade.mjs`, `source-media-resolver.mjs`, `canvas-normalizer.mjs`) out of `server.mjs` (`split: local-api/server.mjs`) — artifact: local-api/modules/media/media-facade.mjs
-- [ ] 2.2 Implement `A5` unified GRAFCET `S0`–`S7` orchestrator `local-api/modules/pipelines/job-runner.mjs` handling idempotency, S2 atomic point hold, S3 media prep, S4 `A4` dispatch, S5 post-process, and S6 commit / S7 atomic refund — artifact: local-api/modules/pipelines/job-runner.mjs
-- [ ] 2.3 Extract `A51` `txt2img-pipeline.mjs`, `A52` `img2img-pipeline.mjs`, and `A53` `inpaint-pipeline.mjs` with mode-owned payload builders (enforcing `inpaint` forbids `render.width`/`render.height` while `img2img` sets them) — artifact: local-api/modules/pipelines/inpaint-pipeline.mjs
-- [ ] 2.4 Extract `A54` `floorplan-lock-pipeline.mjs` (wrapping `floorplan-object-lock-harness.mjs` + Gemini/Vertex fallback) and `A55` `pano360-cubemap-pipeline.mjs` (horizontal roll + staggered zenith/nadir polar face inpaint + compose) — artifact: local-api/modules/pipelines/pano360-cubemap-pipeline.mjs
-- [ ] 2.5 Extract `A56` `style-test-proposal-pipeline.mjs` (StyleTest background queue, SMTP outbox delivery, proposal snapshots) and wire `createImageTask` in `server.mjs` to delegate to `job-runner.mjs` — artifact: local-api/modules/pipelines/style-test-proposal-pipeline.mjs
-- [ ] 2.6 Verify Slice 2 gate: all 5 mode pipeline tests + hold/refund failure tests + all offline tests + `test-architecture-boundaries.mjs` (`0 fail`) — artifact: local-api/test-pano360-cubemap-polar.mjs
+- [x] 2.1 Extract `A3` media modules (`media-facade.mjs`, `source-media-resolver.mjs`, `canvas-normalizer.mjs`) out of `server.mjs` (`split: local-api/server.mjs`) — artifact: local-api/modules/media/media-facade.mjs
+- [x] 2.2 Implement `A5` unified GRAFCET `S0`–`S7` orchestrator `local-api/modules/pipelines/job-runner.mjs` handling idempotency, S2 atomic point hold, S3 media prep, S4 `A4` dispatch, S5 post-process, and S6 commit / S7 atomic refund — artifact: local-api/modules/pipelines/job-runner.mjs
+- [x] 2.3 Extract `A51` `txt2img-pipeline.mjs`, `A52` `img2img-pipeline.mjs`, and `A53` `inpaint-pipeline.mjs` with mode-owned payload builders (enforcing `inpaint` forbids `render.width`/`render.height` while `img2img` sets them) — artifact: local-api/modules/pipelines/inpaint-pipeline.mjs
+- [x] 2.4 Extract `A54` `floorplan-lock-pipeline.mjs` (wrapping `floorplan-object-lock-harness.mjs` + Gemini/Vertex fallback) and `A55` `pano360-cubemap-pipeline.mjs` (horizontal roll + staggered zenith/nadir polar face inpaint + compose) — artifact: local-api/modules/pipelines/pano360-cubemap-pipeline.mjs
+- [x] 2.5 Extract `A56` `style-test-proposal-pipeline.mjs` (StyleTest background queue, SMTP outbox delivery, proposal snapshots) and wire `createImageTask` in `server.mjs` to delegate to `job-runner.mjs` — artifact: local-api/modules/pipelines/style-test-proposal-pipeline.mjs
+- [x] 2.6 Verify Slice 2 gate: all 5 mode pipeline tests + hold/refund failure tests + all offline tests + `test-architecture-boundaries.mjs` (`0 fail`) — artifact: local-api/test-pano360-cubemap-polar.mjs
 
 ## Slice 3: A1/A2/A6, Governance & Route Extraction (Thin server.mjs < 500 LOC)
 
