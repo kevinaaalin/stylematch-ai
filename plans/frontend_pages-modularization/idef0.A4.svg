@@ -1,0 +1,97 @@
+<svg width="1485.2" height="901.2" viewBox="-143.7 -150.0 1485.2 901.2" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="black" /></marker>
+<marker id="call_arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 M 0 2 L 6 5 L 0 8" fill="none" stroke="black" stroke-width="1" /></marker>
+</defs>
+<rect x="-143.7" y="-150.0" width="1485.2" height="901.2" fill="white" />
+<rect x="130.0" y="187.8" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A41" />
+<text x="230.0" y="218.8" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A41" >A41</text>
+<text x="230.0" y="248.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A41" >MANAGE GENERATION</text>
+<text x="230.0" y="268.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A41" >SESSION</text>
+<text x="230.0" y="288.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A41" >AND POLLING</text>
+<rect x="587.7" y="187.8" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A42" />
+<text x="687.7" y="228.8" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A42" >A42</text>
+<text x="687.7" y="258.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A42" >AUTHOR FIVE-MODE</text>
+<text x="687.7" y="278.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A42" >GENERATION INPUTS</text>
+<rect x="867.7" y="187.8" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A43" />
+<text x="967.7" y="228.8" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A43" >A43</text>
+<text x="967.7" y="258.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A43" >STAGE SOURCE</text>
+<text x="967.7" y="278.8" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A43" >MEDIA AND MASKS</text>
+<rect x="130.0" y="523.4" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A44" />
+<text x="230.0" y="564.4" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A44" >A44</text>
+<text x="230.0" y="594.4" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A44" >PREVIEW OUTPUTS</text>
+<text x="230.0" y="614.4" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A44" >AND TRIAL HISTORY</text>
+<rect x="587.7" y="523.4" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A45" />
+<text x="687.7" y="554.4" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A45" >A45</text>
+<text x="687.7" y="584.4" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A45" >SETTLE POINTS</text>
+<text x="687.7" y="604.4" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A45" >UNLOCK AND</text>
+<text x="687.7" y="624.4" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A45" >DOWNLOAD</text>
+<rect x="40.0" y="60.0" width="1117.7" height="681.2" stroke="black" fill="none" stroke-width="2" />
+<rect x="434.9" y="-140.0" width="328.0" height="110.0" stroke="black" fill="white" stroke-width="1.5" data-id="A4" />
+<text x="598.9" y="-104.0" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A4" >A4</text>
+<text x="598.9" y="-74.0" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A4" >AI GENERATION</text>
+<text x="598.9" y="-54.0" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A4" >STUDIO DECOMPOSITION</text>
+<line x1="434.9" y1="-140.0" x2="40.0" y2="60.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<line x1="762.9" y1="-140.0" x2="1157.7" y2="60.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<path d="M 330.0 247.8 L 587.7 247.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR4" data-waypoints="330.0,247.8 587.7,247.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 330.0 603.4 L 587.7 603.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR16" data-waypoints="330.0,603.4 587.7,603.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 1067.7 247.8 L 1097.7 247.8 Q 1107.7 247.8 1107.7 257.8 L 1107.7 405.6 Q 1107.7 415.6 1097.7 415.6 L 100.0 415.6 Q 90.0 415.6 90.0 425.6 L 90.0 593.4 Q 90.0 603.4 100.0 603.4 L 130.0 603.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR13" data-waypoints="1067.7,247.8 1107.7,247.8 1107.7,415.6 90.0,415.6 90.0,603.4 130.0,603.4" marker-end="url(#arrow)" fill="none" />
+<path d="M -10.0 247.8 L 130.0 247.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR1" data-waypoints="-10.0,247.8 130.0,247.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 152.0 L 230.0 187.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR2" data-waypoints="230.0,152.0 230.0,187.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 343.6 L 230.0 307.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR3" data-waypoints="230.0,343.6 230.0,307.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 687.7 152.0 L 687.7 187.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR8" data-waypoints="687.7,152.0 687.7,187.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 687.7 343.6 L 687.7 307.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR9" data-waypoints="687.7,343.6 687.7,307.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 787.7 247.8 L 817.7 247.8 Q 827.7 247.8 827.7 237.8 L 827.7 110.0 Q 827.7 100.0 837.7 100.0 L 1207.7 100.0" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR10" data-waypoints="787.7,247.8 827.7,247.8 827.7,100.0 1207.7,100.0" marker-end="url(#arrow)" fill="none" />
+<path d="M 967.7 152.0 L 967.7 187.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR11" data-waypoints="967.7,152.0 967.7,187.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 967.7 343.6 L 967.7 307.8" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR12" data-waypoints="967.7,343.6 967.7,307.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 487.6 L 230.0 523.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR14" data-waypoints="230.0,487.6 230.0,523.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 679.2 L 230.0 643.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR15" data-waypoints="230.0,679.2 230.0,643.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 687.7 487.6 L 687.7 523.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR17" data-waypoints="687.7,487.6 687.7,523.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 687.7 679.2 L 687.7 643.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR18" data-waypoints="687.7,679.2 687.7,643.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 787.7 583.4 L 1207.7 583.4" stroke="black" stroke-width="1.2" data-arrow-id="A4_AR19" data-waypoints="787.7,583.4 1207.7,583.4" marker-end="url(#arrow)" fill="none" />
+<line x1="837.7" y1="247.8" x2="867.7" y2="247.8" stroke="black" stroke-width="1.5" data-flying-arrow="A4_AR5" marker-end="url(#arrow)" />
+<line x1="100.0" y1="563.4" x2="130.0" y2="563.4" stroke="black" stroke-width="1.5" data-flying-arrow="A4_AR6" marker-end="url(#arrow)" />
+<line x1="557.7" y1="563.4" x2="587.7" y2="563.4" stroke="black" stroke-width="1.5" data-flying-arrow="A4_AR7" marker-end="url(#arrow)" />
+<text x="230.0" y="120.9" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR2">Server Pricing Health</text>
+<text x="230.0" y="141.4" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR2">And Mode Constraints</text>
+<text x="230.0" y="365.6" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR3">Generation Session</text>
+<text x="230.0" y="386.2" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR3">And Polling Hooks</text>
+<text x="687.7" y="120.9" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR8">Five-Mode Input</text>
+<text x="687.7" y="141.4" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR8">And Quota Rules</text>
+<text x="687.7" y="365.6" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR9">Mode Form</text>
+<text x="687.7" y="386.2" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR9">And Panorama</text>
+<text x="687.7" y="406.7" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR9">Direction Panels</text>
+<text x="967.7" y="120.9" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR11">Mask Coverage And</text>
+<text x="967.7" y="141.4" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR11">PDF Media Limits</text>
+<text x="967.7" y="365.6" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR12">Upload Dropzone And</text>
+<text x="967.7" y="386.2" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR12">StagingMaskEditor</text>
+<text x="230.0" y="456.5" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR14">AGENTS UI Button And</text>
+<text x="230.0" y="477.0" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR14">Preview View Rules</text>
+<text x="230.0" y="701.2" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR15">Preview Canvas</text>
+<text x="230.0" y="721.8" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR15">And PanoramaViewer</text>
+<text x="687.7" y="435.9" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR17">Points Pricing</text>
+<text x="687.7" y="456.5" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR17">And Download</text>
+<text x="687.7" y="477.0" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR17">Entitlement Policy</text>
+<text x="687.7" y="701.2" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR18">Settlement Bar And</text>
+<text x="687.7" y="721.8" font-size="16" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR18">Checkout Triggers</text>
+<text x="458.9" y="242.1" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR4">Reactive Generation</text>
+<text x="458.9" y="261.5" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR4">Session And Task State(p1)</text>
+<text x="458.9" y="623.4" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR16">Generated Artifact</text>
+<text x="458.9" y="644.0" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR16">And Active Task Handle</text>
+<text x="1020.9" y="437.6" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR13">Staged Source Image</text>
+<text x="1020.9" y="458.2" font-size="16" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR13">And Mask Payload</text>
+<text x="-14.0" y="229.0" font-size="16" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR1">Project Params</text>
+<text x="-14.0" y="251.0" font-size="16" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR1">Session Cache</text>
+<text x="-14.0" y="273.0" font-size="16" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR1">And User Actions</text>
+<text x="1211.7" y="81.2" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR10">Validated</text>
+<text x="1211.7" y="103.2" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR10">Generation</text>
+<text x="1211.7" y="125.2" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR10">Form Payload</text>
+<text x="1211.7" y="564.6" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR19">Unlocked</text>
+<text x="1211.7" y="586.6" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR19">Downloadable</text>
+<text x="1211.7" y="608.6" font-size="16" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A4_AR19">Design Asset</text>
+<path d="M 837.71 247.80 C 826.76 247.80 826.76 329.19 815.80 329.19" stroke="black" stroke-width="0.6" class="flying-label-leader" fill="none" />
+<text x="789.1" y="345.2" font-size="16" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+<path d="M 100.00 563.40 C 60.04 563.40 60.04 563.43 20.09 563.43" stroke="black" stroke-width="0.6" class="flying-label-leader" fill="none" />
+<text x="-6.6" y="579.4" font-size="16" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+<text x="515.1" y="569.1" font-size="16" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+</svg>

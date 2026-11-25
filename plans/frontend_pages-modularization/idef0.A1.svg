@@ -1,0 +1,52 @@
+<svg width="1094.8" height="591.6" viewBox="-110.3 -150.0 1094.8 591.6" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="black" /></marker>
+<marker id="call_arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 M 0 2 L 6 5 L 0 8" fill="none" stroke="black" stroke-width="1" /></marker>
+</defs>
+<rect x="-110.3" y="-150.0" width="1094.8" height="591.6" fill="white" />
+<rect x="130.0" y="189.8" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A11" />
+<text x="230.0" y="219.4" text-anchor="middle" font-size="15" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A11" >A11</text>
+<text x="230.0" y="250.8" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A11" >RESOLVE TYPED</text>
+<text x="230.0" y="272.0" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A11" >BACKEND API</text>
+<text x="230.0" y="293.3" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A11" >CONTRACTS</text>
+<rect x="544.3" y="189.8" width="200.0" height="120.0" stroke="black" fill="white" stroke-width="1.5" data-id="A12" />
+<text x="644.3" y="219.4" text-anchor="middle" font-size="15" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A12" >A12</text>
+<text x="644.3" y="250.8" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A12" >ENFORCE UI</text>
+<text x="644.3" y="272.0" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A12" >BUTTON AND</text>
+<text x="644.3" y="293.3" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A12" >DAG BOUNDARIES</text>
+<rect x="80.0" y="60.0" width="714.3" height="371.6" stroke="black" fill="none" stroke-width="2" />
+<rect x="273.1" y="-140.0" width="328.0" height="110.0" stroke="black" fill="white" stroke-width="1.5" data-id="A1" />
+<text x="437.1" y="-104.8" text-anchor="middle" font-size="15" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A1" >A1</text>
+<text x="437.1" y="-73.4" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A1" >SHARED FRONTEND</text>
+<text x="437.1" y="-52.1" text-anchor="middle" font-size="17" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A1" >API AND GUARDRAILS</text>
+<line x1="273.1" y1="-140.0" x2="80.0" y2="60.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<line x1="601.1" y1="-140.0" x2="794.3" y2="60.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<path d="M 330.0 269.8 L 544.3 269.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR4" data-waypoints="330.0,269.8 544.3,269.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 30.0 249.8 L 130.0 249.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR1" data-waypoints="30.0,249.8 130.0,249.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 154.0 L 230.0 189.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR2" data-waypoints="230.0,154.0 230.0,189.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 345.6 L 230.0 309.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR3" data-waypoints="230.0,345.6 230.0,309.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 330.0 229.8 L 427.1 229.8 Q 437.1 229.8 437.1 219.8 L 437.1 110.0 Q 437.1 100.0 447.1 100.0 L 844.3 100.0" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR5" data-waypoints="330.0,229.8 437.1,229.8 437.1,100.0 844.3,100.0" marker-end="url(#arrow)" fill="none" />
+<path d="M 644.3 154.0 L 644.3 189.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR6" data-waypoints="644.3,154.0 644.3,189.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 644.3 345.6 L 644.3 309.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR7" data-waypoints="644.3,345.6 644.3,309.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 744.3 249.8 L 844.3 249.8" stroke="black" stroke-width="1.2" data-arrow-id="A1_AR8" data-waypoints="744.3,249.8 844.3,249.8" marker-end="url(#arrow)" fill="none" />
+<text x="230.0" y="121.3" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR2">Phase 1 Stabilized</text>
+<text x="230.0" y="143.1" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR2">Backend API Schemas</text>
+<text x="230.0" y="368.6" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR3">Browser Fetch And</text>
+<text x="230.0" y="390.5" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR3">Auth Context Runtime</text>
+<text x="644.3" y="121.3" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR6">AGENTS UI Button</text>
+<text x="644.3" y="143.1" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR6">And DAG Rules</text>
+<text x="644.3" y="368.6" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR7">Node Test AST</text>
+<text x="644.3" y="390.5" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR7">Scanner And</text>
+<text x="644.3" y="412.3" font-size="17" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR7">Tooltip Provider</text>
+<text x="437.1" y="263.7" font-size="17" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR4">Typed API Client And</text>
+<text x="437.1" y="284.4" font-size="17" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR4">Outcome Contracts</text>
+<text x="26.0" y="230.2" font-size="17" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR1">Frontend Action</text>
+<text x="26.0" y="253.2" font-size="17" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR1">Requests And</text>
+<text x="26.0" y="276.2" font-size="17" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR1">Auth Tokens</text>
+<text x="848.3" y="80.4" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR5">Typed API Client</text>
+<text x="848.3" y="103.4" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR5">And Outcome</text>
+<text x="848.3" y="126.4" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR5">Contracts</text>
+<text x="848.3" y="230.2" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR8">Verified</text>
+<text x="848.3" y="253.2" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR8">Boundary And</text>
+<text x="848.3" y="276.2" font-size="17" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A1_AR8">UI Guardrails</text>
+</svg>

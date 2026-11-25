@@ -1,0 +1,65 @@
+{
+  "schemas": [
+    {
+      "name": "FrontendDagContract",
+      "kind": "config",
+      "fields": [
+        { "name": "layers", "type": "string[]", "notes": "Ordered topological layers: ['api-contracts', 'hooks', 'components', 'pages']" },
+        { "name": "maxPageShellLines", "type": "number", "notes": "350 lines max for src/pages/{AdminOutputs,AdminPoints,AIGenerate}.jsx" },
+        { "name": "maxLeafLines", "type": "number", "notes": "450 lines max for extracted hooks, components, and API modules" },
+        { "name": "forbidDirectFetchIn", "type": "string[]", "notes": "['src/components/**', 'src/pages/{AdminOutputs,AdminPoints,AIGenerate}.jsx']" },
+        { "name": "forbidIconTooltipNativeTitle", "type": "boolean", "notes": "true — <IconTooltipButton> must never receive a native title attribute" },
+        { "name": "immutableManifestSha256", "type": "string", "notes": "16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c (src/data/styleTestImageManifest.js)" }
+      ]
+    },
+    {
+      "name": "FrontendOutcome",
+      "kind": "json",
+      "fields": [
+        { "name": "outcome_class", "type": "string", "notes": "ok | failed | empty | not-run | indeterminate" },
+        { "name": "code", "type": "string", "notes": "Module outcome code declared in errors.md Outcome Codomain" },
+        { "name": "module", "type": "string", "notes": "A1 | A2 | A3 | A4" },
+        { "name": "message", "type": "string|null", "notes": "Traditional Chinese user-facing message sanitized via readableTraditionalChineseError" },
+        { "name": "updatedAtMs", "type": "number|null", "notes": "Monotonic freshness timestamp required when outcome_class is indeterminate" },
+        { "name": "data", "type": "any", "notes": "Normalized payload or null" }
+      ]
+    },
+    {
+      "name": "AdminOutputsFilterState",
+      "kind": "json",
+      "fields": [
+        { "name": "kind", "type": "string", "notes": "'' | image_task | render_job" },
+        { "name": "status", "type": "string", "notes": "Default 'completed'; '' | completed | failed | running" },
+        { "name": "user", "type": "string", "notes": "Optional user email/id filter" },
+        { "name": "q", "type": "string", "notes": "Free-text search over prompt/case/model" },
+        { "name": "from", "type": "string", "notes": "ISO date lower bound" },
+        { "name": "to", "type": "string", "notes": "ISO date upper bound" }
+      ]
+    },
+    {
+      "name": "AdminPointsConsoleState",
+      "kind": "json",
+      "fields": [
+        { "name": "activeTab", "type": "string", "notes": "members | costs | ip-audit" },
+        { "name": "summary", "type": "object", "notes": "{ total_members, admin_count, total_balance, total_topped_up, total_spent }" },
+        { "name": "members", "type": "object[]", "notes": "Member wallet and tier/admin rows" },
+        { "name": "transactions", "type": "object[]", "notes": "Point transaction ledger entries" },
+        { "name": "grantExpiries", "type": "object[]", "notes": "Read-only test-period grant expiry schedule" },
+        { "name": "adjustTarget", "type": "object|null", "notes": "Selected member for inline +/- adjustment panel" }
+      ]
+    },
+    {
+      "name": "AiGenerationSessionState",
+      "kind": "json",
+      "fields": [
+        { "name": "mode", "type": "string", "notes": "Top tab: 'image' | 'panorama'" },
+        { "name": "inputType", "type": "string", "notes": "Drives sub-mode: txt2img ('無圖片，純文字生成') | img2img | floorplan ('平面配置圖') | stagingMode (inpaint)" },
+        { "name": "stagingMode", "type": "boolean", "notes": "Enables StagingMaskEditor regional inpainting and maskCoverage gate" },
+        { "name": "maskCoverage", "type": "object|null", "notes": "{ ok: boolean, ratio?: number } emitted by StagingMaskEditor" },
+        { "name": "task", "type": "object|null", "notes": "Active /api/v1/ai/image-tasks record persisted under stylematch_ai_current_task_v1" },
+        { "name": "trialHistory", "type": "object[]", "notes": "Anonymous trial renders persisted under stylematch_trial_renders" },
+        { "name": "entitlement", "type": "object|null", "notes": "Download unlock entitlement status from /download-entitlement" }
+      ]
+    }
+  ]
+}

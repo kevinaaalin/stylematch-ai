@@ -1,0 +1,496 @@
+[
+  {
+    "StepNumber": 0,
+    "ModuleRef": "A0",
+    "StepType": "initial",
+    "StepAction": "S0 SPA Route Ready & Boundary Contract Initialized",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      9
+    ],
+    "LinkOutputNumber": [
+      1
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "page_route_entered"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 1,
+    "ModuleRef": "A1",
+    "StepType": "normal",
+    "StepAction": "S1 Resolve Auth Principal & Typed API Contracts (A1)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      0
+    ],
+    "LinkOutputNumber": [
+      2,
+      10
+    ],
+    "LinkOutputType": "divergence_or",
+    "Condition": [
+      "route_admin_outputs",
+      "NOT route_admin_outputs"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 2,
+    "ModuleRef": "A2",
+    "StepType": "sub_grafcet",
+    "StepAction": "S2 Operate AdminOutputs Inbox & 360 Preview (A2)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      1
+    ],
+    "LinkOutputNumber": [
+      9
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "X29_outputs_session_done"
+    ],
+    "SubGrafcet": [
+      {
+        "StepNumber": 20,
+        "ModuleRef": "A21",
+        "StepType": "initial",
+        "StepAction": "G2.0 Load Inbox Filter Query & Viewport Mode",
+        "LinkInputType": [],
+        "LinkInputNumber": [],
+        "LinkOutputNumber": [
+          21
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "outputs_fetched"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 21,
+        "ModuleRef": "A23",
+        "StepType": "normal",
+        "StepAction": "G2.1 Render Split-Pane / Accordion Output List",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          20
+        ],
+        "LinkOutputNumber": [
+          22,
+          23
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "row_expanded",
+          "NOT row_expanded"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 22,
+        "ModuleRef": "A22",
+        "StepType": "normal",
+        "StepAction": "G2.2 Priority-Fetch Authenticated Before/After Media",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          21
+        ],
+        "LinkOutputNumber": [
+          24
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "media_ready"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 23,
+        "ModuleRef": "A21",
+        "StepType": "normal",
+        "StepAction": "G2.3 Handle Filter, Pagination & Escape/Arrow Keys",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          21
+        ],
+        "LinkOutputNumber": [
+          24
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "list_action_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 24,
+        "ModuleRef": "A24",
+        "StepType": "normal",
+        "StepAction": "G2.4 Inspect Metadata & Toggle 360 Viewer",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          22,
+          23
+        ],
+        "LinkOutputNumber": [
+          29
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "=1"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 29,
+        "ModuleRef": "A21",
+        "StepType": "normal",
+        "StepAction": "G2.5 AdminOutputs View Settled",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          24
+        ],
+        "LinkOutputNumber": [],
+        "LinkOutputType": "track",
+        "Condition": [],
+        "SubGrafcet": []
+      }
+    ]
+  },
+  {
+    "StepNumber": 10,
+    "ModuleRef": "A0",
+    "StepType": "normal",
+    "StepAction": "",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      1
+    ],
+    "LinkOutputNumber": [
+      3,
+      4
+    ],
+    "LinkOutputType": "divergence_or",
+    "Condition": [
+      "route_admin_points",
+      "NOT route_admin_points"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 3,
+    "ModuleRef": "A3",
+    "StepType": "sub_grafcet",
+    "StepAction": "S3 Manage AdminPoints Console & Ledger Tabs (A3)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      10
+    ],
+    "LinkOutputNumber": [
+      8
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "X39_points_session_done"
+    ],
+    "SubGrafcet": [
+      {
+        "StepNumber": 30,
+        "ModuleRef": "A31",
+        "StepType": "initial",
+        "StepAction": "G3.0 Load Active Tab Data & Grant Expiries",
+        "LinkInputType": [],
+        "LinkInputNumber": [],
+        "LinkOutputNumber": [
+          31,
+          32
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "tab_members",
+          "NOT tab_members"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 31,
+        "ModuleRef": "A32",
+        "StepType": "normal",
+        "StepAction": "G3.1 Render Member Directory, Quick Top-Up & Role Controls",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          30
+        ],
+        "LinkOutputNumber": [
+          33
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "member_action_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 32,
+        "ModuleRef": "A34",
+        "StepType": "normal",
+        "StepAction": "G3.2 Render Usage Costs / IP Audit Subview",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          30
+        ],
+        "LinkOutputNumber": [
+          33
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "audit_tab_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 33,
+        "ModuleRef": "A33",
+        "StepType": "normal",
+        "StepAction": "G3.3 Refresh Point Transactions Ledger & Self Wallet",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          31,
+          32
+        ],
+        "LinkOutputNumber": [
+          39
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "=1"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 39,
+        "ModuleRef": "A31",
+        "StepType": "normal",
+        "StepAction": "G3.4 AdminPoints Console Settled",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          33
+        ],
+        "LinkOutputNumber": [],
+        "LinkOutputType": "track",
+        "Condition": [],
+        "SubGrafcet": []
+      }
+    ]
+  },
+  {
+    "StepNumber": 4,
+    "ModuleRef": "A4",
+    "StepType": "sub_grafcet",
+    "StepAction": "S4 Orchestrate AIGenerate 5-Mode Studio (A4)",
+    "LinkInputType": [
+      "track"
+    ],
+    "LinkInputNumber": [
+      10
+    ],
+    "LinkOutputNumber": [
+      8
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "X49_aigen_session_done"
+    ],
+    "SubGrafcet": [
+      {
+        "StepNumber": 40,
+        "ModuleRef": "A41",
+        "StepType": "initial",
+        "StepAction": "G4.0 Hydrate Session, Pricing, Health & Draft State",
+        "LinkInputType": [],
+        "LinkInputNumber": [],
+        "LinkOutputNumber": [
+          41
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "studio_ready"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 41,
+        "ModuleRef": "A42",
+        "StepType": "normal",
+        "StepAction": "G4.1 Configure 5-Mode Form & Stage Media/Mask (A42/A43)",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          40
+        ],
+        "LinkOutputNumber": [
+          42,
+          43
+        ],
+        "LinkOutputType": "divergence_or",
+        "Condition": [
+          "generation_submitted",
+          "NOT generation_submitted"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 42,
+        "ModuleRef": "A41",
+        "StepType": "normal",
+        "StepAction": "G4.2 Poll Task Status & Render Preview / 360 Canvas (A41/A44)",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          41
+        ],
+        "LinkOutputNumber": [
+          44
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "generation_settled"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 43,
+        "ModuleRef": "A44",
+        "StepType": "normal",
+        "StepAction": "G4.3 Browse Trial History or Project Revisions (A44)",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          41
+        ],
+        "LinkOutputNumber": [
+          44
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "preview_selected"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 44,
+        "ModuleRef": "A45",
+        "StepType": "normal",
+        "StepAction": "G4.4 Settle Points Unlock, Checkout & Download (A45)",
+        "LinkInputType": [
+          "convergence_or"
+        ],
+        "LinkInputNumber": [
+          42,
+          43
+        ],
+        "LinkOutputNumber": [
+          49
+        ],
+        "LinkOutputType": "track",
+        "Condition": [
+          "=1"
+        ],
+        "SubGrafcet": []
+      },
+      {
+        "StepNumber": 49,
+        "ModuleRef": "A41",
+        "StepType": "normal",
+        "StepAction": "G4.5 AIGenerate Studio Settled",
+        "LinkInputType": [
+          "track"
+        ],
+        "LinkInputNumber": [
+          44
+        ],
+        "LinkOutputNumber": [],
+        "LinkOutputType": "track",
+        "Condition": [],
+        "SubGrafcet": []
+      }
+    ]
+  },
+  {
+    "StepNumber": 8,
+    "ModuleRef": "A0",
+    "StepType": "normal",
+    "StepAction": "",
+    "LinkInputType": [
+      "convergence_or"
+    ],
+    "LinkInputNumber": [
+      3,
+      4
+    ],
+    "LinkOutputNumber": [
+      9
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "=1"
+    ],
+    "SubGrafcet": []
+  },
+  {
+    "StepNumber": 9,
+    "ModuleRef": "A1",
+    "StepType": "normal",
+    "StepAction": "S5 Verify IconTooltipButton & Outcome Telemetry (A1)",
+    "LinkInputType": [
+      "convergence_or"
+    ],
+    "LinkInputNumber": [
+      2,
+      8
+    ],
+    "LinkOutputNumber": [
+      0
+    ],
+    "LinkOutputType": "track",
+    "Condition": [
+      "cycle_ready"
+    ],
+    "SubGrafcet": []
+  }
+]

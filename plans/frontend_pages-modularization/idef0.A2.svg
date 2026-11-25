@@ -1,0 +1,87 @@
+<svg width="1195.3" height="979.2" viewBox="-124.5 -120.0 1195.3 979.2" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="black" /></marker>
+<marker id="call_arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 M 0 2 L 6 5 L 0 8" fill="none" stroke="black" stroke-width="1" /></marker>
+</defs>
+<rect x="-124.5" y="-120.0" width="1195.3" height="979.2" fill="white" />
+<rect x="130.0" y="193.8" width="220.0" height="160.0" stroke="black" fill="white" stroke-width="1.5" data-id="A21" />
+<text x="240.0" y="241.9" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A21" >A21</text>
+<text x="240.0" y="274.8" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A21" >COORDINATE</text>
+<text x="240.0" y="297.3" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A21" >INBOX QUERY AND</text>
+<text x="240.0" y="319.8" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A21" >KEYBOARD STATE</text>
+<rect x="596.3" y="193.8" width="220.0" height="160.0" stroke="black" fill="white" stroke-width="1.5" data-id="A22" />
+<text x="706.3" y="241.9" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A22" >A22</text>
+<text x="706.3" y="274.8" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A22" >QUEUE AND DISPLAY</text>
+<text x="706.3" y="297.3" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A22" >AUTHENTICATED</text>
+<text x="706.3" y="319.8" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A22" >MEDIA</text>
+<rect x="130.0" y="563.4" width="220.0" height="160.0" stroke="black" fill="white" stroke-width="1.5" data-id="A23" />
+<text x="240.0" y="611.5" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A23" >A23</text>
+<text x="240.0" y="644.4" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A23" >RENDER OUTPUT</text>
+<text x="240.0" y="666.9" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A23" >FILTER BAR</text>
+<text x="240.0" y="689.4" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A23" >AND BROWSER</text>
+<rect x="596.3" y="563.4" width="220.0" height="160.0" stroke="black" fill="white" stroke-width="1.5" data-id="A24" />
+<text x="706.3" y="611.5" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A24" >A24</text>
+<text x="706.3" y="644.4" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A24" >INSPECT OUTPUT</text>
+<text x="706.3" y="666.9" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A24" >TELEMETRY AND</text>
+<text x="706.3" y="689.4" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A24" >360 PREVIEW</text>
+<rect x="80.0" y="90.0" width="786.3" height="759.2" stroke="black" fill="none" stroke-width="2" />
+<rect x="313.1" y="-110.0" width="320.0" height="110.0" stroke="black" fill="white" stroke-width="1.5" data-id="A2" />
+<text x="473.1" y="-75.6" text-anchor="middle" font-size="16" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A2" >A2</text>
+<text x="473.1" y="-42.8" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A2" >ADMIN OUTPUTS</text>
+<text x="473.1" y="-20.3" text-anchor="middle" font-size="18" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A2" >INBOX DECOMPOSITION</text>
+<line x1="313.1" y1="-110.0" x2="80.0" y2="90.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<line x1="633.1" y1="-110.0" x2="866.3" y2="90.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<path d="M 350.0 273.8 L 596.3 273.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR4" data-waypoints="350.0,273.8 596.3,273.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 30.0 273.8 L 130.0 273.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR1" data-waypoints="30.0,273.8 130.0,273.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 240.0 158.0 L 240.0 193.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR2" data-waypoints="240.0,158.0 240.0,193.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 240.0 389.6 L 240.0 353.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR3" data-waypoints="240.0,389.6 240.0,353.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 706.3 158.0 L 706.3 193.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR9" data-waypoints="706.3,158.0 706.3,193.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 706.3 389.6 L 706.3 353.8" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR10" data-waypoints="706.3,389.6 706.3,353.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 240.0 527.6 L 240.0 563.4" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR11" data-waypoints="240.0,527.6 240.0,563.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 240.0 759.2 L 240.0 723.4" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR12" data-waypoints="240.0,759.2 240.0,723.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 706.3 527.6 L 706.3 563.4" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR13" data-waypoints="706.3,527.6 706.3,563.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 706.3 759.2 L 706.3 723.4" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR14" data-waypoints="706.3,759.2 706.3,723.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 350.0 643.4 L 463.1 643.4 Q 473.1 643.4 473.1 633.4 L 473.1 457.6 Q 473.1 447.6 483.1 447.6 L 916.3 447.6" stroke="black" stroke-width="1.2" data-arrow-id="A2_AR15" data-waypoints="350.0,643.4 473.1,643.4 473.1,447.6 916.3,447.6" marker-end="url(#arrow)" fill="none" />
+<line x1="100.0" y1="683.4" x2="130.0" y2="683.4" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR5" marker-end="url(#arrow)" />
+<line x1="816.3" y1="273.8" x2="846.3" y2="273.8" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR6" />
+<line x1="100.0" y1="603.4" x2="130.0" y2="603.4" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR6" marker-end="url(#arrow)" />
+<line x1="566.3" y1="643.4" x2="596.3" y2="643.4" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR7" marker-end="url(#arrow)" />
+<line x1="816.3" y1="643.4" x2="846.3" y2="643.4" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR8" />
+<line x1="100.0" y1="643.4" x2="130.0" y2="643.4" stroke="black" stroke-width="1.5" data-flying-arrow="A2_AR8" marker-end="url(#arrow)" />
+<text x="240.0" y="123.7" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR2">Admin Role Gate</text>
+<text x="240.0" y="146.9" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR2">And Keyboard Rules</text>
+<text x="240.0" y="413.6" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR3">React Inbox Hooks</text>
+<text x="240.0" y="436.7" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR3">And API Client</text>
+<text x="706.3" y="123.7" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR9">Bearer Header And</text>
+<text x="706.3" y="146.9" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR9">Concurrency Limit</text>
+<text x="706.3" y="413.6" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR10">Priority Image</text>
+<text x="706.3" y="436.7" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR10">Fetch Queue</text>
+<text x="240.0" y="493.3" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR11">AGENTS UI Button And</text>
+<text x="240.0" y="516.5" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR11">Split Layout Rules</text>
+<text x="240.0" y="783.2" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR12">Inbox Browser</text>
+<text x="240.0" y="806.3" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR12">Presentational</text>
+<text x="240.0" y="829.5" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR12">Components</text>
+<text x="706.3" y="470.2" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR13">Safe Scalar</text>
+<text x="706.3" y="493.3" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR13">Serialization</text>
+<text x="706.3" y="516.5" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR13">Invariants</text>
+<text x="706.3" y="783.2" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR14">Metadata Formatters</text>
+<text x="706.3" y="806.3" font-size="18" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR14">And 360 Viewer</text>
+<text x="473.1" y="267.4" font-size="18" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR4">Paged Output Items And</text>
+<text x="473.1" y="289.2" font-size="18" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR4">Active Selection(p1)</text>
+<text x="26.0" y="253.4" font-size="18" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR1">Filter Criteria</text>
+<text x="26.0" y="277.4" font-size="18" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR1">And Admin</text>
+<text x="26.0" y="301.4" font-size="18" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR1">Navigation Events</text>
+<text x="920.3" y="427.2" font-size="18" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR15">Rendered</text>
+<text x="920.3" y="451.2" font-size="18" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR15">AdminOutputs</text>
+<text x="920.3" y="475.2" font-size="18" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A2_AR15">Inbox Workspace</text>
+<text x="102.0" y="703.4" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+<text x="852.3" y="257.1" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >Authenticated</text>
+<text x="852.3" y="280.2" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >Output Image</text>
+<text x="852.3" y="303.4" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >Panels(p2)</text>
+<text x="102.0" y="623.4" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p2)</text>
+<text x="519.1" y="649.8" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p2)</text>
+<text x="852.3" y="626.7" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >A24-A23</text>
+<text x="852.3" y="649.8" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >Formatted Output</text>
+<text x="852.3" y="673.0" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >Inspector Body</text>
+<text x="102.0" y="663.4" font-size="18" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >A24-A23</text>
+</svg>

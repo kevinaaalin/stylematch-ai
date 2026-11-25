@@ -1,0 +1,74 @@
+<svg width="1097.0" height="767.2" viewBox="-108.5 -120.0 1097.0 767.2" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="black" /></marker>
+<marker id="call_arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 M 0 2 L 6 5 L 0 8" fill="none" stroke="black" stroke-width="1" /></marker>
+</defs>
+<rect x="-108.5" y="-120.0" width="1097.0" height="767.2" fill="white" />
+<rect x="130.0" y="181.8" width="200.0" height="100.0" stroke="black" fill="white" stroke-width="1.5" data-id="A31" />
+<text x="230.0" y="214.4" text-anchor="middle" font-size="12" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A31" >A31</text>
+<text x="230.0" y="241.6" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A31" >COORDINATE CONSOLE</text>
+<text x="230.0" y="259.1" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A31" >STATE AND MUTATIONS</text>
+<rect x="550.0" y="181.8" width="200.0" height="100.0" stroke="black" fill="white" stroke-width="1.5" data-id="A32" />
+<text x="650.0" y="214.4" text-anchor="middle" font-size="12" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A32" >A32</text>
+<text x="650.0" y="241.6" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A32" >ADMINISTER MEMBER</text>
+<text x="650.0" y="259.1" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A32" >WALLETS AND EXPIRIES</text>
+<rect x="130.0" y="445.4" width="200.0" height="100.0" stroke="black" fill="white" stroke-width="1.5" data-id="A33" />
+<text x="230.0" y="478.0" text-anchor="middle" font-size="12" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A33" >A33</text>
+<text x="230.0" y="505.2" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A33" >DISPLAY POINT</text>
+<text x="230.0" y="522.7" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A33" >TRANSACTIONS LEDGER</text>
+<rect x="550.0" y="445.4" width="200.0" height="100.0" stroke="black" fill="white" stroke-width="1.5" data-id="A34" />
+<text x="650.0" y="478.0" text-anchor="middle" font-size="12" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A34" >A34</text>
+<text x="650.0" y="505.2" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A34" >INSPECT USAGE</text>
+<text x="650.0" y="522.7" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A34" >COSTS AND IP AUDIT</text>
+<rect x="80.0" y="90.0" width="720.0" height="547.2" stroke="black" fill="none" stroke-width="2" />
+<rect x="236.0" y="-110.0" width="408.0" height="110.0" stroke="black" fill="white" stroke-width="1.5" data-id="A3" />
+<text x="440.0" y="-63.6" text-anchor="middle" font-size="12" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A3" >A3</text>
+<text x="440.0" y="-36.5" text-anchor="middle" font-size="14" font-weight="bold" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-id="A3" >ADMIN POINTS AND AUDIT CONSOLE DECOMPOSITION</text>
+<line x1="236.0" y1="-110.0" x2="80.0" y2="90.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<line x1="644.0" y1="-110.0" x2="800.0" y2="90.0" stroke="red" stroke-dasharray="5,5" stroke-width="1.0" opacity="0.6" />
+<path d="M 330.0 231.8 L 550.0 231.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR4" data-waypoints="330.0,231.8 550.0,231.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 30.0 231.8 L 130.0 231.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR1" data-waypoints="30.0,231.8 130.0,231.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 146.0 L 230.0 181.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR2" data-waypoints="230.0,146.0 230.0,181.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 317.6 L 230.0 281.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR3" data-waypoints="230.0,317.6 230.0,281.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 650.0 146.0 L 650.0 181.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR7" data-waypoints="650.0,146.0 650.0,181.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 650.0 317.6 L 650.0 281.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR8" data-waypoints="650.0,317.6 650.0,281.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 750.0 231.8 L 850.0 231.8" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR9" data-waypoints="750.0,231.8 850.0,231.8" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 409.6 L 230.0 445.4" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR10" data-waypoints="230.0,409.6 230.0,445.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 230.0 581.2 L 230.0 545.4" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR11" data-waypoints="230.0,581.2 230.0,545.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 330.0 495.4 L 430.0 495.4 Q 440.0 495.4 440.0 485.4 L 440.0 373.6 Q 440.0 363.6 450.0 363.6 L 850.0 363.6" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR12" data-waypoints="330.0,495.4 440.0,495.4 440.0,363.6 850.0,363.6" marker-end="url(#arrow)" fill="none" />
+<path d="M 650.0 409.6 L 650.0 445.4" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR13" data-waypoints="650.0,409.6 650.0,445.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 650.0 581.2 L 650.0 545.4" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR14" data-waypoints="650.0,581.2 650.0,545.4" marker-end="url(#arrow)" fill="none" />
+<path d="M 750.0 495.4 L 850.0 495.4" stroke="black" stroke-width="1.2" data-arrow-id="A3_AR15" data-waypoints="750.0,495.4 850.0,495.4" marker-end="url(#arrow)" fill="none" />
+<line x1="100.0" y1="495.4" x2="130.0" y2="495.4" stroke="black" stroke-width="1.5" data-flying-arrow="A3_AR5" marker-end="url(#arrow)" />
+<line x1="520.0" y1="495.4" x2="550.0" y2="495.4" stroke="black" stroke-width="1.5" data-flying-arrow="A3_AR6" marker-end="url(#arrow)" />
+<text x="230.0" y="118.0" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR2">Admin Role Gate And</text>
+<text x="230.0" y="136.0" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR2">Points Ledger Invariants</text>
+<text x="230.0" y="337.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR3">Console State Hook</text>
+<text x="230.0" y="355.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR3">And Admin Points API</text>
+<text x="650.0" y="118.0" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR7">Grant Expiry Policy</text>
+<text x="650.0" y="136.0" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR7">And Role Permissions</text>
+<text x="650.0" y="337.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR8">Member Directory</text>
+<text x="650.0" y="355.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR8">And Topup Cards</text>
+<text x="230.0" y="381.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR10">Transaction Type</text>
+<text x="230.0" y="399.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR10">Taxonomy Rules</text>
+<text x="230.0" y="601.2" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR11">Transactions Ledger</text>
+<text x="230.0" y="619.2" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR11">Table Component</text>
+<text x="650.0" y="381.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR13">IP Cap Audit And Cost</text>
+<text x="650.0" y="399.6" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR13">Aggregation Rules</text>
+<text x="650.0" y="601.2" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR14">Usage Costs And IP</text>
+<text x="650.0" y="619.2" font-size="14" text-anchor="middle" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR14">Audit Tab Components</text>
+<text x="440.0" y="226.8" font-size="14" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR4">Synced Members Expiries</text>
+<text x="440.0" y="243.8" font-size="14" font-weight="bold" fill="black" text-anchor="middle" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR4">And Mutation Handlers(p1)</text>
+<text x="26.0" y="214.6" font-size="14" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR1">Admin Tab Selection</text>
+<text x="26.0" y="234.6" font-size="14" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR1">Search And</text>
+<text x="26.0" y="254.6" font-size="14" text-anchor="end" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR1">Topup Payloads</text>
+<text x="854.0" y="224.6" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR9">Updated Member</text>
+<text x="854.0" y="244.6" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR9">Wallet Console View</text>
+<text x="854.0" y="356.4" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR12">Filtered Point</text>
+<text x="854.0" y="376.4" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR12">Transactions View</text>
+<text x="854.0" y="488.2" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR15">Usage Cost And</text>
+<text x="854.0" y="508.2" font-size="14" text-anchor="start" font-weight="bold" fill="black" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" data-arrow-id="A3_AR15">IP Audit Reports</text>
+<path d="M 100.00 495.40 C 80.66 495.40 80.66 527.40 61.32 527.40" stroke="black" stroke-width="0.6" class="flying-label-leader" fill="none" />
+<text x="38.0" y="541.4" font-size="14" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+<text x="482.0" y="500.4" font-size="14" font-family="'Times New Roman', 'BiauKai', 'DFKai-SB', '標楷體', 'KaiTi', serif" text-anchor="start" >(p1)</text>
+</svg>

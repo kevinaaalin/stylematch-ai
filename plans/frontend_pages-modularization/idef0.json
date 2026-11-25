@@ -1,0 +1,935 @@
+{
+  "diagram_title": "StyleMatch AI Frontend Pages Modularization Architecture",
+  "node_reference": "A0",
+  "activities": [
+    {
+      "id": "A1",
+      "title": "Provide Shared Frontend API And Guardrails",
+      "description": "Encapsulate typed REST API clients, outcome contracts, IconTooltipButton convention, and static frontend DAG boundary enforcement.",
+      "modules": [
+        {
+          "path": "src/api/frontendApiFacade.js",
+          "responsibility": "Facade exporting typed API clients for AdminOutputs, AdminPoints, and AIGenerate without exposing raw fetch inside components.",
+          "facade": true,
+          "max_lines": 300,
+          "exports": ["adminOutputsApi", "adminPointsApi", "aiGenerateApi"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "Shared Frontend API And Guardrails",
+        "node_reference": "A1",
+        "activities": [
+          {
+            "id": "A11",
+            "title": "Resolve Typed Backend API Contracts",
+            "description": "Centralize fetch transport, memberAuthHeaders, Idempotency-Key headers, and discriminated UI outcome normalization.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/api/adminOutputsApi.js",
+                "responsibility": "Typed client for /api/v1/admin/outputs listing and authenticated image/thumbnail blob retrieval.",
+                "max_lines": 250,
+                "exports": ["listAdminOutputs", "fetchAdminOutputBlobUrl"]
+              },
+              {
+                "path": "src/api/adminPointsApi.js",
+                "responsibility": "Typed client for admin members, point top-up/adjustments, transactions, usage-costs, ip-audit, and grant expiries.",
+                "max_lines": 300,
+                "exports": ["fetchAdminConsoleData", "fetchUsageCosts", "fetchIpAudit", "fetchGrantExpiries", "submitMemberTopup", "updateMemberRole"]
+              },
+              {
+                "path": "src/api/aiGenerateApi.js",
+                "responsibility": "Typed client for AI health, direction schema, videomcp capabilities/mask-suggestions/renders, image-tasks, and checkout.",
+                "max_lines": 350,
+                "exports": ["fetchAiCapabilitiesAndHealth", "createAndPollImageTask", "createAndPollTrialRender", "requestMaskSuggestions", "unlockOrCheckoutTask", "downloadAiTaskOutput"]
+              },
+              {
+                "path": "src/contracts/frontendOutcomeContracts.js",
+                "responsibility": "Canonical 5-way frontend outcome codomain helpers and Traditional Chinese error sanitization.",
+                "max_lines": 250,
+                "exports": ["createOutcome", "readableTraditionalChineseError"]
+              }
+            ]
+          },
+          {
+            "id": "A12",
+            "title": "Enforce UI Button And DAG Boundaries",
+            "description": "Enforce IconTooltipButton icon-only tooltip rules, DAG import ordering, LOC ceilings, and immutable manifest SHA-256 baseline.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/IconTooltipButton.jsx",
+                "responsibility": "Existing portaled icon-only tooltip button enforcing aria-label, disabled wrapper layout forwarding, and zero native title.",
+                "max_lines": 250,
+                "depends_on": ["A11"],
+                "exports": ["IconTooltipProvider", "IconTooltipButton"]
+              },
+              {
+                "path": "scripts/test-frontend-architecture-boundaries.mjs",
+                "responsibility": "Automated Slice 0 static guard verifying frontend DAG, <=350 LOC page shells, <=450 LOC leaves, zero component fetch(), and zero native title on IconTooltipButton.",
+                "max_lines": 450,
+                "depends_on": ["A11"],
+                "exports": ["analyzeFrontendBoundaries"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A1_AR1",
+            "source": "EXTERNAL",
+            "target": "A11:input",
+            "type": "input",
+            "label": "Frontend Action Requests And Auth Tokens"
+          },
+          {
+            "id": "A1_AR2",
+            "source": "EXTERNAL",
+            "target": "A11:control",
+            "type": "control",
+            "label": "Phase 1 Stabilized Backend API Schemas"
+          },
+          {
+            "id": "A1_AR3",
+            "source": "EXTERNAL",
+            "target": "A11:mechanism",
+            "type": "mechanism",
+            "label": "Browser Fetch And Auth Context Runtime"
+          },
+          {
+            "id": "A1_AR4",
+            "source": "A11:output",
+            "target": "A12:input",
+            "type": "input",
+            "label": "Typed API Client And Outcome Contracts"
+          },
+          {
+            "id": "A1_AR5",
+            "source": "A11:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Typed API Client And Outcome Contracts"
+          },
+          {
+            "id": "A1_AR6",
+            "source": "EXTERNAL",
+            "target": "A12:control",
+            "type": "control",
+            "label": "AGENTS UI Button And DAG Rules"
+          },
+          {
+            "id": "A1_AR7",
+            "source": "EXTERNAL",
+            "target": "A12:mechanism",
+            "type": "mechanism",
+            "label": "Node Test AST Scanner And Tooltip Provider"
+          },
+          {
+            "id": "A1_AR8",
+            "source": "A12:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Verified Boundary And UI Guardrails"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A2",
+      "title": "Operate Admin Outputs Inbox",
+      "description": "Decompose AdminOutputs.jsx (926 LOC) into a <=350 LOC shell, inbox/media-queue hooks, filter/list browser, and metadata/360 inspector.",
+      "modules": [
+        {
+          "path": "src/pages/AdminOutputs.jsx",
+          "responsibility": "Thin <=350 LOC page shell wiring auth gate, AdminOutputsFilterBar, AdminOutputsBrowser, and keyboard inbox hook.",
+          "facade": true,
+          "max_lines": 350,
+          "depends_on": ["A1"],
+          "exports": ["default", "useIsDesktop", "DEFAULT_ADMIN_OUTPUTS_FILTERS", "refundSummary", "featureLabel", "isPanorama360Item", "formatGpuHardware", "toDisplayText", "MessageBody", "InboxRow", "AdminOutputsBrowser", "AdminOutputsFilterBar"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "Admin Outputs Inbox Decomposition",
+        "node_reference": "A2",
+        "activities": [
+          {
+            "id": "A21",
+            "title": "Coordinate Inbox Query And Keyboard State",
+            "description": "Manage filter state, cursor pagination, desktop split-pane media query, scroll restoration, and Escape/ArrowLeft/ArrowRight navigation.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/hooks/admin-outputs/useAdminOutputsInbox.js",
+                "responsibility": "State hook for admin outputs loading, cursor append, expanded/read tracking, and Escape/Arrow keyboard navigation.",
+                "max_lines": 350,
+                "exports": ["DEFAULT_ADMIN_OUTPUTS_FILTERS", "useAdminOutputsInbox"]
+              },
+              {
+                "path": "src/hooks/admin-outputs/useIsDesktop.js",
+                "responsibility": "Responsive desktop split-pane matchMedia hook and container scroll helper.",
+                "max_lines": 120,
+                "exports": ["useIsDesktop", "scrollRowIntoContainer"]
+              }
+            ]
+          },
+          {
+            "id": "A22",
+            "title": "Queue And Display Authenticated Media",
+            "description": "Throttle authenticated image/thumbnail blob fetches with priority preview queue and render Before/After panels with IconTooltipButton.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/hooks/admin-outputs/adminOutputsImageQueue.js",
+                "responsibility": "Bounded-concurrency priority queue fetching admin output blobs and releasing object URLs cleanly.",
+                "max_lines": 200,
+                "depends_on": ["A21"],
+                "exports": ["enqueueImageFetch", "loadPriorityAdminImage", "openAdminImageInNewTab"]
+              },
+              {
+                "path": "src/components/admin-outputs/AuthImagePanel.jsx",
+                "responsibility": "Lazy-intersecting authenticated image renderer and Before/After ImagePanel with IconTooltipButton.",
+                "max_lines": 200,
+                "depends_on": ["A21"],
+                "exports": ["AuthImage", "ImagePanel"]
+              }
+            ]
+          },
+          {
+            "id": "A23",
+            "title": "Render Output Filter Bar And Browser",
+            "description": "Render kind/status/date/user search filter bar and desktop split-pane or mobile accordion inbox rows.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/admin-outputs/AdminOutputsFilterBar.jsx",
+                "responsibility": "Search/filter toolbar using IconTooltipButton for refresh and clear-filters controls.",
+                "max_lines": 220,
+                "depends_on": ["A21"],
+                "exports": ["AdminOutputsFilterBar"]
+              },
+              {
+                "path": "src/components/admin-outputs/InboxRow.jsx",
+                "responsibility": "Single output inbox row displaying thumbnail, member, feature badge, refund badge, and timestamp.",
+                "max_lines": 200,
+                "depends_on": ["A22"],
+                "exports": ["InboxRow"]
+              },
+              {
+                "path": "src/components/admin-outputs/AdminOutputsBrowser.jsx",
+                "responsibility": "Responsive split-pane desktop preview + mobile accordion list wrapping InboxRow and MessageBody.",
+                "max_lines": 250,
+                "depends_on": ["A21", "A24"],
+                "exports": ["AdminOutputsBrowser"]
+              }
+            ]
+          },
+          {
+            "id": "A24",
+            "title": "Inspect Output Telemetry And 360 Preview",
+            "description": "Format object-safe provider/GPU/parity/stage_renders telemetry and toggle flat vs AdminPanorama360Viewer inspection.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/admin-outputs/outputFormatters.js",
+                "responsibility": "Pure formatters for gpu_hardware, toDisplayText, refundSummary, featureLabel, Taipei timestamps, and 360 detection.",
+                "max_lines": 220,
+                "exports": ["refundSummary", "featureLabel", "isPanorama360Item", "formatGpuHardware", "toDisplayText", "formatTaipei", "relativeTime", "senderName"]
+              },
+              {
+                "path": "src/components/admin-outputs/OutputMessageBody.jsx",
+                "responsibility": "Expanded output detail panel with collapsible technical dl, ComfyUI parity metadata, Prev/Next IconTooltipButton nav, and 360 toggle.",
+                "max_lines": 380,
+                "depends_on": ["A22"],
+                "exports": ["MessageBody", "MetaRow"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A2_AR1",
+            "source": "EXTERNAL",
+            "target": "A21:input",
+            "type": "input",
+            "label": "Filter Criteria And Admin Navigation Events"
+          },
+          {
+            "id": "A2_AR2",
+            "source": "EXTERNAL",
+            "target": "A21:control",
+            "type": "control",
+            "label": "Admin Role Gate And Keyboard Rules"
+          },
+          {
+            "id": "A2_AR3",
+            "source": "EXTERNAL",
+            "target": "A21:mechanism",
+            "type": "mechanism",
+            "label": "React Inbox Hooks And API Client"
+          },
+          {
+            "id": "A2_AR4",
+            "source": "A21:output",
+            "target": "A22:input",
+            "type": "input",
+            "label": "Paged Output Items And Active Selection"
+          },
+          {
+            "id": "A2_AR5",
+            "source": "A21:output",
+            "target": "A23:input",
+            "type": "input",
+            "label": "Paged Output Items And Active Selection"
+          },
+          {
+            "id": "A2_AR6",
+            "source": "A22:output",
+            "target": "A23:input",
+            "type": "input",
+            "label": "Authenticated Output Image Panels"
+          },
+          {
+            "id": "A2_AR7",
+            "source": "A22:output",
+            "target": "A24:input",
+            "type": "input",
+            "label": "Authenticated Output Image Panels"
+          },
+          {
+            "id": "A2_AR8",
+            "source": "A24:output",
+            "target": "A23:input",
+            "type": "input",
+            "label": "Formatted Output Inspector Body"
+          },
+          {
+            "id": "A2_AR9",
+            "source": "EXTERNAL",
+            "target": "A22:control",
+            "type": "control",
+            "label": "Bearer Header And Concurrency Limit"
+          },
+          {
+            "id": "A2_AR10",
+            "source": "EXTERNAL",
+            "target": "A22:mechanism",
+            "type": "mechanism",
+            "label": "Priority Image Fetch Queue"
+          },
+          {
+            "id": "A2_AR11",
+            "source": "EXTERNAL",
+            "target": "A23:control",
+            "type": "control",
+            "label": "AGENTS UI Button And Split Layout Rules"
+          },
+          {
+            "id": "A2_AR12",
+            "source": "EXTERNAL",
+            "target": "A23:mechanism",
+            "type": "mechanism",
+            "label": "Inbox Browser Presentational Components"
+          },
+          {
+            "id": "A2_AR13",
+            "source": "EXTERNAL",
+            "target": "A24:control",
+            "type": "control",
+            "label": "Safe Scalar Serialization Invariants"
+          },
+          {
+            "id": "A2_AR14",
+            "source": "EXTERNAL",
+            "target": "A24:mechanism",
+            "type": "mechanism",
+            "label": "Metadata Formatters And 360 Viewer"
+          },
+          {
+            "id": "A2_AR15",
+            "source": "A23:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Rendered AdminOutputs Inbox Workspace"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A3",
+      "title": "Manage Admin Points And Audit Console",
+      "description": "Decompose AdminPoints.jsx (1,311 LOC) into a <=350 LOC shell, console state hook, wallet/top-up/expiry cards, ledger, and cost/IP audit tabs.",
+      "modules": [
+        {
+          "path": "src/pages/AdminPoints.jsx",
+          "responsibility": "Thin <=350 LOC page shell wiring admin gate, summary KPI strip, lazy tabs, and notice banner.",
+          "facade": true,
+          "max_lines": 350,
+          "depends_on": ["A1"],
+          "exports": ["default"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "Admin Points And Audit Console Decomposition",
+        "node_reference": "A3",
+        "activities": [
+          {
+            "id": "A31",
+            "title": "Coordinate Console State And Mutations",
+            "description": "Manage tab-lazy fetching for members/transactions/usage-costs/ip-audit/grant-expiries, top-up/adjust submits, and role updates.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/hooks/admin-points/useAdminPointsConsole.js",
+                "responsibility": "Consolidated state and async mutation hook for AdminPoints tabs, top-up/adjustment forms, and self-wallet refresh.",
+                "max_lines": 350,
+                "exports": ["useAdminPointsConsole"]
+              },
+              {
+                "path": "src/components/admin-points/adminPointsFormatters.js",
+                "responsibility": "Pure formatters and label maps (TX_TYPE_LABELS, FEATURE_LABELS, BONUS_STATUS_META, IP_EVENT_LABELS, ROLE_OPTIONS, fmtInt/Num/Date).",
+                "max_lines": 180,
+                "exports": ["TX_TYPE_LABELS", "FEATURE_LABELS", "BONUS_STATUS_META", "IP_EVENT_LABELS", "ROLE_OPTIONS", "fmtInt", "fmtNum", "fmtDateTime", "fmtDateOnly"]
+              }
+            ]
+          },
+          {
+            "id": "A32",
+            "title": "Administer Member Wallets And Expiries",
+            "description": "Render test-period grant expiries banner, quick email top-up card, custom +/- adjustment panel, and member role/quick-topup table.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/admin-points/GrantExpiriesBanner.jsx",
+                "responsibility": "Read-only test-period grant expiry schedule display with error fallback.",
+                "max_lines": 120,
+                "depends_on": ["A31"],
+                "exports": ["GrantExpiriesBanner"]
+              },
+              {
+                "path": "src/components/admin-points/QuickTopupAndAdjustCards.jsx",
+                "responsibility": "Quick top-up by email card and inline custom point adjustment panel.",
+                "max_lines": 220,
+                "depends_on": ["A31"],
+                "exports": ["QuickTopupCard", "PointAdjustmentPanel"]
+              },
+              {
+                "path": "src/components/admin-points/MemberWalletDirectory.jsx",
+                "responsibility": "Searchable member wallet directory with +50/+100/+500 quick top-ups, tier selector, and admin toggle.",
+                "max_lines": 260,
+                "depends_on": ["A31"],
+                "exports": ["MemberWalletDirectory"]
+              }
+            ]
+          },
+          {
+            "id": "A33",
+            "title": "Display Point Transactions Ledger",
+            "description": "Render filterable member point transaction history with delta badges and reference identifiers.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/admin-points/PointTransactionsLedger.jsx",
+                "responsibility": "Point transactions table with tx_type filter and formatted delta/balance columns.",
+                "max_lines": 180,
+                "depends_on": ["A31"],
+                "exports": ["PointTransactionsLedger"]
+              }
+            ]
+          },
+          {
+            "id": "A34",
+            "title": "Inspect Usage Costs And IP Audit",
+            "description": "Render Token/GPU usage cost analytics tab and IP multi-account bonus cap audit tab with manual supplement jump.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/admin-points/UsageCostsTab.jsx",
+                "responsibility": "Token and GPU compute usage cost breakdown by provider/model/feature.",
+                "max_lines": 260,
+                "depends_on": ["A31"],
+                "exports": ["UsageCostsTab"]
+              },
+              {
+                "path": "src/components/admin-points/IpAuditTab.jsx",
+                "responsibility": "IP multi-account audit, blocked bonus events, and one-click manual supplement callback.",
+                "max_lines": 280,
+                "depends_on": ["A31"],
+                "exports": ["IpAuditTab"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A3_AR1",
+            "source": "EXTERNAL",
+            "target": "A31:input",
+            "type": "input",
+            "label": "Admin Tab Selection Search And Topup Payloads"
+          },
+          {
+            "id": "A3_AR2",
+            "source": "EXTERNAL",
+            "target": "A31:control",
+            "type": "control",
+            "label": "Admin Role Gate And Points Ledger Invariants"
+          },
+          {
+            "id": "A3_AR3",
+            "source": "EXTERNAL",
+            "target": "A31:mechanism",
+            "type": "mechanism",
+            "label": "Console State Hook And Admin Points API"
+          },
+          {
+            "id": "A3_AR4",
+            "source": "A31:output",
+            "target": "A32:input",
+            "type": "input",
+            "label": "Synced Members Expiries And Mutation Handlers"
+          },
+          {
+            "id": "A3_AR5",
+            "source": "A31:output",
+            "target": "A33:input",
+            "type": "input",
+            "label": "Synced Members Expiries And Mutation Handlers"
+          },
+          {
+            "id": "A3_AR6",
+            "source": "A31:output",
+            "target": "A34:input",
+            "type": "input",
+            "label": "Synced Members Expiries And Mutation Handlers"
+          },
+          {
+            "id": "A3_AR7",
+            "source": "EXTERNAL",
+            "target": "A32:control",
+            "type": "control",
+            "label": "Grant Expiry Policy And Role Permissions"
+          },
+          {
+            "id": "A3_AR8",
+            "source": "EXTERNAL",
+            "target": "A32:mechanism",
+            "type": "mechanism",
+            "label": "Member Directory And Topup Cards"
+          },
+          {
+            "id": "A3_AR9",
+            "source": "A32:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Updated Member Wallet Console View"
+          },
+          {
+            "id": "A3_AR10",
+            "source": "EXTERNAL",
+            "target": "A33:control",
+            "type": "control",
+            "label": "Transaction Type Taxonomy Rules"
+          },
+          {
+            "id": "A3_AR11",
+            "source": "EXTERNAL",
+            "target": "A33:mechanism",
+            "type": "mechanism",
+            "label": "Transactions Ledger Table Component"
+          },
+          {
+            "id": "A3_AR12",
+            "source": "A33:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Filtered Point Transactions View"
+          },
+          {
+            "id": "A3_AR13",
+            "source": "EXTERNAL",
+            "target": "A34:control",
+            "type": "control",
+            "label": "IP Cap Audit And Cost Aggregation Rules"
+          },
+          {
+            "id": "A3_AR14",
+            "source": "EXTERNAL",
+            "target": "A34:mechanism",
+            "type": "mechanism",
+            "label": "Usage Costs And IP Audit Tab Components"
+          },
+          {
+            "id": "A3_AR15",
+            "source": "A34:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Usage Cost And IP Audit Reports"
+          }
+        ]
+      }
+    },
+    {
+      "id": "A4",
+      "title": "Orchestrate AI Generation Studio",
+      "description": "Decompose AIGenerate.jsx (2,022 LOC) into a <=350 LOC shell, session/polling hooks, 5-mode form panels, media/mask stage, preview canvas, and entitlement bar.",
+      "modules": [
+        {
+          "path": "src/pages/AIGenerate.jsx",
+          "responsibility": "Thin <=350 LOC page shell composing AIGenerate session hook, left form tabs, right preview card, and settlement bar.",
+          "facade": true,
+          "max_lines": 350,
+          "depends_on": ["A1"],
+          "exports": ["default"]
+        }
+      ],
+      "decomposition": {
+        "diagram_title": "AI Generation Studio Decomposition",
+        "node_reference": "A4",
+        "activities": [
+          {
+            "id": "A41",
+            "title": "Manage Generation Session And Polling",
+            "description": "Coordinate project/room/style context, active task recovery, trial history persistence, health/pricing sync, and job polling.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/hooks/ai-generate/useAiGenerationSession.js",
+                "responsibility": "Studio form state, localStore project/media derivation, trialHistory persistence, and pricing/health bootstrap.",
+                "max_lines": 400,
+                "exports": ["useAiGenerationSession", "AI_TASK_SESSION_KEY"]
+              },
+              {
+                "path": "src/hooks/ai-generate/useGenerationPolling.js",
+                "responsibility": "Async task/trial render submission, GRAFCET polling loop, and entitlement refresh callbacks.",
+                "max_lines": 420,
+                "exports": ["useGenerationPolling"]
+              },
+              {
+                "path": "src/components/ai-generate/aiGeneratePresets.js",
+                "responsibility": "Pure presets, prompt builders, roomMediaKeys, and project media/requirement selectors.",
+                "max_lines": 250,
+                "exports": ["stylePresets", "roomPresets", "inputTypeOptions", "creativeModeOptions", "lightingOptions", "materialOptions", "colorOptions", "panoramaCaptureDirections", "proposalImagesFor", "collectProjectMedia", "projectRequirements", "buildResolvedPrompt"]
+              }
+            ]
+          },
+          {
+            "id": "A42",
+            "title": "Author Five-Mode Generation Inputs",
+            "description": "Render top-level mode tabs (image vs panorama) and form controls covering txt2img, img2img, inpaint staging, floorplan, and 360 cubemap.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/ai-generate/GenerationModeForm.jsx",
+                "responsibility": "Mode selector tabs, style/space/lighting/material/color controls, and prompt/negative-prompt panels.",
+                "max_lines": 380,
+                "depends_on": ["A41"],
+                "exports": ["GenerationModeForm", "StatusPill"]
+              },
+              {
+                "path": "src/components/ai-generate/PanoramaDirectionsForm.jsx",
+                "responsibility": "360 panorama capture confirmation, 4-direction source slots, floorplan upload, and room dimension inputs.",
+                "max_lines": 300,
+                "depends_on": ["A41"],
+                "exports": ["PanoramaDirectionsForm"]
+              }
+            ]
+          },
+          {
+            "id": "A43",
+            "title": "Stage Source Media And Masks",
+            "description": "Handle image/PDF upload, showcase/project media selection, automated mask suggestions, and StagingMaskEditor mask coverage gating.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/ai-generate/SourceMediaStagePanel.jsx",
+                "responsibility": "UploadField, sample living-room loader, project photo picker, text-only toggle, and mask suggestion trigger.",
+                "max_lines": 340,
+                "depends_on": ["A41"],
+                "exports": ["SourceMediaStagePanel", "UploadField"]
+              }
+            ]
+          },
+          {
+            "id": "A44",
+            "title": "Preview Outputs And Trial History",
+            "description": "Render generated single-image/mask-editor/360-panorama preview canvas, direction-set results, trial history switcher, and save-to-project.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/ai-generate/GenerationPreviewCanvas.jsx",
+                "responsibility": "Right-pane preview card switching between canvas, StagingMaskEditor, PanoramaViewer, and TrialRenderHistoryList.",
+                "max_lines": 360,
+                "depends_on": ["A41", "A43"],
+                "exports": ["GenerationPreviewCanvas"]
+              },
+              {
+                "path": "src/components/ai-generate/TrialRenderHistoryList.jsx",
+                "responsibility": "Anonymous trial render history list with status badges and one-click prior render restoration.",
+                "max_lines": 160,
+                "depends_on": ["A41"],
+                "exports": ["TrialRenderHistoryList"]
+              }
+            ]
+          },
+          {
+            "id": "A45",
+            "title": "Settle Points Unlock And Download",
+            "description": "Render point balance/cost summary, member point unlock trigger, Stripe/sandbox checkout fallback, and watermark/clean download controls.",
+            "decomposition": null,
+            "modules": [
+              {
+                "path": "src/components/ai-generate/EntitlementSettlementBar.jsx",
+                "responsibility": "Entitlement badge, point unlock IconTooltipButton, Stripe/sandbox checkout buttons, and download action.",
+                "max_lines": 260,
+                "depends_on": ["A41", "A44"],
+                "exports": ["EntitlementSettlementBar"]
+              }
+            ]
+          }
+        ],
+        "arrows": [
+          {
+            "id": "A4_AR1",
+            "source": "EXTERNAL",
+            "target": "A41:input",
+            "type": "input",
+            "label": "Project Params Session Cache And User Actions"
+          },
+          {
+            "id": "A4_AR2",
+            "source": "EXTERNAL",
+            "target": "A41:control",
+            "type": "control",
+            "label": "Server Pricing Health And Mode Constraints"
+          },
+          {
+            "id": "A4_AR3",
+            "source": "EXTERNAL",
+            "target": "A41:mechanism",
+            "type": "mechanism",
+            "label": "Generation Session And Polling Hooks"
+          },
+          {
+            "id": "A4_AR4",
+            "source": "A41:output",
+            "target": "A42:input",
+            "type": "input",
+            "label": "Reactive Generation Session And Task State"
+          },
+          {
+            "id": "A4_AR5",
+            "source": "A41:output",
+            "target": "A43:input",
+            "type": "input",
+            "label": "Reactive Generation Session And Task State"
+          },
+          {
+            "id": "A4_AR6",
+            "source": "A41:output",
+            "target": "A44:input",
+            "type": "input",
+            "label": "Reactive Generation Session And Task State"
+          },
+          {
+            "id": "A4_AR7",
+            "source": "A41:output",
+            "target": "A45:input",
+            "type": "input",
+            "label": "Reactive Generation Session And Task State"
+          },
+          {
+            "id": "A4_AR8",
+            "source": "EXTERNAL",
+            "target": "A42:control",
+            "type": "control",
+            "label": "Five-Mode Input And Quota Rules"
+          },
+          {
+            "id": "A4_AR9",
+            "source": "EXTERNAL",
+            "target": "A42:mechanism",
+            "type": "mechanism",
+            "label": "Mode Form And Panorama Direction Panels"
+          },
+          {
+            "id": "A4_AR10",
+            "source": "A42:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Validated Generation Form Payload"
+          },
+          {
+            "id": "A4_AR11",
+            "source": "EXTERNAL",
+            "target": "A43:control",
+            "type": "control",
+            "label": "Mask Coverage And PDF Media Limits"
+          },
+          {
+            "id": "A4_AR12",
+            "source": "EXTERNAL",
+            "target": "A43:mechanism",
+            "type": "mechanism",
+            "label": "Upload Dropzone And StagingMaskEditor"
+          },
+          {
+            "id": "A4_AR13",
+            "source": "A43:output",
+            "target": "A44:input",
+            "type": "input",
+            "label": "Staged Source Image And Mask Payload"
+          },
+          {
+            "id": "A4_AR14",
+            "source": "EXTERNAL",
+            "target": "A44:control",
+            "type": "control",
+            "label": "AGENTS UI Button And Preview View Rules"
+          },
+          {
+            "id": "A4_AR15",
+            "source": "EXTERNAL",
+            "target": "A44:mechanism",
+            "type": "mechanism",
+            "label": "Preview Canvas And PanoramaViewer"
+          },
+          {
+            "id": "A4_AR16",
+            "source": "A44:output",
+            "target": "A45:input",
+            "type": "input",
+            "label": "Generated Artifact And Active Task Handle"
+          },
+          {
+            "id": "A4_AR17",
+            "source": "EXTERNAL",
+            "target": "A45:control",
+            "type": "control",
+            "label": "Points Pricing And Download Entitlement Policy"
+          },
+          {
+            "id": "A4_AR18",
+            "source": "EXTERNAL",
+            "target": "A45:mechanism",
+            "type": "mechanism",
+            "label": "Settlement Bar And Checkout Triggers"
+          },
+          {
+            "id": "A4_AR19",
+            "source": "A45:output",
+            "target": "EXTERNAL",
+            "type": "output",
+            "label": "Unlocked Downloadable Design Asset"
+          }
+        ]
+      }
+    }
+  ],
+  "arrows": [
+    {
+      "id": "AR1",
+      "source": "EXTERNAL",
+      "target": "A1:input",
+      "type": "input",
+      "label": "SPA Actions Auth Tokens And Source Tree"
+    },
+    {
+      "id": "AR2",
+      "source": "EXTERNAL",
+      "target": "A1:control",
+      "type": "control",
+      "label": "AGENTS UI Rules And Backend API Contracts"
+    },
+    {
+      "id": "AR3",
+      "source": "EXTERNAL",
+      "target": "A1:mechanism",
+      "type": "mechanism",
+      "label": "Typed API Layer Tooltip Provider And AST Guard"
+    },
+    {
+      "id": "AR4",
+      "source": "A1:output",
+      "target": "A2:control",
+      "type": "control",
+      "label": "Verified API Clients And UI Guardrails"
+    },
+    {
+      "id": "AR5",
+      "source": "A1:output",
+      "target": "A3:control",
+      "type": "control",
+      "label": "Verified API Clients And UI Guardrails"
+    },
+    {
+      "id": "AR6",
+      "source": "A1:output",
+      "target": "A4:control",
+      "type": "control",
+      "label": "Verified API Clients And UI Guardrails"
+    },
+    {
+      "id": "AR7",
+      "source": "EXTERNAL",
+      "target": "A2:input",
+      "type": "input",
+      "label": "Admin Output Filter Queries And Preview Requests"
+    },
+    {
+      "id": "AR8",
+      "source": "EXTERNAL",
+      "target": "A2:mechanism",
+      "type": "mechanism",
+      "label": "AdminOutputs Shell Hooks And Viewer"
+    },
+    {
+      "id": "AR9",
+      "source": "A2:output",
+      "target": "EXTERNAL",
+      "type": "output",
+      "label": "Inspected Admin Outputs And 360 Preview"
+    },
+    {
+      "id": "AR10",
+      "source": "EXTERNAL",
+      "target": "A3:input",
+      "type": "input",
+      "label": "Member Search Topup And Audit Requests"
+    },
+    {
+      "id": "AR11",
+      "source": "EXTERNAL",
+      "target": "A3:mechanism",
+      "type": "mechanism",
+      "label": "AdminPoints Shell Hooks And Subviews"
+    },
+    {
+      "id": "AR12",
+      "source": "A3:output",
+      "target": "EXTERNAL",
+      "type": "output",
+      "label": "Settled Member Wallets And Audit Views"
+    },
+    {
+      "id": "AR13",
+      "source": "EXTERNAL",
+      "target": "A4:input",
+      "type": "input",
+      "label": "Design Prompts Space Photos Masks And Checkout"
+    },
+    {
+      "id": "AR14",
+      "source": "EXTERNAL",
+      "target": "A4:mechanism",
+      "type": "mechanism",
+      "label": "AIGenerate Shell Hooks And Mode Panels"
+    },
+    {
+      "id": "AR15",
+      "source": "A4:output",
+      "target": "EXTERNAL",
+      "type": "output",
+      "label": "Generated Visuals 360 Panoramas And Downloads"
+    }
+  ]
+}

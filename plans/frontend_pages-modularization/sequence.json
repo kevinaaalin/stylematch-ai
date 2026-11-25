@@ -1,0 +1,128 @@
+[
+  {
+    "title": "AdminOutputs Inbox & Priority Media Queue (A2)",
+    "participants": [
+      "AdminOutputs Shell",
+      "A21 useAdminOutputsInbox",
+      "A11 adminOutputsApi",
+      "A22 adminOutputsImageQueue",
+      "A24 OutputMessageBody"
+    ],
+    "messages": [
+      {
+        "from": "AdminOutputs Shell",
+        "to": "A21 useAdminOutputsInbox",
+        "label": "Mount inbox with DEFAULT_ADMIN_OUTPUTS_FILTERS & admin gate"
+      },
+      {
+        "from": "A21 useAdminOutputsInbox",
+        "to": "A11 adminOutputsApi",
+        "label": "listAdminOutputs(filters, cursor, PAGE_SIZE)"
+      },
+      {
+        "from": "A11 adminOutputsApi",
+        "to": "A21 useAdminOutputsInbox",
+        "label": "Return items[] + next_cursor (or outputs_inbox_empty / outputs_load_failed)"
+      },
+      {
+        "from": "AdminOutputs Shell",
+        "to": "A21 useAdminOutputsInbox",
+        "label": "User expands row or presses ArrowRight / Escape"
+      },
+      {
+        "from": "A21 useAdminOutputsInbox",
+        "to": "A22 adminOutputsImageQueue",
+        "label": "loadPriorityAdminImage(image_url, before_image_url)"
+      },
+      {
+        "from": "A22 adminOutputsImageQueue",
+        "to": "A24 OutputMessageBody",
+        "label": "Deliver blob object URLs to Before/After ImagePanel & 360 viewer"
+      }
+    ]
+  },
+  {
+    "title": "AdminPoints Tab-Lazy Console & Self-Wallet Sync (A3)",
+    "participants": [
+      "AdminPoints Shell",
+      "A31 useAdminPointsConsole",
+      "A11 adminPointsApi",
+      "A32 MemberWalletDirectory",
+      "A34 IpAuditTab"
+    ],
+    "messages": [
+      {
+        "from": "AdminPoints Shell",
+        "to": "A31 useAdminPointsConsole",
+        "label": "Initialize members + transactions + grantExpiries"
+      },
+      {
+        "from": "A31 useAdminPointsConsole",
+        "to": "A11 adminPointsApi",
+        "label": "fetchAdminConsoleData() & fetchGrantExpiries()"
+      },
+      {
+        "from": "AdminPoints Shell",
+        "to": "A34 IpAuditTab",
+        "label": "Switch to ip-audit tab -> lazy fetchIpAudit()"
+      },
+      {
+        "from": "A34 IpAuditTab",
+        "to": "A31 useAdminPointsConsole",
+        "label": "onQuickSupplement(member) -> populate PointAdjustmentPanel"
+      },
+      {
+        "from": "A32 MemberWalletDirectory",
+        "to": "A31 useAdminPointsConsole",
+        "label": "submitMemberTopup / updateMemberRole"
+      },
+      {
+        "from": "A31 useAdminPointsConsole",
+        "to": "AdminPoints Shell",
+        "label": "Reload console data and refreshPoints() if self-targeted"
+      }
+    ]
+  },
+  {
+    "title": "AIGenerate 5-Mode Submission, Polling & Settlement (A4)",
+    "participants": [
+      "A42/A43 Form & MediaStage",
+      "A41 useAiGenerationSession",
+      "A41 useGenerationPolling",
+      "A11 aiGenerateApi",
+      "A44/A45 Preview & Settlement"
+    ],
+    "messages": [
+      {
+        "from": "A41 useAiGenerationSession",
+        "to": "A11 aiGenerateApi",
+        "label": "Bootstrap health, direction-completion schema, and videomcp capabilities"
+      },
+      {
+        "from": "A42/A43 Form & MediaStage",
+        "to": "A41 useGenerationPolling",
+        "label": "Submit txt2img / img2img / inpaint (mask) / floorplan / 360 panorama"
+      },
+      {
+        "from": "A41 useGenerationPolling",
+        "to": "A11 aiGenerateApi",
+        "label": "createAndPollImageTask or createAndPollTrialRender with Idempotency-Key"
+      },
+      {
+        "from": "A11 aiGenerateApi",
+        "to": "A41 useGenerationPolling",
+        "label": "Poll status until generation_completed (or generation_polling_pending)"
+      },
+      {
+        "from": "A41 useGenerationPolling",
+        "to": "A44/A45 Preview & Settlement",
+        "label": "Render output in PreviewCanvas / PanoramaViewer and refresh entitlement"
+      },
+      {
+        "from": "A44/A45 Preview & Settlement",
+        "to": "A11 aiGenerateApi",
+        "label": "unlockOrCheckoutTask & authenticated downloadAiTaskOutput"
+      }
+    ]
+  }
+]

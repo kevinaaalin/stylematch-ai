@@ -1,0 +1,73 @@
+[
+  {
+    "id": "TV-1",
+    "description": "Frontend boundary guard rejects direct fetch() in presentational components and upward imports into pages",
+    "input": {
+      "file": "src/components/admin-outputs/InboxRow.jsx",
+      "codeSnippet": "import AdminOutputs from '@/pages/AdminOutputs';\nfetch('/api/v1/admin/outputs');"
+    },
+    "expected": {
+      "exitCode": 1,
+      "errors": ["FRONTEND_DAG_VIOLATION", "COMPONENT_DIRECT_FETCH"],
+      "cycles": 0
+    }
+  },
+  {
+    "id": "TV-2",
+    "description": "IconTooltipButton enforcement rejects native title attribute on IconTooltipButton while leaving pure text buttons untouched",
+    "input": {
+      "file": "src/components/admin-outputs/AdminOutputsFilterBar.jsx",
+      "jsxSnippet": "<IconTooltipButton label=\"重新整理\" title=\"重新整理\" icon={<RefreshCw />} />"
+    },
+    "expected": {
+      "exitCode": 1,
+      "errorCode": "ICON_TOOLTIP_NATIVE_TITLE",
+      "pureTextButtonsUntouched": ["返回點數後台", "載入更多", "返回畫布"]
+    }
+  },
+  {
+    "id": "TV-3",
+    "description": "Decomposed AdminOutputs preserves 11/11 SSR UI tests (object gpu_hardware, IconTooltipButton aria-label, Escape/Arrow nav)",
+    "input": {
+      "command": "node --test local-api/test-admin-outputs-ui.mjs",
+      "item": {
+        "provider": { "gpu_hardware": { "devices": [{ "name": "NVIDIA L4", "vram_total_mib": 23034 }] } }
+      }
+    },
+    "expected": {
+      "passed": 11,
+      "failed": 0,
+      "containsText": ["NVIDIA L4", "23034 MiB"],
+      "excludesText": ["[object Object]"]
+    }
+  },
+  {
+    "id": "TV-4",
+    "description": "Decomposed AdminPoints self-topup triggers refreshPoints() and IpAudit manual supplement selects member in PointAdjustmentPanel",
+    "input": {
+      "currentAdminUserId": "u_admin_1",
+      "adjustedMember": { "user_id": "u_admin_1", "email": "admin@stylematch.tw" },
+      "deltaAmount": 100
+    },
+    "expected": {
+      "consoleReloaded": true,
+      "selfWalletRefreshed": true,
+      "adjustPanelOpened": true
+    }
+  },
+  {
+    "id": "TV-5",
+    "description": "AIGenerate 5-mode studio gates inpaint submission on maskCoverage.ok and Vite build preserves styleTestImageManifest.js SHA-256",
+    "input": {
+      "mode": "image",
+      "stagingMode": true,
+      "maskCoverage": { "ok": false },
+      "buildCommand": "./node_modules/.bin/vite build"
+    },
+    "expected": {
+      "submitDisabled": true,
+      "disableReasonIncludes": "mask",
+      "manifestSha256": "16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c"
+    }
+  }
+]

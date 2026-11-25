@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "state": "planned",
+  "profile": [],
+  "history": [
+    {
+      "from": null,
+      "to": "proposed",
+      "at": "2026-11-25T20:16:19.498Z",
+      "by": "pkcs12",
+      "mode": "new",
+      "reason": "initial spec created via plan-init.ts"
+    },
+    {
+      "from": "proposed",
+      "to": "designed",
+      "at": "2026-11-25T20:23:58.405Z",
+      "by": "pkcs12",
+      "mode": "promote",
+      "reason": "Authored IDEF0 (A0/A1-A4), GRAFCET (S0-S5/G2-G4), design.md, errors.md, sequence, data-schema, test-vectors, observability, and 9 rendered SVGs"
+    },
+    {
+      "from": "designed",
+      "to": "planned",
+      "at": "2026-11-25T20:23:58.523Z",
+      "by": "pkcs12",
+      "mode": "promote",
+      "reason": "Authored Strangler-Fig Slices 0-4 tasks.md and handoff.md; all 12 software artifacts passed plan-validate"
+    }
+  ],
+  "tasks_contract": {
+    "version": "1"
+  },
+  "outcome_contract": {
+    "version": "1"
+  },
+  "module_contract": {
+    "version": "1"
+  }
+}
