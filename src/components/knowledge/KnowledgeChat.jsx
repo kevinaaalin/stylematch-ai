@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MessageCircle, Send, X, Loader2, Trash2, ArrowRight, Headphones } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { answerSupport } from "@/lib/supportAgent";
 import { API_ORIGIN } from "@/lib/deploymentConfig";
 
@@ -270,9 +271,14 @@ export default function KnowledgeChat() {
           <>
             <span>自動客服 · 請勿提供密碼或付款資料。</span>
             {supportStatus?.enabled && supportStatus?.accepting && (
-              <button type="button" onClick={() => { setLiveError(""); setShowLiveStart((v) => !v); }} className="inline-flex items-center gap-1 font-medium text-teal-800 underline underline-offset-2">
-                <Headphones size={14} />轉接 LINE 真人客服
-              </button>
+              <IconTooltipButton
+                variant="ghost"
+                size="icon"
+                onClick={() => { setLiveError(""); setShowLiveStart((v) => !v); }}
+                label="轉接 LINE 真人客服"
+                className="h-7 w-7 text-teal-800 hover:bg-teal-50 hover:text-teal-900"
+                icon={<Headphones size={14} />}
+              />
             )}
             {supportStatus?.enabled && !supportStatus?.accepting && (
               <span className="text-amber-700">今日真人客服已達上限</span>

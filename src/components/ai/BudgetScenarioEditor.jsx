@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Plus, Trash2, Save } from "lucide-react";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { localStore } from "@/lib/localStore";
 import { isBusinessPlan } from "@/lib/planAccess";
 import { calculateBudgetScenario } from "@/lib/budgetScenario";
@@ -31,10 +32,10 @@ export default function BudgetScenarioEditor({ project }) {
         {["space", "category", "label", "material", "unit", "quantity", "unit_price"].map((field) => <td key={field} className="p-1"><input aria-label={`第${index + 1}筆 ${field}`} className="w-full min-w-20 rounded border p-2" type={["quantity", "unit_price"].includes(field) ? "number" : "text"} min={field === "quantity" ? "0.001" : "0"} step={field === "quantity" ? "0.001" : "0.01"} value={row[field]} onChange={(event) => setRows(rows.map((item, i) => i === index ? { ...item, [field]: event.target.value } : item))} /></td>)}
         <td><button type="button" title="移除工項" aria-label={`移除第${index + 1}筆`} disabled={rows.length === 1} onClick={() => setRows(rows.filter((_, i) => i !== index))}><Trash2 className="h-4 w-4" /></button></td>
       </tr>)}</tbody></table></div>
-      <div className="flex flex-wrap items-center gap-4"><button type="button" className="inline-flex items-center gap-2 border px-3 py-2" disabled={rows.length >= 200} onClick={() => setRows([...rows, blank()])}><Plus className="h-4 w-4" />新增工項</button><strong>合計：{total === null ? "待填寫" : `NT$ ${total.toLocaleString()}`}</strong><button type="button" className="inline-flex items-center gap-2 border px-3 py-2" onClick={() => {
+      <div className="flex flex-wrap items-center gap-4"><IconTooltipButton variant="outline" size="icon" label="新增工項" disabled={rows.length >= 200} onClick={() => setRows([...rows, blank()])} icon={<Plus className="h-4 w-4" />} /><strong>合計：{total === null ? "待填寫" : `NT$ ${total.toLocaleString()}`}</strong><IconTooltipButton variant="outline" size="icon" label="另存預算版本" onClick={() => {
         try { const saved = localStore.saveBudgetScenario(project.project_id, { name, rows, parentId: parentId || null }); setParentId(saved.scenario_id); setMessage(`已儲存 v${saved.version}，原版本未變更。`); }
         catch (error) { setMessage(error.message); }
-      }}><Save className="h-4 w-4" />另存預算版本</button></div>
+      }} icon={<Save className="h-4 w-4" />} /></div>
       {message && <p role="status" className="text-sm">{message}</p>}
     </>}
   </section>;

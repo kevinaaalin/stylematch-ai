@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, FileText, Image as ImageIcon, Shie
 import { Link, useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { buildIsafeWorkspaceUrl } from "@/lib/isafeContract";
 import { isPdfMediaUrl } from "@/lib/floorPlanMedia";
 import { localStore } from "@/lib/localStore";
@@ -71,7 +72,7 @@ export default function ProjectDetail() {
           <div className="flex flex-wrap items-center gap-3"><Badge variant="outline">StyleMatch 專案</Badge><span className="text-sm text-stone-500">{project.case_code}</span></div>
           <h1 className="mt-3 text-3xl font-bold text-stone-950">{project.house_type || "住宅"}裝修規劃專案</h1>
           <p className="mt-2 text-stone-600">需求、圖片與設計提案集中管理。本頁不執行 iSAFE 工程 Gate 或稽核。</p>
-          <Button asChild variant="outline" className="mt-4"><Link to={`${createPageUrl('ReferenceCanvas')}?project=${proposalProjectRef}`}>準備圖片與生成提案<ArrowRight className="ml-2 h-4 w-4" /></Link></Button>
+          <IconTooltipButton asChild variant="outline" size="icon" className="mt-4" label="準備圖片與生成提案"><Link to={`${createPageUrl('ReferenceCanvas')}?project=${proposalProjectRef}`}><ArrowRight className="h-4 w-4" /></Link></IconTooltipButton>
         </header>
 
         <section className="py-7">
@@ -114,8 +115,8 @@ export default function ProjectDetail() {
           <div className="flex flex-wrap items-center justify-between gap-4 bg-amber-50 p-6">
             <div><h2 className="text-xl font-bold">設計提案交付</h2><p className="mt-1 text-sm text-stone-600">{deliveryMessage}</p><p className="mt-2 text-sm text-stone-600">目前工作資料：{delivery.rooms} 個非陽台空間 · {delivery.generated} 張生成參考圖。歷史提案以各版本快照為準。</p></div>
             <div className="flex flex-wrap gap-3">
-              {proposalPaid && delivery.versionId && delivery.state !== 'saved' && <Button asChild variant="outline"><Link to={prepareUrl}>繼續準備目前提案<ArrowRight className="ml-2 h-4 w-4" /></Link></Button>}
-              <Button asChild className="bg-stone-900 text-white hover:bg-stone-800"><Link to={proposalPaid ? deliveryUrl : `${createPageUrl("PricingPlans")}?checkout=single&project=${proposalProjectRef}`}>{proposalPaid ? delivery.versionId ? "查看已保存提案" : "繼續準備提案" : "前往付費頁面"}<ArrowRight className="ml-2 h-4 w-4" /></Link></Button>
+              {proposalPaid && delivery.versionId && delivery.state !== 'saved' && <IconTooltipButton asChild variant="outline" size="icon" label="繼續準備目前提案"><Link to={prepareUrl}><ArrowRight className="h-4 w-4" /></Link></IconTooltipButton>}
+              <IconTooltipButton asChild variant="default" size="icon" className="bg-stone-900 text-white hover:bg-stone-800" label={proposalPaid ? delivery.versionId ? "查看已保存提案" : "繼續準備提案" : "前往付費頁面"}><Link to={proposalPaid ? deliveryUrl : `${createPageUrl("PricingPlans")}?checkout=single&project=${proposalProjectRef}`}><ArrowRight className="h-4 w-4" /></Link></IconTooltipButton>
             </div>
           </div>
           <h3 className="mt-6 text-lg font-semibold">提案歷史版本</h3>
@@ -150,13 +151,17 @@ export default function ProjectDetail() {
               {project.isafe_case_id && <p className="mt-2 break-all font-mono text-xs text-teal-200">{buildIsafeWorkspaceUrl(project.isafe_case_id)}</p>}
             </div>
             {project.isafe_case_id ? (
-              <a href={buildIsafeWorkspaceUrl(project.isafe_case_id)} target="_blank" rel="noopener noreferrer" aria-label="進入 iSAFE（另開分頁）">
-                <Button className="bg-teal-500 text-teal-950 hover:bg-teal-400">進入 iSAFE（另開分頁）<ArrowUpRight className="ml-2 h-4 w-4" /></Button>
-              </a>
+              <IconTooltipButton asChild variant="default" size="icon" className="bg-teal-500 text-teal-950 hover:bg-teal-400" label="進入 iSAFE（另開分頁）">
+                <a href={buildIsafeWorkspaceUrl(project.isafe_case_id)} target="_blank" rel="noopener noreferrer">
+                  <ArrowUpRight className="h-4 w-4" />
+                </a>
+              </IconTooltipButton>
             ) : (
-              <Link to={createPageUrl("Cases") + "?project=" + encodeURIComponent(project.project_id || project.id)} target="_blank" rel="noopener noreferrer">
-                <Button className="bg-teal-500 text-teal-950 hover:bg-teal-400">前往 iSAFE（另開分頁）<ArrowUpRight className="ml-2 h-4 w-4" /></Button>
-              </Link>
+              <IconTooltipButton asChild variant="default" size="icon" className="bg-teal-500 text-teal-950 hover:bg-teal-400" label="前往 iSAFE（另開分頁）">
+                <Link to={createPageUrl("Cases") + "?project=" + encodeURIComponent(project.project_id || project.id)} target="_blank" rel="noopener noreferrer">
+                  <ArrowUpRight className="h-4 w-4" />
+                </Link>
+              </IconTooltipButton>
             )}
           </div>
         </section>

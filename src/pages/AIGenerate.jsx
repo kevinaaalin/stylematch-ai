@@ -19,6 +19,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -1276,7 +1277,7 @@ export default function AIGenerate() {
             {isAuthenticated ? `已登入點數：${pointsBalance} 點` : isBusinessPlan(planId) ? "商業方案已啟用" : "需登入或升級商業方案"}
           </span>
           <span className="text-stone-600"><Coins className="mr-1 inline h-4 w-4" />文生圖 {pointsPricing?.ai_txt2img?.cost ?? 10} 點／空間彩現 {img2imgCost} 點／補生成方向圖 {directionFillPerImage} 點／張／360° 環景拼接 {panoramaStitchCost} 點</span>
-          {!isAuthenticated && !isBusinessPlan(planId) && <Button asChild size="sm" variant="outline"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />查看點數與方案</Link></Button>}
+          {!isAuthenticated && !isBusinessPlan(planId) && <IconTooltipButton asChild size="icon" variant="outline" label="查看點數與方案"><Link to={createPageUrl("PricingPlans")}><Crown className="h-4 w-4" /></Link></IconTooltipButton>}
         </div>
 
         {projectId && !selectedProject && <p role="alert">找不到指定專案，請重新選擇專案。</p>}
@@ -1607,8 +1608,10 @@ export default function AIGenerate() {
                         </span>
                       </div>
                     )}
-                    <Button
+                    <IconTooltipButton
                       type="button"
+                      variant="default"
+                      size="icon"
                       className="w-full bg-amber-600 text-white hover:bg-amber-700 font-semibold"
                       disabled={
                         trialBusy ||
@@ -1617,14 +1620,15 @@ export default function AIGenerate() {
                         (!isAuthenticated && !isTextOnlyMode && trialCapabilities?.trial_budget && !trialCapabilities.trial_budget.can_cover_job)
                       }
                       onClick={startImageGeneration}
-                    >
-                      {trialBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}
-                      {trialBusy
-                        ? (isTextOnlyMode ? "SDXL 純文字文生圖運算中..." : "L4 GPU 空間重構中...")
-                        : (isTextOnlyMode
-                          ? `啟動純文字文生圖 (${isAuthenticated ? `${pointsPricing?.ai_txt2img?.cost ?? 10} 點` : "SDXL 1024×1024"})`
-                          : `啟動空間創意彩現 (${isAuthenticated ? `${stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點` : "L4 GPU"})`)}
-                    </Button>
+                      label={
+                        trialBusy
+                          ? (isTextOnlyMode ? "SDXL 純文字文生圖運算中..." : "L4 GPU 空間重構中...")
+                          : (isTextOnlyMode
+                            ? `啟動純文字文生圖 (${isAuthenticated ? `${pointsPricing?.ai_txt2img?.cost ?? 10} 點` : "SDXL 1024×1024"})`
+                            : `啟動空間創意彩現 (${isAuthenticated ? `${stagingActive ? (pointsPricing?.ai_staging?.cost ?? 10) : (pointsPricing?.ai_restyle?.cost ?? 10)} 點` : "L4 GPU"})`)
+                      }
+                      icon={trialBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+                    />
                     {!isTextOnlyMode && !isAuthenticated && trialCapabilities?.quota && (
                       <p className="text-center text-xs text-stone-500">
                         台北時間今日剩餘 {trialCapabilities.quota.remaining ?? trialCapabilities.daily_limit ?? 10} 次 · 公開試用總額度剩餘 {trialCapabilities.trial_budget?.remaining_units ?? trialCapabilities.trial_budget?.total_cap ?? 200} units
@@ -1659,10 +1663,15 @@ export default function AIGenerate() {
                         </span>
                       </div>
                     )}
-                    <Button className="w-full bg-amber-500 text-white hover:bg-amber-600" disabled={panoramaGenerateDisableReasons.length > 0} onClick={() => generate(false)}>
-                      {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Orbit className="mr-2 h-4 w-4" />}
-                      {busy ? "AI 運算生成中" : `產生 2:1 環景草案（${panoramaStitchCost} 點）`}
-                    </Button>
+                    <IconTooltipButton
+                      variant="default"
+                      size="icon"
+                      className="w-full bg-amber-500 text-white hover:bg-amber-600"
+                      disabled={panoramaGenerateDisableReasons.length > 0}
+                      onClick={() => generate(false)}
+                      label={busy ? "AI 運算生成中" : `產生 2:1 環景草案（${panoramaStitchCost} 點）`}
+                      icon={busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Orbit className="h-4 w-4" />}
+                    />
                     {panoramaGenerateDisableReasons.length > 0 && (
                       <p className="mt-1.5 text-xs text-amber-800">無法點擊：{panoramaGenerateDisableReasons.join("；")}</p>
                     )}
@@ -1700,15 +1709,15 @@ export default function AIGenerate() {
                       >
                         畫布
                       </Button>
-                      <Button
+                      <IconTooltipButton
                         type="button"
-                        size="sm"
+                        size="icon"
                         variant={rightView === "history" ? "secondary" : "ghost"}
-                        className="h-7 text-xs"
+                        className="h-7 w-7"
                         onClick={() => setRightView("history")}
-                      >
-                        <History className="mr-1 h-3 w-3" /> 紀錄 ({trialHistory.length})
-                      </Button>
+                        label={`紀錄 (${trialHistory.length})`}
+                        icon={<History className="h-3.5 w-3.5" />}
+                      />
                     </div>
                   )}
                 </CardHeader>
@@ -1805,17 +1814,30 @@ export default function AIGenerate() {
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-stone-200">
                           <div className="flex items-center gap-2">
-                            <a
-                              href={currentTrialRender.afterUrl}
-                              download={`stylematch_${currentTrialRender.render_id}.png`}
-                              className="inline-flex items-center justify-center rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                            <IconTooltipButton
+                              asChild
+                              variant="default"
+                              size="icon"
+                              className="h-8 w-8 bg-amber-600 text-white hover:bg-amber-700"
+                              label="下載彩現圖檔"
                             >
-                              <Download className="mr-1.5 h-4 w-4" /> 下載彩現圖檔
-                            </a>
+                              <a
+                                href={currentTrialRender.afterUrl}
+                                download={`stylematch_${currentTrialRender.render_id}.png`}
+                              >
+                                <Download className="h-4 w-4" />
+                              </a>
+                            </IconTooltipButton>
                             {selectedProject && (
-                              <Button type="button" size="sm" variant="outline" onClick={saveRenderToProject} className="text-xs">
-                                <Layers3 className="mr-1.5 h-4 w-4" /> 儲存至專案
-                              </Button>
+                              <IconTooltipButton
+                                type="button"
+                                size="icon"
+                                variant="outline"
+                                onClick={saveRenderToProject}
+                                className="h-8 w-8"
+                                label="儲存至專案"
+                                icon={<Layers3 className="h-4 w-4" />}
+                              />
                             )}
                           </div>
                           <span className="text-xs text-stone-400">已通過 SHA-256 本地完整性檢驗</span>
@@ -1891,13 +1913,26 @@ export default function AIGenerate() {
 
                   {mode === "panorama" && (
                     <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                      <Button type="button" variant="outline" disabled={!downloadableImage || !entitlement?.download_unlocked} onClick={downloadResult}>
-                        <Download className="mr-2 h-4 w-4" />{entitlement?.download_unlocked ? "下載檔案" : "付費後解鎖下載"}
-                      </Button>
-                      <Button type="button" disabled={task?.status !== "completed" || paymentBusy || entitlement?.download_unlocked} className="bg-stone-900 text-white hover:bg-stone-800" onClick={() => setPaymentInfoOpen((value) => !value)}>
-                        {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : entitlement?.download_unlocked ? <CheckCircle2 className="mr-2 h-4 w-4" /> : <CreditCard className="mr-2 h-4 w-4" />}
-                        {entitlement?.download_unlocked ? "付款完成" : paymentBusy ? "確認付款狀態" : "付費下載說明"}
-                      </Button>
+                      <IconTooltipButton
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        className="w-full"
+                        disabled={!downloadableImage || !entitlement?.download_unlocked}
+                        onClick={downloadResult}
+                        label={entitlement?.download_unlocked ? "下載檔案" : "付費後解鎖下載"}
+                        icon={<Download className="h-4 w-4" />}
+                      />
+                      <IconTooltipButton
+                        type="button"
+                        variant="default"
+                        size="icon"
+                        disabled={task?.status !== "completed" || paymentBusy || entitlement?.download_unlocked}
+                        className="w-full bg-stone-900 text-white hover:bg-stone-800"
+                        onClick={() => setPaymentInfoOpen((value) => !value)}
+                        label={entitlement?.download_unlocked ? "付款完成" : paymentBusy ? "確認付款狀態" : "付費下載說明"}
+                        icon={paymentBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : entitlement?.download_unlocked ? <CheckCircle2 className="h-4 w-4" /> : <CreditCard className="h-4 w-4" />}
+                      />
                     </div>
                   )}
                   {paymentInfoOpen && !entitlement?.download_unlocked && (
@@ -1906,16 +1941,37 @@ export default function AIGenerate() {
                       <p className="mt-1 leading-6">畫面預覽免費；若未於建立時自動扣點解鎖，可直接使用會員點數解鎖下載（或透過 Stripe／測試模式確認）。</p>
                       <div className="mt-3 flex flex-wrap gap-2">
                         {isAuthenticated && (
-                          <Button type="button" size="sm" className="bg-amber-600 text-white hover:bg-amber-700" disabled={paymentBusy} onClick={unlockWithMemberPoints}>
-                            {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Coins className="mr-2 h-4 w-4" />}使用會員點數解鎖（{panoramaStitchCost} 點）
-                          </Button>
+                          <IconTooltipButton
+                            type="button"
+                            variant="default"
+                            size="icon"
+                            className="h-8 w-8 bg-amber-600 text-white hover:bg-amber-700"
+                            disabled={paymentBusy}
+                            onClick={unlockWithMemberPoints}
+                            label={`使用會員點數解鎖（${panoramaStitchCost} 點）`}
+                            icon={paymentBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Coins className="h-4 w-4" />}
+                          />
                         )}
-                        <Button type="button" size="sm" variant={isAuthenticated ? "outline" : "default"} className={isAuthenticated ? "" : "bg-amber-600 text-white hover:bg-amber-700"} disabled={paymentBusy} onClick={() => openPayment(false)}>
-                          {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}前往安全付款
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" disabled={paymentBusy} onClick={() => openPayment(true)}>
-                          {paymentBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}沙盒／匯款測試解鎖
-                        </Button>
+                        <IconTooltipButton
+                          type="button"
+                          size="icon"
+                          variant={isAuthenticated ? "outline" : "default"}
+                          className={isAuthenticated ? "h-8 w-8" : "h-8 w-8 bg-amber-600 text-white hover:bg-amber-700"}
+                          disabled={paymentBusy}
+                          onClick={() => openPayment(false)}
+                          label="前往安全付款"
+                          icon={paymentBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
+                        />
+                        <IconTooltipButton
+                          type="button"
+                          size="icon"
+                          variant="outline"
+                          className="h-8 w-8"
+                          disabled={paymentBusy}
+                          onClick={() => openPayment(true)}
+                          label="沙盒／匯款測試解鎖"
+                          icon={paymentBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                        />
                       </div>
                     </div>
                   )}
@@ -1929,9 +1985,16 @@ export default function AIGenerate() {
                     </div>
                   )}
                   {task?.status === "completed" && selectedProject && (
-                    <Button asChild type="button" className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600">
-                      <Link to={`${createPageUrl("ReferenceCanvas")}?project=${selectedProject.project_id}`}><Layers3 className="mr-2 h-4 w-4" />進入提案圖確認</Link>
-                    </Button>
+                    <IconTooltipButton
+                      asChild
+                      type="button"
+                      variant="default"
+                      size="icon"
+                      className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600"
+                      label="進入提案圖確認"
+                    >
+                      <Link to={`${createPageUrl("ReferenceCanvas")}?project=${selectedProject.project_id}`}><Layers3 className="h-4 w-4" /></Link>
+                    </IconTooltipButton>
                   )}
 
                   <div className="mt-4 grid gap-2 text-sm text-stone-600 sm:grid-cols-2">

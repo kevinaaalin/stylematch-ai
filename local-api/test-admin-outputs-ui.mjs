@@ -13,11 +13,11 @@ const repoRoot = join(__dirname, "..");
 // Bundle lives under the repo's node_modules/.cache so bare imports (react, react-dom) resolve to the repo copies.
 const scratch = join(repoRoot, "node_modules", ".cache", `admin-outputs-ui-${process.pid}-${Date.now()}`);
 
-async function loadPage() {
+async function loadComponent(relPath, bundleName) {
   mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  const outfile = join(scratch, "admin-outputs.bundle.mjs");
+  const outfile = join(scratch, bundleName);
   await build({
-    entryPoints: [join(repoRoot, "src/pages/AdminOutputs.jsx")],
+    entryPoints: [join(repoRoot, relPath)],
     bundle: true,
     format: "esm",
     platform: "node",
@@ -27,16 +27,20 @@ async function loadPage() {
     // One shared React instance between the bundle and react-dom/server (hooks break with two copies).
     external: ["react", "react/*", "react-dom", "react-dom/*", "react-router-dom"],
     loader: { ".js": "jsx" },
-    define: { "import.meta.env": "{}" },
+    define: { "import.meta.env": JSON.stringify({ BASE_URL: "/" }) },
     logLevel: "silent",
   });
   // Minimal browser globals the page's module graph touches at import time (no DOM rendering needed for SSR markup).
   globalThis.window ??= globalThis;
   globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
-  const page = await import(pathToFileURL(outfile).href);
+  const mod = await import(pathToFileURL(outfile).href);
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  return { page, React, renderToStaticMarkup };
+  return { mod, page: mod, React, renderToStaticMarkup };
+}
+
+async function loadPage() {
+  return loadComponent("src/pages/AdminOutputs.jsx", "admin-outputs.bundle.mjs");
 }
 
 const realShapedItem = {
@@ -405,4 +409,48 @@ test("AdminOutputsFilterBar renders icon-only 搜尋 and 重新整理 buttons wi
   assertIconOnlyButton(filterHtml, "搜尋");
   assertIconOnlyButton(filterHtml, "重新整理");
   assert.match(filterHtml, /已載入 3 筆/);
+});
+
+test("IconTooltipButton forwards full-width and flex-stretch layout classes onto disabled wrapper span", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { mod, React, renderToStaticMarkup } = await loadComponent("src/components/IconTooltipButton.jsx", "icon-tooltip-btn.bundle.mjs");
+  const IconStub = () => React.createElement("svg", { "aria-hidden": "true" });
+
+  const fullWidthHtml = renderToStaticMarkup(React.createElement(mod.IconTooltipButton, {
+    label: "啟動空間創意彩現 (10 點)",
+    disabled: true,
+    className: "w-full bg-amber-600 text-white hover:bg-amber-700 font-semibold",
+    icon: React.createElement(IconStub),
+  }));
+  assert.match(fullWidthHtml, /^<span class="inline-flex w-full"[^>]*><button\b/);
+  assert.doesNotMatch(fullWidthHtml, /^<span class="[^"]*bg-amber-600/);
+  assert.match(fullWidthHtml, /aria-label="啟動空間創意彩現 \(10 點\)"/);
+  assert.match(fullWidthHtml, /\bdisabled=""/);
+  assert.doesNotMatch(fullWidthHtml, /\btitle="/);
+
+  const flexBlockHtml = renderToStaticMarkup(React.createElement(mod.IconTooltipButton, {
+    label: "彈性寬度按鈕",
+    disabled: true,
+    className: "block sm:w-full flex-1 text-white",
+    icon: React.createElement(IconStub),
+  }));
+  assert.match(flexBlockHtml, /^<span class="block sm:w-full flex-1"[^>]*><button\b/);
+});
+
+test("Home Hero primary CTA renders pure text 免費測出你的設計風格 without ArrowRight icon or IconTooltipButton", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { mod, React, renderToStaticMarkup } = await loadComponent("src/pages/Home.jsx", "home.bundle.mjs");
+  const { MemoryRouter } = await import("react-router-dom");
+  const html = renderToStaticMarkup(
+    React.createElement(MemoryRouter, null, React.createElement(mod.default))
+  );
+  const heroEnd = html.indexOf("</section>");
+  assert.ok(heroEnd > 0);
+  const heroHtml = html.slice(0, heroEnd);
+  const heroCtaMatch = heroHtml.match(/<a[^>]*href="\/StyleTest"[^>]*>([\s\S]*?)<\/a>/);
+  assert.ok(heroCtaMatch, "Expected Hero CTA link to /StyleTest");
+  const heroCtaInner = heroCtaMatch[1];
+  assert.match(heroCtaInner, /<button[^>]*>免費測出你的設計風格<\/button>/);
+  assert.doesNotMatch(heroCtaInner, /<svg\b/);
+  assert.doesNotMatch(heroCtaInner, /aria-label="免費測出你的設計風格"/);
 });

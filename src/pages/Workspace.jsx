@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ArrowRight, Camera, FileCheck2, FolderKanban, Layers3 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent } from "@/components/ui/card";
 import { localStore } from "@/lib/localStore";
 import { createPageUrl } from "@/utils";
@@ -48,7 +49,7 @@ export default function Workspace() {
           <Card key={tool.title} className="rounded-md border-stone-200 shadow-none"><CardContent className="flex min-h-40 flex-col p-5">
             <div className="flex items-start justify-between gap-4"><div className="flex items-center gap-3"><span className="grid h-10 w-10 place-items-center rounded-md bg-stone-900 text-white"><tool.icon className="h-5 w-5" /></span><div><p className="text-xs font-semibold text-amber-700">步驟 {index + 1}</p><h2 className="text-lg font-bold">{tool.title}</h2></div></div></div>
             <p className="mt-4 text-sm text-stone-600">{tool.description}</p>
-            {!project && tool.page !== "MyProjects" ? <Button variant="outline" className="mt-auto self-start" disabled>開啟<ArrowRight className="ml-2 h-4 w-4" /></Button> : <Button asChild variant="outline" className="mt-auto self-start"><Link to={`${createPageUrl(tool.page)}${project ? `?${new URLSearchParams({ project: project.project_id })}` : ""}`}>開啟<ArrowRight className="ml-2 h-4 w-4" /></Link></Button>}
+            {!project && tool.page !== "MyProjects" ? <IconTooltipButton variant="outline" size="icon" className="mt-auto self-start" disabled label={`開啟 ${tool.title}`} icon={<ArrowRight className="h-4 w-4" />} /> : <IconTooltipButton asChild variant="outline" size="icon" className="mt-auto self-start" label={`開啟 ${tool.title}`}><Link to={`${createPageUrl(tool.page)}${project ? `?${new URLSearchParams({ project: project.project_id })}` : ""}`}><ArrowRight className="h-4 w-4" /></Link></IconTooltipButton>}
           </CardContent></Card>
         ))}
       </div>

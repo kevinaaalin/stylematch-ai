@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Search, ShieldCheck, ShieldPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { createPageUrl } from "@/utils";
@@ -52,7 +52,9 @@ export default function IsafeProjects() {
             <h1 className="text-3xl font-semibold text-stone-950">iSAFE 立案交接</h1>
             <p className="mt-2 max-w-3xl text-stone-600">StyleMatch AI 只保存交接識別資料。立案後的階段、檢核、付款、證據、Gate 與權限管理，全部在 iSAFE 2.0 工作台執行。</p>
           </div>
-          <Link to={createPageUrl("Cases")}><Button variant="outline"><ShieldPlus className="mr-2 h-4 w-4" />選擇案件交接</Button></Link>
+          <IconTooltipButton asChild variant="outline" size="icon" label="選擇案件交接">
+            <Link to={createPageUrl("Cases")}><ShieldPlus className="h-4 w-4" /></Link>
+          </IconTooltipButton>
         </div>
 
         <Card className="border border-stone-200 shadow-sm">
@@ -70,7 +72,9 @@ export default function IsafeProjects() {
                   <p className="mt-1 font-mono text-sm text-stone-600">iSAFE case: {item.isafe_case_id}</p>
                   <p className="mt-1 text-xs text-stone-500">立案時間：{formatDate(item.created_at)}</p>
                 </div>
-                <a href={item.workspace_url || buildIsafeWorkspaceUrl(item)} target="_blank" rel="noopener noreferrer"><Button className="w-full bg-stone-900 hover:bg-stone-800"><ArrowUpRight className="mr-2 h-4 w-4" />進入 iSAFE（另開分頁）</Button></a>
+                <IconTooltipButton asChild variant="default" size="icon" className="bg-stone-900 hover:bg-stone-800" label="進入 iSAFE（另開分頁）">
+                  <a href={item.workspace_url || buildIsafeWorkspaceUrl(item)} target="_blank" rel="noopener noreferrer"><ArrowUpRight className="h-4 w-4" /></a>
+                </IconTooltipButton>
               </div>
             ))}
           </CardContent>

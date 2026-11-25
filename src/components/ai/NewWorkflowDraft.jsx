@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { localStore } from "@/lib/localStore";
 
 export default function NewWorkflowDraft({ workflow, disabled = false }) {
@@ -20,7 +21,7 @@ export default function NewWorkflowDraft({ workflow, disabled = false }) {
     } catch (requestError) { setError(requestError.message); setCreating(false); }
   }}>
     <label className="block text-sm font-medium">新工具草稿名稱<input className="mt-2 h-10 w-full rounded-md border border-stone-300 px-3" value={name} maxLength={120} required disabled={disabled || creating} onChange={(event) => setName(event.target.value)} /></label>
-    <button type="submit" className="inline-flex items-center gap-2 rounded-md border border-stone-300 px-3 py-2 text-sm disabled:opacity-50" disabled={disabled || creating || !name.trim()}><Plus className="h-4 w-4" />建立工具草稿</button>
+    <IconTooltipButton type="submit" variant="outline" size="icon" label="建立工具草稿" disabled={disabled || creating || !name.trim()} icon={<Plus className="h-4 w-4" />} />
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
   </form>;
 }

@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { ArrowUpRight, Building2, CheckCircle2, Loader2, ShieldPlus } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -52,11 +52,11 @@ export default function IsafeDirectIntake() {
               </div>
             </section>
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-            <Button type="submit" disabled={isSubmitting} className="bg-emerald-700 hover:bg-emerald-800">{isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldPlus className="mr-2 h-4 w-4" />}建立 iSAFE 直接立案</Button>
+            <IconTooltipButton type="submit" variant="default" size="icon" disabled={isSubmitting} className="bg-emerald-700 hover:bg-emerald-800" label={isSubmitting ? "建立 iSAFE 直接立案中..." : "建立 iSAFE 直接立案"} icon={isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldPlus className="h-4 w-4" />} />
           </form>
 
           <aside className="border-l border-stone-200 pl-0 lg:pl-6">
-            {createdCase ? <div><div className="flex items-center gap-2 text-emerald-700"><CheckCircle2 className="h-5 w-5" /><h2 className="font-semibold">立案完成</h2></div><Badge className="mt-3 bg-emerald-100 text-emerald-800">D1 初審</Badge><div className="mt-4"><ResultField label="isafe_case_id" value={createdCase.isafe_case_id} /><ResultField label="direct_intake_id" value={createdCase.direct_intake_id} /><ResultField label="project_id" value={createdCase.project_id} /><ResultField label="intake_channel" value={createdCase.intake_channel} /></div><a href={createdCase.workspace_url} target="_blank" rel="noreferrer"><Button variant="outline" className="mt-5 w-full">開啟 iSAFE 專案<ArrowUpRight className="ml-2 h-4 w-4" /></Button></a></div> : <div className="space-y-3 text-sm text-stone-600"><h2 className="font-semibold text-stone-900">直接立案規則</h2><p>不建立 StyleMatchAI 或 TWCID 關聯識別碼。</p><p>系統只建立 iSAFE canonical project、direct intake 與治理案件。</p><p>案件建立後仍須經 iSAFE 人員完成 Evidence 與 Gate 審查。</p></div>}
+            {createdCase ? <div><div className="flex items-center gap-2 text-emerald-700"><CheckCircle2 className="h-5 w-5" /><h2 className="font-semibold">立案完成</h2></div><Badge className="mt-3 bg-emerald-100 text-emerald-800">D1 初審</Badge><div className="mt-4"><ResultField label="isafe_case_id" value={createdCase.isafe_case_id} /><ResultField label="direct_intake_id" value={createdCase.direct_intake_id} /><ResultField label="project_id" value={createdCase.project_id} /><ResultField label="intake_channel" value={createdCase.intake_channel} /></div><IconTooltipButton asChild variant="outline" size="icon" className="mt-5" label="開啟 iSAFE 專案"><a href={createdCase.workspace_url} target="_blank" rel="noreferrer"><ArrowUpRight className="h-4 w-4" /></a></IconTooltipButton></div> : <div className="space-y-3 text-sm text-stone-600"><h2 className="font-semibold text-stone-900">直接立案規則</h2><p>不建立 StyleMatchAI 或 TWCID 關聯識別碼。</p><p>系統只建立 iSAFE canonical project、direct intake 與治理案件。</p><p>案件建立後仍須經 iSAFE 人員完成 Evidence 與 Gate 審查。</p></div>}
           </aside>
         </div>
       </div>

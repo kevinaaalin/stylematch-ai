@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowRight, CheckCircle2, Coins, CreditCard, Crown, Gift, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { readActivePlan, setActivePlan, singleProposalListPriceLabel, singleProposalPriceLabel, SINGLE_PROPOSAL_PRICE_TWD } from "@/lib/planAccess";
 import { localStore } from "@/lib/localStore";
@@ -142,7 +143,7 @@ export default function PricingPlans() {
         <ul className="space-y-3">{homeownerPlans[1].features.map((feature) => <li key={feature} className="flex gap-2 text-sm text-stone-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />{feature}</li>)}</ul>
         <div className="mt-6 border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950"><div className="flex gap-2"><ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" /><div><p className="font-semibold">安全付款</p><p>系統會優先建立 Stripe 加密付款頁；只有在本機尚未設定金流帳號時，才提供明確標示的驗收模式。</p></div></div></div>
         {paymentError && <p className="mt-4 text-sm text-red-700">{paymentError}</p>}
-        {!paymentCompleted ? <><Button type="button" size="lg" disabled={!project || paymentBusy} onClick={startPayment} className="mt-6 w-full bg-stone-900 text-white hover:bg-stone-800"><CreditCard className="mr-2 h-5 w-5" />{paymentBusy ? "正在建立安全付款頁" : "前往安全付款"}</Button>{paymentMode === "configuration_required" && <Button type="button" variant="outline" disabled={!project} onClick={completeLocalPayment} className="mt-3 w-full">僅執行本機驗收付款</Button>}</> : <div className="mt-6 border border-emerald-200 bg-emerald-50 p-5 text-center"><CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600" /><p className="mt-2 font-bold text-emerald-900">付款驗收已完成</p><Button type="button" className="mt-4 bg-stone-900 text-white hover:bg-stone-800" onClick={() => navigate(`${createPageUrl("MyProjects")}?tab=projects&project=${projectId}`)}>前往我的方案查看專案結果<ArrowRight className="ml-2 h-4 w-4" /></Button></div>}
+        {!paymentCompleted ? <><IconTooltipButton type="button" variant="default" size="lg" disabled={!project || paymentBusy} onClick={startPayment} label={paymentBusy ? "正在建立安全付款頁" : "前往安全付款"} className="mt-6 w-full bg-stone-900 text-white hover:bg-stone-800" icon={<CreditCard className="h-5 w-5" />} />{paymentMode === "configuration_required" && <Button type="button" variant="outline" disabled={!project} onClick={completeLocalPayment} className="mt-3 w-full">僅執行本機驗收付款</Button>}</> : <div className="mt-6 border border-emerald-200 bg-emerald-50 p-5 text-center"><CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600" /><p className="mt-2 font-bold text-emerald-900">付款驗收已完成</p><IconTooltipButton type="button" variant="default" size="icon" label="前往我的方案查看專案結果" className="mt-4 bg-stone-900 text-white hover:bg-stone-800" onClick={() => navigate(`${createPageUrl("MyProjects")}?tab=projects&project=${projectId}`)} icon={<ArrowRight className="h-4 w-4" />} /></div>}
       </CardContent></Card>
     </div></div>;
   }

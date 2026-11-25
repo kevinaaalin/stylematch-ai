@@ -518,6 +518,9 @@ rl.on("line", (line) => {
       STYLEMATCH_SIGNUP_BONUS_POINTS: "100",
       STYLEMATCH_FIRST_LOGIN_BONUS_POINTS: "0",
       STYLEMATCH_ORIG_COMFY_PARITY: "true",
+      // Option A cubemap_poles_v1 defaults to enabled (covered in test-pano360-cubemap-polar.mjs);
+      // pin PANO360_CUBEMAP_POLES="0" here to test single-pass legacy parity raw ERP preservation.
+      PANO360_CUBEMAP_POLES: "0",
       FLOORPLAN_IMAGE_PROVIDER: "",
       FLOORPLAN_GEMINI_API_KEY: "",
       GEMINI_API_KEY: "",

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, Coins, CreditCard, Eraser, ImagePlus, Layers3, Loader2, LogIn, RotateCcw, ScanSearch, Upload, Wand2 } from "lucide-react";
+import { Check, CheckCircle2, Coins, CreditCard, Eraser, FileCheck2, ImagePlus, Images, Layers3, Loader2, LogIn, RotateCcw, ScanSearch, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -183,7 +184,7 @@ export default function ReferenceCanvas() {
             space,
           },
         });
-      const { revision, ...payment } = await localStore.commitGeneratedRevision(project.project_id, {
+      const { revision } = await localStore.commitGeneratedRevision(project.project_id, {
         image_url: generated.url,
         source_image_url: activeRevision?.image_url || null,
         parent_asset_id: activeRevision?.revision_id || null,
@@ -381,12 +382,12 @@ export default function ReferenceCanvas() {
       </section>}
 
       <RecentRevisionLauncher projects={projects} disabled={busy} />
-      <Button type="button" variant="outline" disabled={busy || !activeRevision} onClick={loadCandidate}><Check className="mr-2 h-4 w-4" />登錄／讀取目前版本的核准紀錄</Button>
-      <Button type="button" disabled={busy || !project || !canGenerateProposal} onClick={() => generateProposal(true)}><Wand2 className="mr-2 h-4 w-4" />{singleProposal ? includedDelivery ? '補齊方案內含圖片（陽台除外，不扣點）' : '單次提案已交付，不重複補圖' : `補齊每空間 4 張候選圖（陽台除外，無原照 ${txt2imgCost} 點／有原照 ${img2imgCost} 點${missingCompletionCost > 0 ? `，本次預估 ${missingCompletionCost} 點` : ''}）`}</Button>
+      <IconTooltipButton type="button" variant="outline" size="icon" disabled={busy || !activeRevision} onClick={loadCandidate} label="登錄／讀取目前版本的核准紀錄" icon={<FileCheck2 className="h-4 w-4" />} />
+      <IconTooltipButton type="button" variant="default" size="icon" disabled={busy || !project || !canGenerateProposal} onClick={() => generateProposal(true)} label={singleProposal ? includedDelivery ? '補齊方案內含圖片（陽台除外，不扣點）' : '單次提案已交付，不重複補圖' : `補齊每空間 4 張候選圖（陽台除外，無原照 ${txt2imgCost} 點／有原照 ${img2imgCost} 點${missingCompletionCost > 0 ? `，本次預估 ${missingCompletionCost} 點` : ''}）`} icon={<Images className="h-4 w-4" />} />
       {activeRevision?.provenance && <p className="text-sm text-amber-800">{activeRevision.provenance === 'no_photo_concept' ? '無原照概念圖：空間幾何為推估。' : '原照衍生設計圖：新增內容須核對。'}非四方向實測重建，仍須人工核准。</p>}
       {project && <ProposalContextEditor key={project.project_id} project={project} disabled={busy} />}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newBranch} disabled={busy} onChange={(event) => setNewBranch(event.target.checked)} />下次改版建立獨立分支</label>
-      <Button type="button" variant="outline" disabled={busy || !activeRevision} onClick={createBranch}><Layers3 className="mr-2 h-4 w-4" />從此版本建立分支</Button>
+      <IconTooltipButton type="button" variant="outline" size="icon" disabled={busy || !activeRevision} onClick={createBranch} label="從此版本建立分支" icon={<Layers3 className="h-4 w-4" />} />
       {activeRevision && <p className="break-all text-xs text-stone-600">分支：{activeRevision.branch_id || activeRevision.revision_id} · 來源版本：{activeRevision.parent_asset_id || "原始版本／舊版未記錄"}</p>}
       {handoffError && <p role="alert">{handoffError}</p>}
       <ProjectRevisionPicker target="AIGenerate" project={project} value={activeRevisionId} disabled={busy} onSelect={(revision) => { setActiveRevisionId(revision.revision_id); setSpace(revision.space || "客廳"); setAssetCandidate(null); setShowDifference(false); maskCanvasRef.current?.clear(); }} />
@@ -402,11 +403,11 @@ export default function ReferenceCanvas() {
                   ? <ImageDifferenceViewer beforeUrl={activeRevision.source_image_url} afterUrl={activeRevision.image_url} />
                   : <ImageMaskCanvas ref={maskCanvasRef} imageUrl={activeRevision.image_url} enabled />}
                 <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                  <Button type="button" size="sm" variant="outline" onClick={() => maskCanvasRef.current?.clear()}><Eraser className="mr-2 h-4 w-4" />清除 Mask</Button>
-                  <Button type="button" size="sm" variant="outline" disabled={!activeRevision.source_image_url} onClick={() => setShowDifference((value) => !value)}><ScanSearch className="mr-2 h-4 w-4" />{showDifference ? "返回圈選" : "前後比較"}</Button>
-                  <Button type="button" size="sm" variant="outline" disabled={!activeRevision.source_image_url || busy} onClick={revertToSource}><RotateCcw className="mr-2 h-4 w-4" />建立回退版</Button>
+                  <IconTooltipButton type="button" size="icon" variant="outline" className="h-8 w-full" onClick={() => maskCanvasRef.current?.clear()} label="清除 Mask" icon={<Eraser className="h-4 w-4" />} />
+                  <IconTooltipButton type="button" size="icon" variant="outline" className="h-8 w-full" disabled={!activeRevision.source_image_url} onClick={() => setShowDifference((value) => !value)} label={showDifference ? "返回圈選" : "前後比較"} icon={<ScanSearch className="h-4 w-4" />} />
+                  <IconTooltipButton type="button" size="icon" variant="outline" className="h-8 w-full" disabled={!activeRevision.source_image_url || busy} onClick={revertToSource} label="建立回退版" icon={<RotateCcw className="h-4 w-4" />} />
                 </div>
-                <Button type="button" variant={selectedRevisionIds.includes(activeRevision.revision_id) ? "default" : "outline"} className="mt-4 w-full" onClick={() => toggleRevision(activeRevision.revision_id)}><Check className="mr-2 h-4 w-4" />{selectedRevisionIds.includes(activeRevision.revision_id) ? "已選為採用圖片" : "選為採用圖片"}</Button>
+                <IconTooltipButton type="button" size="icon" variant={selectedRevisionIds.includes(activeRevision.revision_id) ? "default" : "outline"} className="mt-4 w-full" onClick={() => toggleRevision(activeRevision.revision_id)} label={selectedRevisionIds.includes(activeRevision.revision_id) ? "已選為採用圖片" : "選為採用圖片"} icon={<Check className="h-4 w-4" />} />
               </> : <div className="grid aspect-[4/3] place-items-center rounded-lg bg-stone-100 text-stone-500">尚無圖片</div>}
             </CardContent>
           </Card>
@@ -415,9 +416,9 @@ export default function ReferenceCanvas() {
             {(isAuthenticated || isBusinessPlan(planId)) && <>
               <VisualEditingIntentControls intentId={visualIntentId} onIntentChange={setVisualIntentId} semanticRegion={semanticRegion} onSemanticRegionChange={setSemanticRegion} referenceAssetIds={referenceAssetIds} onReferenceAssetIdsChange={setReferenceAssetIds} />
               <label className="text-sm font-medium">文字版本指示<Textarea disabled={busy} className="mt-2 min-h-28" placeholder="例如：建立較明亮的提案候選版本；保留格局與採光。" value={instruction} onChange={(event) => setInstruction(event.target.value)} /></label>
-              <Button type="button" variant="outline" className="w-full" disabled={busy || !activeRevision} onClick={generateRevision}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}產生候選版本（{img2imgCost} 點）</Button>
+              <IconTooltipButton type="button" size="icon" variant="outline" className="w-full" disabled={busy || !activeRevision} onClick={generateRevision} label={`產生候選版本（${img2imgCost} 點）`} icon={busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />} />
             </>}
-            {assetCandidate && <div className="border border-stone-200 bg-stone-50 p-3 text-sm"><div className="flex items-center justify-between gap-3"><span>Asset v{assetCandidate.revision}</span><Badge variant="secondary">{assetCandidate.status === "approved" ? "已核准" : "候選"}</Badge></div>{assetCandidate.status !== "approved" && <Button type="button" size="sm" className="mt-3 w-full" disabled={busy} onClick={approveCandidate}><Check className="mr-2 h-4 w-4" />人工核准資產版本</Button>}</div>}
+            {assetCandidate && <div className="border border-stone-200 bg-stone-50 p-3 text-sm"><div className="flex items-center justify-between gap-3"><span>Asset v{assetCandidate.revision}</span><Badge variant="secondary">{assetCandidate.status === "approved" ? "已核准" : "候選"}</Badge></div>{assetCandidate.status !== "approved" && <IconTooltipButton type="button" size="icon" variant="default" className="mt-3 h-8 w-full" disabled={busy} onClick={approveCandidate} label="人工核准資產版本" icon={<CheckCircle2 className="h-4 w-4" />} />}</div>}
             <div className="border-t pt-4">
               <p className="text-sm text-stone-600">已選 {selectedRevisionIds.length} 張。確認後建立不可覆寫的參考圖組版本。</p>
               <Button type="button" className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || !selectedRevisionIds.length} onClick={confirmSelection}>確定採用圖片</Button>
@@ -500,15 +501,16 @@ export default function ReferenceCanvas() {
                     </p>
                   )
                 ) : (
-                  <Button
+                  <IconTooltipButton
                     type="button"
+                    variant="default"
+                    size="icon"
                     className="w-full bg-stone-900 text-white hover:bg-stone-800"
                     disabled={busy || !confirmedSet || !canGenerateProposal}
                     onClick={() => generateProposal(false)}
-                  >
-                    <Wand2 className="mr-2 h-4 w-4" />
-                    {includedDelivery ? "建立方案內含提案（不扣點）" : `建立提案草稿（${proposalCost} 點）`}
-                  </Button>
+                    label={includedDelivery ? "建立方案內含提案（不扣點）" : `建立提案草稿（${proposalCost} 點）`}
+                    icon={<Sparkles className="h-4 w-4" />}
+                  />
                 )}
               </CardContent>
             </Card>
@@ -540,17 +542,27 @@ export default function ReferenceCanvas() {
                 </ul>
 
                 {singleProposal ? (
-                  <Button type="button" variant="outline" className="w-full border-emerald-300 text-emerald-800" disabled>
-                    <Check className="mr-2 h-4 w-4 text-emerald-600" />
-                    已購買／已開通
-                  </Button>
+                  <IconTooltipButton
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="w-full border-emerald-300 text-emerald-800"
+                    disabled
+                    label="已購買／已開通"
+                    icon={<ShieldCheck className="h-4 w-4 text-emerald-600" />}
+                  />
                 ) : (
-                  <Button asChild className="w-full bg-amber-500 text-white hover:bg-amber-600">
+                  <IconTooltipButton
+                    asChild
+                    variant="default"
+                    size="icon"
+                    className="w-full bg-amber-500 text-white hover:bg-amber-600"
+                    label={`選擇單次購買方案（${singlePriceLabel}）`}
+                  >
                     <Link to={`${createPageUrl("PricingPlans")}?checkout=single&project=${encodeURIComponent(project.project_id)}`}>
-                      <CreditCard className="mr-2 h-4 w-4" />
-                      選擇單次購買方案（{singlePriceLabel}）
+                      <CreditCard className="h-4 w-4" />
                     </Link>
-                  </Button>
+                  </IconTooltipButton>
                 )}
               </CardContent>
             </Card>

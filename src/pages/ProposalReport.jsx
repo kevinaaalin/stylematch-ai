@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, Download, FileText, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Download, FileDown, FileText, Loader2, Presentation } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { localStore } from "@/lib/localStore";
 import { buildProposal, buildSampleProject } from "@/lib/proposalBuilder";
 import { createPageUrl } from "@/utils";
@@ -136,15 +137,43 @@ export default function ProposalReport() {
           <p className="mt-2 text-sm text-stone-600">包含完整圖像、概念、方案、材料、預算依據與待確認事項。下載不重新生圖、不扣點。</p>
           {versions.length > 0 && <label className="mt-3 block text-sm">提案版本<select disabled={isExporting} className="ml-2 max-w-full rounded-md border p-2" value={versionId} onChange={(event) => setVersionId(event.target.value)}><option value="">目前資料預覽</option>{versions.map((item) => <option key={item.version_id} value={item.version_id}>v{item.version} · {item.created_at}</option>)}</select></label>}
         </div>
-        <div className="flex max-w-full flex-wrap gap-2">
-          {['docx', 'pptx', 'pdf'].map(format => <Button key={format} variant="outline" onClick={() => downloadOffice(format)} disabled={isExporting || !versionId}><Download className="mr-2 h-4 w-4" />版本 {format.toUpperCase()}</Button>)}
-          <Button variant="outline" onClick={downloadDocument} disabled={isExporting || !versionId}><Download className="mr-2 h-4 w-4" />匯出版本資料 JSON</Button>
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          {[
+            { format: 'docx', icon: <FileText className="h-4 w-4" /> },
+            { format: 'pptx', icon: <Presentation className="h-4 w-4" /> },
+            { format: 'pdf', icon: <FileDown className="h-4 w-4" /> },
+          ].map(({ format, icon }) => (
+            <IconTooltipButton
+              key={format}
+              variant="outline"
+              size="icon"
+              onClick={() => downloadOffice(format)}
+              disabled={isExporting || !versionId}
+              label={`下載版本 ${format.toUpperCase()}`}
+              icon={icon}
+            />
+          ))}
+          <IconTooltipButton
+            variant="outline"
+            size="icon"
+            onClick={downloadDocument}
+            disabled={isExporting || !versionId}
+            label="匯出版本資料 JSON"
+            icon={<Download className="h-4 w-4" />}
+          />
           <Button variant="outline" onClick={downloadAwosBrief} disabled={isExporting}>匯出 AWOS 案件交接檔</Button>
-          <Link to={createPageUrl("MyProjects")}><Button variant="outline"><ArrowLeft className="mr-2 h-4 w-4" />返回專案</Button></Link>
-          <Button onClick={downloadPdf} disabled={isExporting} className="bg-stone-900 text-white hover:bg-stone-800">
-            {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
-            {isExporting ? "正在產生 PDF" : "下載完整 PDF"}
-          </Button>
+          <IconTooltipButton asChild variant="outline" size="icon" label="返回專案">
+            <Link to={createPageUrl("MyProjects")}><ArrowLeft className="h-4 w-4" /></Link>
+          </IconTooltipButton>
+          <IconTooltipButton
+            variant="default"
+            size="icon"
+            onClick={downloadPdf}
+            disabled={isExporting}
+            className="bg-stone-900 text-white hover:bg-stone-800"
+            label={isExporting ? "正在產生 PDF" : "下載完整 PDF"}
+            icon={isExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+          />
         </div>
       </div>
       <p className="mx-auto mb-4 max-w-[900px] px-4 text-sm text-stone-600">AWOS 交接檔僅包含本版本的案件需求與來源識別，不匯出聯絡信箱、生日欄位或圖片內容；需求自由文字仍請自行核對。匯入後仍須核准計畫，再重新產生概念成果；它不是完整圖文提案或治理核准。</p>

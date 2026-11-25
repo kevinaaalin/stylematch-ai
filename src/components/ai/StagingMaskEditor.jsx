@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Brush, Eraser, RotateCcw } from "lucide-react";
+import IconTooltipButton from "@/components/IconTooltipButton";
 
 // Staging mask editor: white = area AI may repaint (furnish), black = keep. The mask canvas is kept at the
 // normalized reference size so the submitted PNG matches the vgpumcp canvas exactly (no resize on the server).
@@ -139,22 +140,26 @@ const StagingMaskEditor = forwardRef(function StagingMaskEditor({ imageUrl, mask
         <canvas ref={maskRef} className="hidden" aria-hidden="true" />
       </div>
       <div className="shrink-0 flex flex-wrap items-center gap-1.5 text-[11px]">
-        <button
-          type="button"
+        <IconTooltipButton
+          variant="ghost"
+          size="icon"
           disabled={disabled || !ready}
+          aria-pressed={tool === "brush"}
           onClick={() => setTool("brush")}
-          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${tool === "brush" ? "bg-amber-600 text-white" : "bg-stone-100 text-stone-700"}`}
-        >
-          <Brush className="h-3 w-3" /> 加入
-        </button>
-        <button
-          type="button"
+          label="加入"
+          className={`h-7 w-7 rounded ${tool === "brush" ? "bg-amber-600 text-white hover:bg-amber-600 hover:text-white" : "bg-stone-100 text-stone-700 hover:bg-stone-200"}`}
+          icon={<Brush className="h-3.5 w-3.5" />}
+        />
+        <IconTooltipButton
+          variant="ghost"
+          size="icon"
           disabled={disabled || !ready}
+          aria-pressed={tool === "erase"}
           onClick={() => setTool("erase")}
-          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-semibold ${tool === "erase" ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-700"}`}
-        >
-          <Eraser className="h-3 w-3" /> 排除
-        </button>
+          label="排除"
+          className={`h-7 w-7 rounded ${tool === "erase" ? "bg-stone-900 text-white hover:bg-stone-900 hover:text-white" : "bg-stone-100 text-stone-700 hover:bg-stone-200"}`}
+          icon={<Eraser className="h-3.5 w-3.5" />}
+        />
         <label className="inline-flex items-center gap-1 text-stone-600">
           筆刷
           <input type="range" min="12" max="120" value={brush} disabled={disabled || !ready} onChange={(e) => setBrush(Number(e.target.value))} className="w-16" />
@@ -163,14 +168,15 @@ const StagingMaskEditor = forwardRef(function StagingMaskEditor({ imageUrl, mask
           地板線
           <input type="range" min="30" max="80" value={line} disabled={disabled || !ready} onChange={(e) => applyLine(Number(e.target.value))} className="w-16" />
         </label>
-        <button
-          type="button"
+        <IconTooltipButton
+          variant="ghost"
+          size="icon"
           disabled={disabled || !ready}
           onClick={() => applySuggestion()}
-          className="inline-flex items-center gap-1 rounded bg-stone-100 px-2 py-0.5 font-semibold text-stone-700"
-        >
-          <RotateCcw className="h-3 w-3" /> 重設
-        </button>
+          label="重設"
+          className="h-7 w-7 rounded bg-stone-100 text-stone-700 hover:bg-stone-200"
+          icon={<RotateCcw className="h-3.5 w-3.5" />}
+        />
       </div>
     </div>
   );

@@ -93,6 +93,12 @@ const GOOGLE_IMAGE_HIGH_QUALITY_MODEL = process.env.GOOGLE_IMAGE_HIGH_QUALITY_MO
 const AI_IMAGE_PROVIDER = process.env.AI_IMAGE_PROVIDER || (GOOGLE_GENAI_API_KEY ? "google_gemini" : "comfyui");
 const FLOORPLAN_PDFTOPPM = resolveHostBinary(process.env.FLOORPLAN_PDFTOPPM, "pdftoppm", "C:\\Users\\Kevin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\poppler\\Library\\bin\\pdftoppm.exe");
 const PANORAMA_WORKFLOW_VERSION = "stylematch-panorama-4dir-v1";
+const PANO360_CUBEMAP_POLES = !["0", "false", "off", "no"].includes(String(process.env.PANO360_CUBEMAP_POLES ?? "true").trim().toLowerCase());
+const PANO360_POLE_STAGGER_MS = (() => {
+  const parsed = Number(process.env.PANO360_POLE_STAGGER_MS);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6000;
+})();
+const PANO360_CUBEMAP_PYTHON_SCRIPT = join(__dirname, "scripts", "pano360_polar_cubemap.py");
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 // Single complete design proposal price (TWD). Admin ruling 2026-11-24: promo NT$999, list NT$1,999.
 // Restore the list price by setting STYLEMATCH_SINGLE_PROPOSAL_PRICE_TWD=1999 (no code change).
@@ -2777,6 +2783,7 @@ async function prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, target
   if (!Object.keys(inputPaths).length && !concept) return null;
   const erpDraftPath = join(taskDir, "erp-draft.png");
   const maskPath = join(taskDir, "erp-mask.png");
+  const validMaskPath = join(taskDir, "erp-valid-mask.png");
   const manifestPath = join(taskDir, "manifest.json");
   const script = join(root, "scripts", "four_direction_to_erp.py");
   const args = [
@@ -2786,6 +2793,7 @@ async function prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, target
     ...(concept ? ["--concept-only"] : []),
     "--output", erpDraftPath,
     "--mask-output", maskPath,
+    "--valid-mask-output", validMaskPath,
     "--manifest-output", manifestPath,
     "--width", String(targetWidth),
     "--height", String(targetHeight),
@@ -2793,13 +2801,239 @@ async function prepareVgpuPanoramaSources(payload, aiTaskId, targetWidth, target
   ];
   const pyRes = spawnSync(COMFYUI_PYTHON, args, { cwd: root, encoding: "utf8", timeout: 120000, windowsHide: true });
   if (pyRes.error || pyRes.status !== 0 || !existsSync(manifestPath)) {
-    return { taskDir, erpDraftPath: null, maskPath: null, manifest: { workflow_version: completion ? (concept ? "stylematch-concept-room-v1" : "stylematch-partial-room-completion-v1") : PANORAMA_WORKFLOW_VERSION, concept_only: concept } };
+    return { taskDir, erpDraftPath: null, maskPath: null, validMaskPath: null, manifest: { workflow_version: completion ? (concept ? "stylematch-concept-room-v1" : "stylematch-partial-room-completion-v1") : PANORAMA_WORKFLOW_VERSION, concept_only: concept } };
   }
   return {
     taskDir,
     erpDraftPath: existsSync(erpDraftPath) ? erpDraftPath : null,
     maskPath: existsSync(maskPath) ? maskPath : null,
+    validMaskPath: existsSync(validMaskPath) ? validMaskPath : null,
     manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
+  };
+}
+
+function runPano360Python(args) {
+  const res = spawnSync(COMFYUI_PYTHON, [PANO360_CUBEMAP_PYTHON_SCRIPT, ...args], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 120000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) {
+    throw Object.assign(
+      new Error(`pano360_polar_cubemap failed: ${res.error?.message || res.stderr || "unknown error"}`),
+      { code: "PANO360_GEOMETRY_FAILED" },
+    );
+  }
+  const lines = String(res.stdout || "").trim().split("\n").filter(Boolean);
+  return lines.length ? JSON.parse(lines[lines.length - 1]) : {};
+}
+
+function buildPano360PolePrompts({ userPrompt, baseNegativePrompt }) {
+  const styleContext = String(userPrompt || "").trim();
+  const baseNeg = String(baseNegativePrompt || "").trim();
+  const prefix = styleContext ? `${styleContext}, ` : "";
+  return {
+    zenithPrompt: `${prefix}seamless flat architectural ceiling viewed from straight below, continuous plaster or wood ceiling matching surrounding perimeter walls, subtle recessed lighting, no walls, no furniture, no windows, no plants, no radial seams`,
+    zenithNegative: `${baseNeg ? `${baseNeg}, ` : ""}walls, furniture, windows, plants, radial seams, floor, sofa, bed, table, chair, distortion`,
+    nadirPrompt: `${prefix}seamless architectural floor viewed from straight above, continuous matching hardwood, stone tile or clean rug continuing from surrounding perimeter edges, no extra sofas, no beds, no tables, no chairs, no radial seams`,
+    nadirNegative: `${baseNeg ? `${baseNeg}, ` : ""}ceiling, chandelier, recessed lights, extra sofas, beds, tables, chairs, radial seams, walls, distortion`,
+  };
+}
+
+async function runPano360CubemapPolesPipeline({
+  panoPrep,
+  payload,
+  panoPrompts,
+  targetWidth,
+  targetHeight,
+  samplerName,
+  scheduler,
+  growMaskBy,
+  videoCtx,
+  videoAuth,
+  aiTaskId,
+}) {
+  const taskDir = panoPrep.taskDir;
+  const rolledPath = join(taskDir, "erp-rolled.png");
+  const rolledMaskPath = join(taskDir, "erp-rolled-mask.png");
+  const rollManifestPath = join(taskDir, "roll-manifest.json");
+  const rollMeta = runPano360Python([
+    "prepare-horizontal-roll",
+    "--erp", panoPrep.erpDraftPath,
+    "--seam-mask", panoPrep.maskPath,
+    ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
+    "--output", rolledPath,
+    "--mask-output", rolledMaskPath,
+    "--manifest-output", rollManifestPath,
+  ]);
+
+  const baseSeed = Number.isSafeInteger(payload.seed) ? payload.seed : undefined;
+  const stage1Steps = 28;
+  const stage1Cfg = 6.5;
+  const stage1Grow = Number.isInteger(Number(growMaskBy)) ? Number(growMaskBy) : 12;
+  const stage1Rendered = await runVideoMcpImageRender({
+    createPayload: {
+      mode: "sdxl_inpaint",
+      raw_prompt: true,
+      reference_image: `data:image/png;base64,${readFileSync(rolledPath).toString("base64")}`,
+      mask_image: `data:image/png;base64,${readFileSync(rolledMaskPath).toString("base64")}`,
+      allow_mask_resize: false,
+      grow_mask_by: stage1Grow,
+      target_width: targetWidth,
+      target_height: targetHeight,
+      free_text: panoPrompts.prompt,
+      negative_prompt: panoPrompts.negativePrompt,
+      denoise: 1.0,
+      steps: stage1Steps,
+      cfg: stage1Cfg,
+      sampler_name: samplerName,
+      scheduler,
+      render: { steps: stage1Steps, cfg: stage1Cfg, sampler_name: samplerName, scheduler, grow_mask_by: stage1Grow },
+      seed: baseSeed,
+      project_id: payload.stylematch_project_id || null,
+    },
+    videoCtx,
+    videoAuth,
+    aiTaskId,
+    execTimeoutSeconds: payload.exec_timeout_seconds,
+  });
+  if (!stage1Rendered.ok) {
+    throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} stage 1 returned low_change`), {
+      code: "VGPUMCP_PANORAMA_LOW_CHANGE",
+      details: {
+        job_id: stage1Rendered.createdRender?.videomcp_job_id || null,
+        render_id: stage1Rendered.createdRender?.render_id || null,
+        createdRender: stage1Rendered.createdRender || null,
+      },
+    });
+  }
+
+  const stage1OutPath = join(taskDir, "erp-stage1-inpainted.png");
+  writeFileSync(stage1OutPath, stage1Rendered.imgOut.bytes);
+
+  const unrolledPath = join(taskDir, "erp-unrolled.png");
+  const knownMaskPath = join(taskDir, "erp-known-mask.png");
+  const zenithFacePath = join(taskDir, "zenith-face.png");
+  const zenithMaskPath = join(taskDir, "zenith-mask.png");
+  const nadirFacePath = join(taskDir, "nadir-face.png");
+  const nadirMaskPath = join(taskDir, "nadir-mask.png");
+  const polesManifestPath = join(taskDir, "poles-manifest.json");
+  const polesManifest = runPano360Python([
+    "unroll-and-extract-poles",
+    "--inpainted-erp", stage1OutPath,
+    "--draft-erp", panoPrep.erpDraftPath,
+    "--seam-mask", panoPrep.maskPath,
+    ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
+    "--rolled-mask", rolledMaskPath,
+    "--unrolled-output", unrolledPath,
+    "--known-mask-output", knownMaskPath,
+    "--zenith-face", zenithFacePath,
+    "--zenith-mask", zenithMaskPath,
+    "--nadir-face", nadirFacePath,
+    "--nadir-mask", nadirMaskPath,
+    "--manifest-output", polesManifestPath,
+    "--face-size", "1024",
+    "--face-fov", "124",
+  ]);
+
+  const polePrompts = buildPano360PolePrompts({
+    userPrompt: payload.prompt,
+    baseNegativePrompt: panoPrompts.negativePrompt,
+  });
+  const poleSteps = 26;
+  const poleCfg = 6.5;
+  const poleSize = 1024;
+  const canInpaintZenith = Number(polesManifest.zenith_mask_coverage_ratio) >= 0.01 && Number(polesManifest.zenith_mask_coverage_ratio) <= 0.99;
+  const canInpaintNadir = Number(polesManifest.nadir_mask_coverage_ratio) >= 0.01 && Number(polesManifest.nadir_mask_coverage_ratio) <= 0.99;
+
+  let poleAborted = false;
+  const runPoleRender = async ({ facePath, maskPath, prompt, negPrompt, seedOffset, delayMs }) => {
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    if (poleAborted) {
+      throw Object.assign(new Error("Parallel pole render aborted after sibling failure."), { code: "PANO360_POLE_ABORTED" });
+    }
+    const rendered = await runVideoMcpImageRender({
+      createPayload: {
+        mode: "sdxl_inpaint",
+        raw_prompt: true,
+        reference_image: `data:image/png;base64,${readFileSync(facePath).toString("base64")}`,
+        mask_image: `data:image/png;base64,${readFileSync(maskPath).toString("base64")}`,
+        allow_mask_resize: false,
+        grow_mask_by: stage1Grow,
+        target_width: poleSize,
+        target_height: poleSize,
+        free_text: prompt,
+        negative_prompt: negPrompt,
+        denoise: 1.0,
+        steps: poleSteps,
+        cfg: poleCfg,
+        sampler_name: samplerName,
+        scheduler,
+        render: { steps: poleSteps, cfg: poleCfg, sampler_name: samplerName, scheduler, grow_mask_by: stage1Grow },
+        seed: baseSeed !== undefined ? baseSeed + seedOffset : undefined,
+        project_id: payload.stylematch_project_id || null,
+      },
+      videoCtx,
+      videoAuth,
+      aiTaskId,
+      execTimeoutSeconds: payload.exec_timeout_seconds,
+    });
+    if (!rendered.ok) {
+      throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} pole pass returned low_change`), {
+        code: "VGPUMCP_PANORAMA_LOW_CHANGE",
+        details: {
+          job_id: rendered.createdRender?.videomcp_job_id || null,
+          render_id: rendered.createdRender?.render_id || null,
+          createdRender: rendered.createdRender || null,
+        },
+      });
+    }
+    return rendered;
+  };
+
+  const zenithPromise = canInpaintZenith
+    ? runPoleRender({ facePath: zenithFacePath, maskPath: zenithMaskPath, prompt: polePrompts.zenithPrompt, negPrompt: polePrompts.zenithNegative, seedOffset: 1, delayMs: 0 })
+      .catch((err) => { poleAborted = true; throw err; })
+    : Promise.resolve(null);
+  const nadirPromise = canInpaintNadir
+    ? runPoleRender({ facePath: nadirFacePath, maskPath: nadirMaskPath, prompt: polePrompts.nadirPrompt, negPrompt: polePrompts.nadirNegative, seedOffset: 2, delayMs: canInpaintZenith ? PANO360_POLE_STAGGER_MS : 0 })
+      .catch((err) => { poleAborted = true; throw err; })
+    : Promise.resolve(null);
+
+  const [zenithRendered, nadirRendered] = await Promise.all([zenithPromise, nadirPromise]);
+
+  const zenithAfterPath = join(taskDir, "zenith-after.png");
+  const nadirAfterPath = join(taskDir, "nadir-after.png");
+  writeFileSync(zenithAfterPath, zenithRendered ? zenithRendered.imgOut.bytes : readFileSync(zenithFacePath));
+  writeFileSync(nadirAfterPath, nadirRendered ? nadirRendered.imgOut.bytes : readFileSync(nadirFacePath));
+
+  const finalPanoPath = join(taskDir, "final-erp.png");
+  const metricsPath = join(taskDir, "compose-metrics.json");
+  const metrics = runPano360Python([
+    "compose-poles",
+    "--unrolled-erp", unrolledPath,
+    "--zenith-after", zenithAfterPath,
+    "--nadir-after", nadirAfterPath,
+    "--known-mask", knownMaskPath,
+    ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
+    "--seam-mask", panoPrep.maskPath,
+    "--draft-erp", panoPrep.erpDraftPath,
+    "--output", finalPanoPath,
+    "--metrics-output", metricsPath,
+    "--face-fov", "124",
+  ]);
+
+  return {
+    bytes: readFileSync(finalPanoPath),
+    metrics,
+    rollMeta,
+    polesManifest,
+    stage1Rendered,
+    zenithRendered,
+    nadirRendered,
   };
 }
 
@@ -3460,16 +3694,19 @@ async function createImageTask(payload, ctx) {
         fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
       }
       const initialPanoBackend = panoUseInpaint ? SDXL_INPAINT_BACKEND : panoUseImg2Img ? SDXL_IMG2IMG_BACKEND : VGPUMCP_TXT2IMG_BACKEND;
+      const panoUseCubemapPoles = Boolean(PANO360_CUBEMAP_POLES && panoUseInpaint);
       const panoInpaintMode = panoUseInpaint ? "vae_encode_for_inpaint" : null;
-      const panoDenoise = ORIG_COMFY_PARITY
-        ? (panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.denoise : panoUseImg2Img ? 0.72 : 1.0)
-        : (panoUseInpaint ? 0.72 : 0.35);
-      const panoSteps = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.steps : (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : undefined);
-      const panoCfg = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.cfg : (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : undefined);
-      const panoSampler = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.sampler_name : undefined;
-      const panoScheduler = ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.scheduler : undefined;
+      const panoDenoise = panoUseCubemapPoles
+        ? 1.0
+        : ORIG_COMFY_PARITY
+          ? (panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.denoise : panoUseImg2Img ? 0.72 : 1.0)
+          : (panoUseInpaint ? 0.72 : 0.35);
+      const panoSteps = panoUseCubemapPoles ? 28 : ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.steps : (Number.isInteger(Number(payload.steps)) ? Number(payload.steps) : undefined);
+      const panoCfg = panoUseCubemapPoles ? 6.5 : ORIG_COMFY_PARITY ? ORIG_COMFY_PANORAMA_RENDER.cfg : (Number.isFinite(Number(payload.cfg)) ? Number(payload.cfg) : undefined);
+      const panoSampler = (panoUseCubemapPoles || ORIG_COMFY_PARITY) ? ORIG_COMFY_PANORAMA_RENDER.sampler_name : undefined;
+      const panoScheduler = (panoUseCubemapPoles || ORIG_COMFY_PARITY) ? ORIG_COMFY_PANORAMA_RENDER.scheduler : undefined;
       const panoGrowMaskBy = panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.grow_mask_by : null;
-      const panoPrompts = ORIG_COMFY_PARITY
+      const panoPrompts = (ORIG_COMFY_PARITY || panoUseCubemapPoles)
         ? buildOrigComfyPanoramaPrompts({ prompt: payload.prompt, negativePrompt })
         : {
           prompt: `360-degree full-sphere equirectangular interior panorama (exact 2:1 projection, 360x180 FOV), seamless left-right horizontal wrap boundary, single shared camera center, continuous ceiling and floor, photorealistic architectural interior visualization, ${payload.prompt.trim()}`,
@@ -3482,6 +3719,7 @@ async function createImageTask(payload, ctx) {
         backend: initialPanoBackend,
         gpu_shape: "L4",
         projection: "equirectangular_2_1",
+        pano360_mode: panoUseCubemapPoles ? "cubemap_poles_v1" : "legacy_erp_v1",
         output_canvas: { width: targetWidth, height: targetHeight },
         ...(ORIG_COMFY_PARITY ? {
           orig_comfy_parity: true,
@@ -3506,11 +3744,11 @@ async function createImageTask(payload, ctx) {
       db.prepare("UPDATE ai_image_tasks SET provider_id=?,model_id=?,provider_metadata=?,user_id=? WHERE ai_task_id=?")
         .run("vgpumcp", initialPanoBackend, JSON.stringify(panoMetaBase), effectiveUserIdVgpu, aiTaskId);
       void (async () => {
+        let renderJobId = null;
         try {
           let rawGeneratedBytes = null;
           let usedBackend = VGPUMCP_TXT2IMG_BACKEND;
           let jobId = null;
-          let renderJobId = null;
           let colabAccount = null;
           let accountId = null;
           let accountLabel = null;
@@ -3519,8 +3757,47 @@ async function createImageTask(payload, ctx) {
           let gpuHardware = null;
           let receipt = null;
           let fallbackNote = null;
+          let cubemapResult = null;
 
-          if (panoUseInpaint || panoUseImg2Img) {
+          if (panoUseCubemapPoles) {
+            try {
+              cubemapResult = await runPano360CubemapPolesPipeline({
+                panoPrep,
+                payload,
+                panoPrompts,
+                targetWidth,
+                targetHeight,
+                samplerName: panoSampler,
+                scheduler: panoScheduler,
+                growMaskBy: panoGrowMaskBy,
+                videoCtx,
+                videoAuth,
+                aiTaskId,
+              });
+              const primaryStage = cubemapResult.stage1Rendered;
+              rawGeneratedBytes = cubemapResult.bytes;
+              usedBackend = initialPanoBackend;
+              jobId = primaryStage.createdRender.videomcp_job_id || primaryStage.createdRender.render_id;
+              renderJobId = primaryStage.createdRender.render_id || null;
+              const extracted = extractVideoRenderMeta(primaryStage.renderStat, primaryStage.createdRender);
+              colabAccount = extracted.account_label;
+              accountLabel = extracted.account_label;
+              accountId = extracted.account;
+              suppliedAccounts = extracted.supplied_accounts;
+              rotation = extracted.rotation;
+              gpuHardware = extracted.gpu_hardware;
+              const stageUnits = [cubemapResult.stage1Rendered, cubemapResult.zenithRendered, cubemapResult.nadirRendered]
+                .filter(Boolean)
+                .reduce((sum, r) => sum + (Number(r.renderStat?.actual_cost_units) || 0), 0);
+              receipt = { compute_units: stageUnits, ...(primaryStage.renderStat.backend?.data?.result || {}) };
+            } catch (panoCubemapErr) {
+              if (!ORIG_COMFY_PARITY && txt2imgReady && VGPUMCP_PRE_S1_FALLBACK_CODES.has(panoCubemapErr?.code) && panoCubemapErr?.details?.outcome_class !== "indeterminate") {
+                fallbackNote = `fallback_from_${panoCubemapErr.code}`;
+              } else {
+                throw panoCubemapErr;
+              }
+            }
+          } else if (panoUseInpaint || panoUseImg2Img) {
             try {
               const erpDraftDataUrl = `data:image/png;base64,${readFileSync(panoPrep.erpDraftPath).toString("base64")}`;
               const erpMaskDataUrl = panoUseInpaint ? `data:image/png;base64,${readFileSync(panoPrep.maskPath).toString("base64")}` : null;
@@ -3629,7 +3906,9 @@ async function createImageTask(payload, ctx) {
           }
 
           let erpBytes = rawGeneratedBytes;
-          if (ORIG_COMFY_PARITY) {
+          if (cubemapResult) {
+            erpBytes = cubemapResult.bytes;
+          } else if (ORIG_COMFY_PARITY) {
             const rawDims = imageDimensions(rawGeneratedBytes, "image/png");
             if (usedBackend === VGPUMCP_TXT2IMG_BACKEND || !rawDims || rawDims.width !== targetWidth || rawDims.height !== targetHeight) {
               erpBytes = ensurePanorama2to1Png(rawGeneratedBytes, { targetWidth, targetHeight, pythonBin: COMFYUI_PYTHON });
@@ -3650,6 +3929,21 @@ async function createImageTask(payload, ctx) {
             expectedHeight: targetHeight,
             outputType: "equirectangular_2_1",
           });
+          const cubemapMeta = cubemapResult ? {
+            pano360_mode: "cubemap_poles_v1",
+            y0_std: cubemapResult.metrics.y0_std,
+            y_last_std: cubemapResult.metrics.y_last_std,
+            wrap_seam_mae: cubemapResult.metrics.wrap_seam_mae,
+            y0_span: cubemapResult.metrics.y0_span,
+            y_last_span: cubemapResult.metrics.y_last_span,
+            wrap_ratio: cubemapResult.metrics.wrap_ratio,
+            pano360_metrics: cubemapResult.metrics,
+            stage_renders: [
+              { stage: "horizontal_roll", render_id: cubemapResult.stage1Rendered?.createdRender?.render_id || null, job_id: cubemapResult.stage1Rendered?.createdRender?.videomcp_job_id || null },
+              ...(cubemapResult.zenithRendered ? [{ stage: "zenith_pole", render_id: cubemapResult.zenithRendered.createdRender?.render_id || null, job_id: cubemapResult.zenithRendered.createdRender?.videomcp_job_id || null }] : []),
+              ...(cubemapResult.nadirRendered ? [{ stage: "nadir_pole", render_id: cubemapResult.nadirRendered.createdRender?.render_id || null, job_id: cubemapResult.nadirRendered.createdRender?.videomcp_job_id || null }] : []),
+            ],
+          } : { pano360_mode: "legacy_erp_v1" };
           db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,model_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?")
             .run(
               jobId,
@@ -3660,6 +3954,7 @@ async function createImageTask(payload, ctx) {
               JSON.stringify(qualityReport),
               JSON.stringify({
                 ...panoMetaBase,
+                ...cubemapMeta,
                 backend: usedBackend,
                 ...(renderJobId ? { render_id: renderJobId } : {}),
                 job_id: jobId,
@@ -3670,7 +3965,7 @@ async function createImageTask(payload, ctx) {
                 rotation,
                 ...(gpuHardware ? { gpu_hardware: gpuHardware } : {}),
                 fallback_note: fallbackNote,
-                postprocessed: !ORIG_COMFY_PARITY,
+                postprocessed: cubemapResult ? true : !ORIG_COMFY_PARITY,
                 bytes: erpBytes.length,
                 sha256: finalSha,
               }),
@@ -5785,6 +6080,11 @@ const server = createServer(async (req, res) => {
         panorama_input: "front_right_back_left",
         panorama_projection: "equirectangular_2_1",
         panorama_provider: panoramaProvider,
+        pano360_cubemap_poles: {
+          enabled: PANO360_CUBEMAP_POLES,
+          mode: PANO360_CUBEMAP_POLES ? "cubemap_poles_v1" : "legacy_erp_v1",
+          pole_stagger_ms: PANO360_POLE_STAGGER_MS,
+        },
       });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ai/style-vision/health") {

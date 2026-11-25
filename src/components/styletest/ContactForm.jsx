@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -365,19 +366,20 @@ export default function ContactForm({ testResult, onSubmit, isSubmitting, setIsS
             </div>
           )}
 
-          <Button
+          <IconTooltipButton
             type="submit"
+            variant="default"
             size="lg"
             disabled={isSubmitting}
             aria-disabled={isSubmitting || hasIncompleteItems}
+            label={isSubmitting ? "正在送出" : "寄送結果並查看服務選項"}
             className={`w-full text-white ${
               hasIncompleteItems && !isSubmitting
                 ? "bg-stone-500 hover:bg-stone-600"
                 : "bg-stone-900 hover:bg-stone-800"
             }`}
-          >
-            {isSubmitting ? <><Loader2 className="mr-2 h-5 w-5 animate-spin" />正在送出</> : <><CheckCircle className="mr-2 h-5 w-5" />寄送結果並查看服務選項</>}
-          </Button>
+            icon={isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle className="h-5 w-5" />}
+          />
         </form>
       </CardContent>
     </Card>

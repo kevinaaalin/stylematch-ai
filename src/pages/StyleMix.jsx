@@ -6,7 +6,7 @@ import { fuseStyleDNA, buildStyleMixPrompt, MIX_DIMENSIONS } from '@/lib/styleMi
 import StyleMixImageSource from '@/components/StyleMixImageSource';
 import { createAndWaitForImageTask } from '@/lib/aiImageTasks';
 import { requireBusinessPlan } from '@/lib/planAccess';
-import { Button } from '@/components/ui/button';
+import IconTooltipButton from '@/components/IconTooltipButton';
 import { localStore } from '@/lib/localStore';
 import { useAuth } from '@/lib/authContext';
 
@@ -105,7 +105,14 @@ export default function StyleMix() {
       <label className="grid gap-2">設計目標<select value={target} onChange={event => setTarget(event.target.value)} className="rounded border p-2">{Object.entries({ interior:'室內空間', furniture:'沙發', appliance:'家電', fashion:'服裝', sculpture:'雕塑' }).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
     </fieldset>
     <div className="mt-5 flex flex-wrap items-center gap-4">
-      <Button disabled={busy} onClick={generate}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wand2 className="mr-2 h-4 w-4" />}產生候選圖（{txt2imgCost} 點）</Button>
+      <IconTooltipButton
+        variant="default"
+        size="icon"
+        disabled={busy}
+        onClick={generate}
+        label={`產生候選圖（${txt2imgCost} 點）`}
+        icon={busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+      />
       {isAuthenticated && (
         <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-xs font-semibold text-amber-900">
           <Coins className="h-3.5 w-3.5 text-amber-600" /> 可用點數：{pointsBalance} 點

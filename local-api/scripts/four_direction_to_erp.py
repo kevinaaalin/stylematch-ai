@@ -59,7 +59,8 @@ def fill_missing_vertical(rgb: np.ndarray, valid: np.ndarray) -> np.ndarray:
 
 
 def compose(inputs: dict[str, Path], output: Path, mask_output: Path, manifest_output: Path,
-            width: int, height: int, hfov: float, seam_degrees: float, allow_partial: bool = False, concept_only: bool = False) -> dict:
+            width: int, height: int, hfov: float, seam_degrees: float, allow_partial: bool = False,
+            concept_only: bool = False, valid_mask_output: Path | None = None) -> dict:
     if width != height * 2:
         raise ValueError("Equirectangular output must use an exact 2:1 width-to-height ratio.")
     if concept_only and inputs:
@@ -129,6 +130,9 @@ def compose(inputs: dict[str, Path], output: Path, mask_output: Path, manifest_o
     output.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(rgba, "RGBA").save(output)
     Image.fromarray(np.where(seam_mask, 255, 0).astype(np.uint8), "L").save(mask_output)
+    if valid_mask_output is not None:
+        valid_mask_output.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(np.where(valid, 255, 0).astype(np.uint8), "L").save(valid_mask_output)
 
     manifest = {
         "workflow_version": "stylematch-concept-room-v1" if concept_only else "stylematch-partial-room-completion-v1" if allow_partial else WORKFLOW_VERSION,
@@ -138,6 +142,7 @@ def compose(inputs: dict[str, Path], output: Path, mask_output: Path, manifest_o
         "camera": {"shared_center_required": True, "horizontal_fov_degrees": hfov},
         "output": {"path": str(output), "width": width, "height": height},
         "mask": {"path": str(mask_output), "coverage_ratio": round(float(seam_mask.mean()), 6)},
+        **({"valid_mask": {"path": str(valid_mask_output), "coverage_ratio": round(float(valid.mean()), 6)}} if valid_mask_output is not None else {}),
         "inputs": [{"direction": direction, "path": str(inputs[direction]), "sha256": sha256(inputs[direction])} for direction in YAW_BY_DIRECTION if direction in inputs],
         "inferred_directions": [direction for direction in YAW_BY_DIRECTION if direction not in inputs],
         "semantic_consistency_verified": False,
@@ -155,6 +160,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--concept-only", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--mask-output", type=Path)
+    parser.add_argument("--valid-mask-output", type=Path)
     parser.add_argument("--manifest-output", type=Path)
     parser.add_argument("--width", type=int, default=1536)
     parser.add_argument("--height", type=int, default=768)
@@ -167,12 +173,13 @@ def main() -> None:
     args = parse_args()
     output = args.output.resolve()
     mask_output = (args.mask_output or output.with_name(f"{output.stem}-mask.png")).resolve()
+    valid_mask_output = args.valid_mask_output.resolve() if args.valid_mask_output else None
     manifest_output = (args.manifest_output or output.with_suffix(".json")).resolve()
     inputs = {direction: getattr(args, direction).resolve() for direction in YAW_BY_DIRECTION if getattr(args, direction)}
     missing = [str(path) for path in inputs.values() if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"Missing input files: {', '.join(missing)}")
-    manifest = compose(inputs, output, mask_output, manifest_output, args.width, args.height, args.hfov, args.seam_degrees, args.allow_partial, args.concept_only)
+    manifest = compose(inputs, output, mask_output, manifest_output, args.width, args.height, args.hfov, args.seam_degrees, args.allow_partial, args.concept_only, valid_mask_output=valid_mask_output)
     print(json.dumps(manifest, ensure_ascii=False))
 
 

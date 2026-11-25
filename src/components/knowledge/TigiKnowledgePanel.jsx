@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { BookOpen, ExternalLink, FileSearch, Loader2, Search, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { buildProjectKnowledgeQuery, loadTigiKnowledgeIndex, queryTigiKnowledge } from "@/lib/tigiKnowledge";
@@ -71,9 +71,9 @@ export default function TigiKnowledgePanel({ project = null, compact = false }) 
         <Textarea value={query} onChange={(event) => setQuery(event.target.value)} className="min-h-28 bg-white" placeholder="輸入空間、預算、材料、交付或監管需求" />
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap gap-2">
-            {sampleQueries.slice(0, compact ? 1 : 3).map((sample) => <Button key={sample} type="button" variant="outline" size="sm" onClick={() => { setQuery(sample); runQuery(sample); }}><Sparkles className="h-4 w-4" />範例</Button>)}
+            {sampleQueries.slice(0, compact ? 1 : 3).map((sample) => <IconTooltipButton key={sample} variant="outline" size="icon" className="h-8 w-8" label={`範例：${sample}`} onClick={() => { setQuery(sample); runQuery(sample); }} icon={<Sparkles className="h-4 w-4" />} />)}
           </div>
-          <Button type="button" onClick={() => runQuery()} disabled={isLoading}>{isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}查詢 Knowledge</Button>
+          <IconTooltipButton variant="default" size="icon" onClick={() => runQuery()} disabled={isLoading} label={isLoading ? "查詢 Knowledge 中..." : "查詢 Knowledge"} icon={isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} />
         </div>
         {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
         {response && <div className="space-y-4">

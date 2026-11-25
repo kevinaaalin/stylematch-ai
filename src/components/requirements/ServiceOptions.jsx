@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { ArrowRight, CheckCircle2, CreditCard, ExternalLink, FolderKanban, Loader2, Sparkles, UserCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ProjectRequirement, SendEmail } from "@/lib/localAdapters";
 import { createPageUrl } from "@/utils";
@@ -132,25 +132,43 @@ export default function ServiceOptions({ formData, isSubmitting, setIsSubmitting
             </Alert>
           )}
           {completedProject.service_option === "ai_proposal" && (
-            <Link to={`${createPageUrl("PricingPlans")}?checkout=single&project=${completedProject.project_id}`}>
-              <Button className="mt-5 bg-stone-900 text-white hover:bg-stone-800">
-                <CreditCard className="mr-2 h-4 w-4" />前往單次方案付費頁
-              </Button>
-            </Link>
+            <IconTooltipButton
+              asChild
+              variant="default"
+              size="icon"
+              label="前往單次方案付費頁"
+              className="mt-5 bg-stone-900 text-white hover:bg-stone-800"
+            >
+              <Link to={`${createPageUrl("PricingPlans")}?checkout=single&project=${completedProject.project_id}`}>
+                <CreditCard className="h-4 w-4" />
+              </Link>
+            </IconTooltipButton>
           )}
           {completedProject.service_option === "platform_matching" && (
-            <Link to={createPageUrl("MyProjects")}>
-              <Button className="mt-5 bg-stone-900 text-white hover:bg-stone-800">
-                <FolderKanban className="mr-2 h-4 w-4" />查看媒合案件進度
-              </Button>
-            </Link>
+            <IconTooltipButton
+              asChild
+              variant="default"
+              size="icon"
+              label="查看媒合案件進度"
+              className="mt-5 bg-stone-900 text-white hover:bg-stone-800"
+            >
+              <Link to={createPageUrl("MyProjects")}>
+                <FolderKanban className="h-4 w-4" />
+              </Link>
+            </IconTooltipButton>
           )}
           {completedProject.service_option === "twcid_platform" && (
-            <a href="https://twcid.net" target="_blank" rel="noopener noreferrer">
-              <Button className="mt-5 bg-stone-900 text-white hover:bg-stone-800">
-                前往 TWCID 平台<ExternalLink className="ml-2 h-4 w-4" />
-              </Button>
-            </a>
+            <IconTooltipButton
+              asChild
+              variant="default"
+              size="icon"
+              label="前往 TWCID 平台"
+              className="mt-5 bg-stone-900 text-white hover:bg-stone-800"
+            >
+              <a href="https://twcid.net" target="_blank" rel="noopener noreferrer">
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            </IconTooltipButton>
           )}
           <div className="mt-4">
             <Link to={createPageUrl("MyProjects")} className="inline-flex items-center text-sm font-medium text-stone-600 hover:text-stone-950">
@@ -195,24 +213,26 @@ export default function ServiceOptions({ formData, isSubmitting, setIsSubmitting
                   </li>
                 ))}
               </ul>
-              <Button
+              <IconTooltipButton
                 type="button"
+                size="icon"
                 className={`mt-6 w-full ${option.highlighted ? "bg-amber-500 text-white hover:bg-amber-600" : ""}`}
                 variant={option.highlighted ? "default" : "outline"}
                 disabled={isSubmitting}
                 onClick={() => handleOptionSelect(option)}
-              >
-                {isSubmitting && selectedOption === option.id ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : option.id === "ai_proposal" ? (
-                  <CreditCard className="mr-2 h-4 w-4" />
-                ) : option.id === "twcid_platform" ? (
-                  <ExternalLink className="mr-2 h-4 w-4" />
-                ) : (
-                  <UserCheck className="mr-2 h-4 w-4" />
-                )}
-                {option.action}
-              </Button>
+                label={option.action}
+                icon={
+                  isSubmitting && selectedOption === option.id ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : option.id === "ai_proposal" ? (
+                    <CreditCard className="h-4 w-4" />
+                  ) : option.id === "twcid_platform" ? (
+                    <ExternalLink className="h-4 w-4" />
+                  ) : (
+                    <UserCheck className="h-4 w-4" />
+                  )
+                }
+              />
             </CardContent>
           </Card>
           );

@@ -1,7 +1,7 @@
 
 import React, { useState, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -146,15 +146,14 @@ export default function PreferenceForm({ formData, onChange }) {
               上傳您在網路上看到喜歡的室內設計照片
             </p>
             
-            <Button
+            <IconTooltipButton
               variant="outline"
+              size="icon"
               onClick={handleBrowseClick}
               disabled={isUploading}
-              className="gap-2"
-            >
-              <ImageIcon className="w-4 h-4" />
-              選擇照片
-            </Button>
+              label={isUploading ? "上傳中..." : "選擇照片"}
+              icon={isUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+            />
           </div>
 
           {/* 已上傳的參考照片 */}
@@ -173,14 +172,14 @@ export default function PreferenceForm({ formData, onChange }) {
                         className="w-full h-full object-cover"
                       />
                     </div>
-                    <Button
+                    <IconTooltipButton
                       variant="destructive"
                       size="icon"
+                      label={`移除參考照片 ${index + 1}`}
                       className="absolute top-1 right-1 w-5 h-5 opacity-0 group-hover:opacity-100 transition-opacity"
                       onClick={() => removeReferencePhoto(index)}
-                    >
-                      <X className="w-3 h-3" />
-                    </Button>
+                      icon={<X className="w-3 h-3" />}
+                    />
                   </div>
                 ))}
               </div>

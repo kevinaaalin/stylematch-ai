@@ -5,7 +5,6 @@ import {
   BriefcaseBusiness,
   Camera,
   CheckCircle2,
-  ChevronDown,
   Coins,
   Home,
   Inbox,
@@ -21,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -213,15 +213,21 @@ export default function Layout({ children }) {
             {isAuthenticated && user ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="sm" className="flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-full hover:bg-stone-100 border border-stone-200 shadow-sm">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
-                      {user.name ? user.name.slice(0, 1) : user.email ? user.email.slice(0, 1) : "U"}
-                    </div>
-                    <span className="text-xs font-medium text-stone-700 max-w-[110px] truncate">
-                      {user.name || user.email.split("@")[0]}
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
-                  </Button>
+                  <IconTooltipButton
+                    variant="ghost"
+                    size="icon"
+                    label={
+                      user.name && user.email
+                        ? `${user.name} (${user.email}) · 會員選單`
+                        : `${user.name || user.email || "會員"} · 會員選單`
+                    }
+                    className="h-9 w-9 rounded-full border border-stone-200 p-0 shadow-sm hover:bg-stone-100"
+                    icon={
+                      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-amber-600 text-xs font-bold text-white uppercase">
+                        {user.name ? user.name.slice(0, 1) : user.email ? user.email.slice(0, 1) : "U"}
+                      </span>
+                    }
+                  />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64 p-1.5 shadow-lg border-stone-200">
                   <div className="px-3 py-2.5">
@@ -302,9 +308,14 @@ export default function Layout({ children }) {
               </DropdownMenu>
             ) : (
               <div className="flex items-center gap-2">
-                <Button variant="ghost" size="sm" onClick={() => openAuthModal("login")} className="text-stone-600 hover:text-stone-900 text-xs">
-                  <LogIn className="mr-1.5 h-3.5 w-3.5" />登入
-                </Button>
+                <IconTooltipButton
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => openAuthModal("login")}
+                  label="登入"
+                  className="h-9 w-9 text-stone-600 hover:text-stone-900"
+                  icon={<LogIn className="h-4 w-4" />}
+                />
                 <Button size="sm" onClick={() => openAuthModal("register")} className="bg-stone-900 hover:bg-stone-800 text-white text-xs">
                   註冊
                 </Button>
@@ -350,15 +361,25 @@ export default function Layout({ children }) {
               {hasBusinessAccess && <><div className="my-2 border-t border-stone-200" /><p className="px-3 py-1 text-xs font-semibold text-stone-500">商業方案工具</p>{businessNavigation.map((item) => <Link key={item.title} to={item.url} onClick={() => setIsMobileMenuOpen(false)} className={navLinkClass(item.url)}><item.icon className="h-4 w-4" />{item.title}</Link>)}</>}
               <div className="my-2 border-t border-stone-200" />
               {isAuthenticated && user ? (
-                <Button variant="ghost" size="sm" onClick={() => { logout(); setIsMobileMenuOpen(false); }} className="justify-start text-rose-600 hover:text-rose-700 text-xs">
-                  <LogOut className="mr-2 h-4 w-4" />登出會員帳號
-                </Button>
+                <IconTooltipButton
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => { logout(); setIsMobileMenuOpen(false); }}
+                  label="登出會員帳號"
+                  className="h-9 w-9 text-rose-600 hover:text-rose-700"
+                  icon={<LogOut className="h-4 w-4" />}
+                />
               ) : (
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <Button variant="outline" size="sm" onClick={() => { openAuthModal("login"); setIsMobileMenuOpen(false); }} className="text-xs">
-                    <LogIn className="mr-1.5 h-3.5 w-3.5" />登入
-                  </Button>
-                  <Button size="sm" onClick={() => { openAuthModal("register"); setIsMobileMenuOpen(false); }} className="bg-stone-900 text-white text-xs">
+                <div className="flex items-center gap-2 pt-1">
+                  <IconTooltipButton
+                    variant="outline"
+                    size="icon"
+                    onClick={() => { openAuthModal("login"); setIsMobileMenuOpen(false); }}
+                    label="登入"
+                    className="h-9 w-9 shrink-0"
+                    icon={<LogIn className="h-4 w-4" />}
+                  />
+                  <Button size="sm" onClick={() => { openAuthModal("register"); setIsMobileMenuOpen(false); }} className="flex-1 bg-stone-900 text-white text-xs">
                     註冊
                   </Button>
                 </div>

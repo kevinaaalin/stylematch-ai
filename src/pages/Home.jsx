@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   AlertTriangle,
@@ -210,7 +211,6 @@ export default function Home() {
               <Link to={createPageUrl("StyleTest")}>
                 <Button size="lg" className="bg-amber-500 text-white hover:bg-amber-600">
                   免費測出你的設計風格
-                  <ArrowRight className="ml-2 h-5 w-5" />
                 </Button>
               </Link>
               <Link to={`${createPageUrl("Home")}?section=services`}>
@@ -397,12 +397,17 @@ export default function Home() {
             ))}
           </div>
           <div className="mt-8 text-center">
-            <Link to={createPageUrl("AIProposal")}>
-              <Button size="lg" className="bg-stone-900 text-white hover:bg-stone-800">
-                開始AI分析
-                <ArrowRight className="ml-2 h-5 w-5" />
-              </Button>
-            </Link>
+            <IconTooltipButton
+              asChild
+              variant="default"
+              size="lg"
+              label="開始AI分析"
+              className="bg-stone-900 text-white hover:bg-stone-800"
+            >
+              <Link to={createPageUrl("AIProposal")}>
+                <ArrowRight className="h-5 w-5" />
+              </Link>
+            </IconTooltipButton>
           </div>
         </div>
       </section>

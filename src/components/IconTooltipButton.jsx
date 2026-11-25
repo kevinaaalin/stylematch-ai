@@ -5,6 +5,18 @@ import { cn } from "@/lib/utils";
 
 const HasTooltipProviderContext = React.createContext(false);
 
+const WRAPPER_LAYOUT_CLASS_RE =
+  /^(?:[a-z0-9-]+:)*(?:block|inline-block|flex|inline-flex|w-.+|min-w-.+|max-w-.+|flex-(?:1|auto|initial|none)|grow(?:-\d+)?|shrink(?:-\d+)?|basis-.+|self-.+|col-span-.+)$/;
+
+function extractDisabledWrapperClasses(className) {
+  if (!className || typeof className !== "string") return "";
+  return className
+    .trim()
+    .split(/\s+/)
+    .filter((token) => WRAPPER_LAYOUT_CLASS_RE.test(token))
+    .join(" ");
+}
+
 /**
  * App-level tooltip provider so sibling `IconTooltipButton` instances share hover delay state.
  */
@@ -67,7 +79,8 @@ export const IconTooltipButton = React.forwardRef(function IconTooltipButton(
     </Button>
   );
 
-  const triggerTarget = disabled ? <span className="inline-flex">{buttonNode}</span> : buttonNode;
+  const disabledWrapperClass = disabled ? cn("inline-flex", extractDisabledWrapperClasses(className)) : "";
+  const triggerTarget = disabled ? <span className={disabledWrapperClass}>{buttonNode}</span> : buttonNode;
 
   const tooltip = (
     <TooltipPrimitive.Root delayDuration={delayDuration} disableHoverableContent>

@@ -17,13 +17,14 @@ export const DEFAULT_VGPU_ACCOUNT_PRIORITY = Object.freeze([
 export const BLOCKED_VGPU_ACCOUNT_LABELS = new Set(["miatlab.api"]);
 
 // Canonical vgpumcp account ids: sha256("https://accounts.google.com\n" + Google subject) (vgpumcp token-source.ts:55).
-// buyao2014 has no recorded id yet: supply it via VGPU_TXT2IMG_ACCOUNT_IDS_JSON (read it from `vgpumcp-client status`).
+// All 8 configured accounts (including buyao2014 verified via `vgpumcp-client status`) can still be overridden via VGPU_TXT2IMG_ACCOUNT_IDS_JSON.
 export const DEFAULT_CANONICAL_ACCOUNT_IDS = Object.freeze({
   kinmencabin: "8046c41ea0829fe5e26333c7f8bbc163d27cdfd12827a1799d7fa7e2e284b1f3",
   braworm: "680d5a072d270f80751e6b5f6ac2808450b0b6b6f05c0dadf355d8dad32cb0d0",
   bigdatadog: "bafdc89819d5cf708be3718bdbc85f3d06817ca138cb4bc5dc2a717dd2c7d007",
   fraworm: "9c95f43294ffed5b7beba4dc01b6b7cb9d20e0d3cf5e8203a7f147dec4dfda1d",
   "jewery-101": "a1ff530baf44b87bd632c5aea57a1663e784389e36de6d0b991cd3e4f75e3a82",
+  buyao2014: "050039ee22d22544a3e69caca702e4f03523f909dbf98917ccc23fe57c31e83c",
   "raw.sob.com.tw": "40a197a403266eacc410040cc8c48fb433c199a17f445e57489ea2db736e0534",
   yeatsluo: "766ca0e6704451857e856cd6e09dfdb92a66449831179d0ee16dc44cb0de1cbf",
 });
@@ -51,7 +52,7 @@ export function labelForAccountId(accountId, labels = [], idsOverride = process.
   return null;
 }
 export const MAX_ACCOUNTS_PER_JOB_ENV = "STYLEMATCH_VGPU_MAX_ACCOUNTS_PER_JOB";
-export const DEFAULT_MAX_ACCOUNTS_PER_JOB = 3;
+export const DEFAULT_MAX_ACCOUNTS_PER_JOB = 8;
 // vgpumcp-client selectAccounts() / server parseCredentials() accept at most 16 accounts per request.
 export const MAX_ACCOUNTS_PER_JOB_LIMIT = 16;
 

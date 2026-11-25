@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
@@ -215,8 +216,9 @@ export default function StyleTest() {
                   <Loader2 className="h-4 w-4 animate-spin" />
                   接下來將進入裝修規劃與服務說明頁
                 </div>
-                <Button
+                <IconTooltipButton
                   type="button"
+                  variant="default"
                   size="lg"
                   onClick={() => navigate(createPageUrl("StyleTestServices"), {
                     state: {
@@ -224,11 +226,10 @@ export default function StyleTest() {
                       user_email: userInfo.email,
                     },
                   })}
+                  label="立即進入說明頁"
                   className="mt-6 w-full bg-stone-900 text-white hover:bg-stone-800"
-                >
-                  立即進入說明頁
-                  <ArrowRight className="ml-2 h-5 w-5" />
-                </Button>
+                  icon={<ArrowRight className="h-5 w-5" />}
+                />
               </CardContent>
             </Card>
           </div>
@@ -345,15 +346,16 @@ export default function StyleTest() {
                       {RATING_OPTIONS.map((option) => {
                         const isSelected = selectedRating === option.value;
                         return (
-                          <button
+                          <IconTooltipButton
                             key={option.value}
                             type="button"
-                            title={option.label}
+                            variant="ghost"
+                            size="icon"
+                            label={option.label}
                             onClick={() => handleGridRating(image.id, option.value)}
-                            className={`flex h-12 items-center justify-center text-stone-500 transition hover:bg-amber-50 hover:text-amber-700 ${isSelected ? "bg-amber-100 text-amber-800" : ""}`}
-                          >
-                            <Star className={`h-4 w-4 ${isSelected ? "fill-current" : ""}`} />
-                          </button>
+                            className={`h-12 w-full rounded-none text-stone-500 transition hover:bg-amber-50 hover:text-amber-700 ${isSelected ? "bg-amber-100 text-amber-800 hover:bg-amber-100" : ""}`}
+                            icon={<Star className={`h-4 w-4 ${isSelected ? "fill-current" : ""}`} />}
+                          />
                         );
                       })}
                     </div>
@@ -385,16 +387,16 @@ export default function StyleTest() {
                     </p>
                     <Progress value={fullProgress} className="mt-3 h-2.5" />
                   </div>
-                  <Button
+                  <IconTooltipButton
                     type="button"
+                    variant="default"
                     size="lg"
                     onClick={showFullResult}
                     disabled={completedFullCount < FULL_MINIMUM}
+                    label="查看風格結果"
                     className="w-full shrink-0 bg-stone-900 text-white hover:bg-stone-800 sm:w-auto sm:min-w-[220px]"
-                  >
-                    查看風格結果
-                    <ArrowRight className="ml-2 h-5 w-5" />
-                  </Button>
+                    icon={<ArrowRight className="h-5 w-5" />}
+                  />
                 </div>
               </CardContent>
             </Card>
@@ -407,10 +409,15 @@ export default function StyleTest() {
                   <span className="text-sm font-medium text-stone-600">
                     第 {Math.min(currentStep + 1, questionImages.length)} / {questionImages.length} 張
                   </span>
-                  <Button variant="ghost" size="sm" onClick={handleUndo} disabled={currentStep === 0}>
-                    <Undo2 className="mr-1 h-4 w-4" />
-                    上一步
-                  </Button>
+                  <IconTooltipButton
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={handleUndo}
+                    disabled={currentStep === 0}
+                    label="上一步"
+                    icon={<Undo2 className="h-4 w-4" />}
+                  />
                 </div>
                 <Progress value={quickProgress} className="h-2" />
               </CardContent>
@@ -435,15 +442,20 @@ export default function StyleTest() {
                 </div>
                 <div className="mt-5 grid grid-cols-5 gap-2">
                   {RATING_OPTIONS.map((option) => (
-                    <Button
+                    <IconTooltipButton
                       key={option.value}
                       variant="outline"
+                      size="icon"
                       onClick={() => handleQuickRating(option.value)}
-                      className="h-auto min-h-14 px-2 py-2 text-xs sm:text-sm"
+                      label={`${option.value} 星`}
+                      className="h-auto min-h-14 w-full px-1.5 py-2 [&_svg]:h-3 [&_svg]:w-3 sm:[&_svg]:h-3.5 sm:[&_svg]:w-3.5"
                     >
-                      <Star className="mr-1 h-4 w-4" />
-                      {option.value} 星
-                    </Button>
+                      <span className="flex flex-wrap items-center justify-center gap-0.5 text-amber-500">
+                        {Array.from({ length: option.value }, (_, index) => (
+                          <Star key={index} className="fill-current" />
+                        ))}
+                      </span>
+                    </IconTooltipButton>
                   ))}
                 </div>
               </>

@@ -1,6 +1,6 @@
 import React from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { ArrowRight, Award, CheckCircle, Crown, Mail, Sparkles, Star } from "lucide-react";
@@ -172,10 +172,14 @@ export default function ResultDisplay({ result, delivery, onNext }) {
           <p className="mx-auto mt-2 max-w-2xl text-stone-600">
             我們會把你的風格偏好帶入預算、空間條件與需求問卷，產生更完整的裝修規劃方向。
           </p>
-          <Button onClick={onNext} size="lg" className="mt-6 bg-stone-900 px-8 text-white hover:bg-stone-800">
-            前往需求規劃
-            <ArrowRight className="ml-2 h-5 w-5" />
-          </Button>
+          <IconTooltipButton
+            variant="default"
+            size="lg"
+            onClick={onNext}
+            label="前往需求規劃"
+            className="mt-6 bg-stone-900 px-8 text-white hover:bg-stone-800"
+            icon={<ArrowRight className="h-5 w-5" />}
+          />
         </CardContent>
       </Card>
     </div>

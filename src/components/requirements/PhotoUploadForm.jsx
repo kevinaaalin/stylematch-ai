@@ -2,6 +2,7 @@
 import React, { useState, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Camera, Upload, X, Image as ImageIcon, Loader2, Home, FileText } from "lucide-react";
@@ -231,15 +232,14 @@ export default function PhotoUploadForm({ formData, onChange }) {
               {activeSpace === "floor_plan" ? "支援 JPG、PNG 或 PDF，本地版單檔不超過 1MB" : "支援 JPG、PNG 格式，本地版單檔不超過 1MB"}
             </p>
             
-            <Button
+            <IconTooltipButton
               variant="outline"
+              size="icon"
               onClick={handleBrowseClick}
               disabled={isUploading || (activeSpace !== "floor_plan" && (formData.space_photos[activeSpace]?.length || 0) >= MAX_SPACE_PHOTOS)}
-              className="gap-2"
-            >
-              <ImageIcon className="w-4 h-4" />
-              {isUploading ? "上傳中..." : activeSpace !== "floor_plan" && (formData.space_photos[activeSpace]?.length || 0) >= MAX_SPACE_PHOTOS ? "已達 4 張上限" : activeSpace === "floor_plan" ? "選擇平面圖／PDF" : "選擇照片"}
-            </Button>
+              label={isUploading ? "上傳中..." : activeSpace !== "floor_plan" && (formData.space_photos[activeSpace]?.length || 0) >= MAX_SPACE_PHOTOS ? "已達 4 張上限" : activeSpace === "floor_plan" ? "選擇平面圖／PDF" : "選擇照片"}
+              icon={isUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+            />
           </div>
         </div>
 
@@ -278,16 +278,15 @@ export default function PhotoUploadForm({ formData, onChange }) {
                       />
                     )}
                   </div>
-                  <Button
+                  <IconTooltipButton
                     variant="destructive"
                     disabled={isUploading}
-                    aria-label={`移除${activeSpaceData.name}照片 ${index + 1}`}
+                    label={`移除${activeSpaceData.name}照片 ${index + 1}`}
                     size="icon"
                     className="absolute top-2 right-2 w-6 h-6 opacity-0 group-hover:opacity-100 transition-opacity"
                     onClick={() => removePhoto(activeSpace, index)}
-                  >
-                    <X className="w-3 h-3" />
-                  </Button>
+                    icon={<X className="w-3 h-3" />}
+                  />
                   <p className="mt-2 text-sm text-stone-600">{activeSpaceData.name}原圖 {index + 1}{activeSpace === "floor_plan" ? " · 配置依據" : " → 對應參考圖待生成"}</p>
                 </div>
               ))}

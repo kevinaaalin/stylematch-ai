@@ -1,7 +1,7 @@
 import React from "react";
 import { ArrowRight, CheckCircle2, ExternalLink, Mail, Sparkles, UserCheck, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 const serviceOptions = [
@@ -87,15 +87,15 @@ export default function ServiceIntroduction({ delivery, onNext }) {
                   </li>
                 ))}
               </ul>
-              <Button
+              <IconTooltipButton
                 type="button"
+                size="icon"
                 onClick={() => onNext(option.id)}
                 className={"mt-6 w-full " + (option.recommended ? "bg-amber-500 text-white hover:bg-amber-600" : "")}
                 variant={option.recommended ? "default" : "outline"}
-              >
-                {option.action}
-                <ArrowRight className="ml-2 h-4 w-4" />
-              </Button>
+                label={option.action}
+                icon={<ArrowRight className="h-4 w-4" />}
+              />
             </CardContent>
           </Card>
         ))}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -293,14 +293,14 @@ export default function Cases() {
               管理 StyleMatchAI 前期案件與 TWCID 媒合；iSAFE 立案後僅保留交接識別與工作台連結，不在此管理 Gate、付款或工程證據。
             </p>
           </div>
-          <Button
+          <IconTooltipButton
             variant="outline"
+            size="icon"
             onClick={clearDatabase}
             disabled={!database.projects.length && !database.styleTests.length}
-          >
-            <Trash2 className="mr-2 h-4 w-4" />
-            清除本機資料
-          </Button>
+            label="清除本機資料"
+            icon={<Trash2 className="h-4 w-4" />}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
@@ -438,12 +438,17 @@ export default function Cases() {
                         <p className="mt-1 text-sm text-teal-800">StyleMatchAI 不再提供案件管理功能，請直接進入 iSAFE 專案工作台。</p>
                       </div>
                       <Field label="iSAFE 案件編號" value={selectedProject.isafe_case_id} />
-                      <a href={selectedIsafeWorkspaceUrl}>
-                        <Button className="w-full bg-teal-800 hover:bg-teal-900">
-                          <ArrowUpRight className="mr-2 h-4 w-4" />
-                          進入 iSAFE 專案介面
-                        </Button>
-                      </a>
+                      <IconTooltipButton
+                        asChild
+                        variant="default"
+                        size="icon"
+                        className="bg-teal-800 hover:bg-teal-900"
+                        label="進入 iSAFE 專案介面"
+                      >
+                        <a href={selectedIsafeWorkspaceUrl}>
+                          <ArrowUpRight className="h-4 w-4" />
+                        </a>
+                      </IconTooltipButton>
                     </div>
                   ) : (
                     <div className="space-y-4 border border-stone-200 bg-white p-4">
@@ -474,28 +479,33 @@ export default function Cases() {
                       {twcidMatches.length > 0 && (
                         <p className="text-xs text-emerald-700">雲端媒合紀錄：已同步 {twcidMatches.length} 筆</p>
                       )}
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <Button onClick={handleTwcidMatch} variant="outline" disabled={twcidBusy || Boolean(selectedProject.twcid_match_id)}>
-                          <Network className="mr-2 h-4 w-4" />
-                          {selectedProject.twcid_match_id ? "已建立 TWCID 媒合" : twcidBusy ? "建立媒合中…" : "建立 TWCID 媒合"}
-                        </Button>
-                        <Button
+                      <div className="flex flex-wrap items-center gap-2">
+                        <IconTooltipButton
+                          onClick={handleTwcidMatch}
+                          variant="outline"
+                          size="icon"
+                          disabled={twcidBusy || Boolean(selectedProject.twcid_match_id)}
+                          label={selectedProject.twcid_match_id ? "已建立 TWCID 媒合" : twcidBusy ? "建立媒合中…" : "建立 TWCID 媒合"}
+                          icon={<Network className="h-4 w-4" />}
+                        />
+                        <IconTooltipButton
                           onClick={handleMatchConfirmation}
                           variant="outline"
+                          size="icon"
                           disabled={twcidBusy || !selectedProject.twcid_match_id || isMatchConfirmed}
-                        >
-                          <CircleCheck className="mr-2 h-4 w-4" />
-                          {isMatchConfirmed ? "媒合已確認" : "確認媒合成功"}
-                        </Button>
+                          label={isMatchConfirmed ? "媒合已確認" : "確認媒合成功"}
+                          icon={<CircleCheck className="h-4 w-4" />}
+                        />
+                        <IconTooltipButton
+                          onClick={handleIsafeCreate}
+                          variant="default"
+                          size="icon"
+                          disabled={isCreatingIsafe || !isMatchConfirmed}
+                          className="bg-stone-900 hover:bg-stone-800"
+                          label={isCreatingIsafe ? "正在建立 iSAFE 案件" : "成立 iSAFE 案件並進入專案工作台"}
+                          icon={<ShieldCheck className="h-4 w-4" />}
+                        />
                       </div>
-                      <Button
-                        onClick={handleIsafeCreate}
-                        disabled={isCreatingIsafe || !isMatchConfirmed}
-                        className="w-full bg-stone-900 hover:bg-stone-800"
-                      >
-                        <ShieldCheck className="mr-2 h-4 w-4" />
-                        {isCreatingIsafe ? "正在建立 iSAFE 案件" : "成立 iSAFE 案件並進入專案工作台"}
-                      </Button>
                       {isafeError && <p className="text-sm text-red-600">{isafeError}</p>}
                     </div>
                   )}

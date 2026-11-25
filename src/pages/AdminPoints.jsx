@@ -21,6 +21,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -871,20 +872,21 @@ export default function AdminPoints() {
           <Button asChild variant="outline" className="bg-white">
             <Link to={createPageUrl("AdminOutputs")}>客戶產出預覽區</Link>
           </Button>
-          <Button
-            type="button"
+          <IconTooltipButton
             variant="outline"
+            size="icon"
             onClick={handleRefreshActive}
             disabled={loadingData || costsLoading || ipAuditLoading}
             className="bg-white"
-          >
-            {loadingData || costsLoading || ipAuditLoading ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-2 h-4 w-4" />
-            )}
-            重新整理資料
-          </Button>
+            label={loadingData || costsLoading || ipAuditLoading ? "重新整理資料中..." : "重新整理資料"}
+            icon={
+              loadingData || costsLoading || ipAuditLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )
+            }
+          />
           </div>
         </header>
 
@@ -1002,10 +1004,15 @@ export default function AdminPoints() {
                 />
               </div>
               <div className="md:col-span-2">
-                <Button type="submit" disabled={emailBusy} className="w-full bg-amber-600 text-white hover:bg-amber-700">
-                  {emailBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
-                  立即儲值
-                </Button>
+                <IconTooltipButton
+                  type="submit"
+                  variant="default"
+                  size="icon"
+                  disabled={emailBusy}
+                  className="bg-amber-600 text-white hover:bg-amber-700"
+                  label={emailBusy ? "儲值中..." : "立即儲值"}
+                  icon={emailBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                />
               </div>
             </form>
           </CardContent>

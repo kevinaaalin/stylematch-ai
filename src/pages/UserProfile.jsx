@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/lib/authContext";
 import { getUserPoints } from "@/lib/structuredSpaceApi";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -172,6 +173,33 @@ export default function UserProfile() {
     }
   };
 
+  const loadPointsWallet = async () => {
+    if (!isAuthenticated) return;
+    setPointsLoading(true);
+    try {
+      const data = await getUserPoints(50);
+      setPointsSummary(data);
+      await refreshPoints();
+    } catch {
+      // Non-fatal
+    } finally {
+      setPointsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const paramTab = searchParams.get("tab");
+    if (["profile", "points", "password", "identities"].includes(paramTab)) {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (isAuthenticated && activeTab === "points") {
+      loadPointsWallet();
+    }
+  }, [isAuthenticated, activeTab]);
+
   if (authLoading) {
     return (
       <div className="min-h-[60vh] w-full flex items-center justify-center bg-stone-50">
@@ -245,33 +273,6 @@ export default function UserProfile() {
     }
   };
 
-  const loadPointsWallet = async () => {
-    if (!isAuthenticated) return;
-    setPointsLoading(true);
-    try {
-      const data = await getUserPoints(50);
-      setPointsSummary(data);
-      await refreshPoints();
-    } catch {
-      // Non-fatal
-    } finally {
-      setPointsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const paramTab = searchParams.get("tab");
-    if (["profile", "points", "password", "identities"].includes(paramTab)) {
-      setActiveTab(paramTab);
-    }
-  }, [searchParams]);
-
-  useEffect(() => {
-    if (isAuthenticated && activeTab === "points") {
-      loadPointsWallet();
-    }
-  }, [isAuthenticated, activeTab]);
-
   const tabs = [
     { id: "profile", label: "基本個人資料", icon: User },
     { id: "points", label: "我的點數錢包", icon: Coins },
@@ -295,20 +296,24 @@ export default function UserProfile() {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
-                <button
+                <IconTooltipButton
                   key={tab.id}
-                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  side="right"
+                  aria-pressed={active}
                   onClick={() => {
                     setActiveTab(tab.id);
                     setSearchParams(tab.id === "profile" ? {} : { tab: tab.id });
                   }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
-                    active ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-600 hover:bg-stone-200"
+                  label={tab.label}
+                  className={`h-8 w-8 rounded-lg transition ${
+                    active
+                      ? "bg-stone-900 text-white ring-2 ring-amber-400/70 hover:bg-stone-900 hover:text-white"
+                      : "bg-stone-100 text-stone-600 hover:bg-stone-200 hover:text-stone-900"
                   }`}
-                >
-                  <Icon className="h-3 w-3" />
-                  <span>{tab.label}</span>
-                </button>
+                  icon={<Icon className="h-4 w-4" />}
+                />
               );
             })}
           </div>
@@ -333,13 +338,15 @@ export default function UserProfile() {
             <div className="mt-3 pt-3 border-t border-stone-100 space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-stone-500">可用點數</span>
-                <button
-                  type="button"
+                <IconTooltipButton
+                  variant="ghost"
+                  size="icon"
+                  side="right"
                   onClick={() => { setActiveTab("points"); setSearchParams({ tab: "points" }); }}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-200"
-                >
-                  <Coins className="h-3 w-3" /> {pointsSummary?.wallet?.balance ?? pointsBalance} 點
-                </button>
+                  label={`可用點數：${pointsSummary?.wallet?.balance ?? pointsBalance} 點`}
+                  className="h-7 w-7 rounded-full bg-amber-100 text-amber-900 hover:bg-amber-200 hover:text-amber-950"
+                  icon={<Coins className="h-3.5 w-3.5" />}
+                />
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-stone-500">方案級別</span>
@@ -370,11 +377,11 @@ export default function UserProfile() {
             </div>
 
             <div className="mt-3 pt-2 border-t border-stone-100">
-              <Link to={createPageUrl("MyProjects")}>
-                <Button variant="outline" size="sm" className="w-full h-8 text-xs">
-                  前往我的專案庫 <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                </Button>
-              </Link>
+              <IconTooltipButton asChild variant="outline" size="icon" side="right" className="h-8 w-8" label="前往我的專案庫">
+                <Link to={createPageUrl("MyProjects")}>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </IconTooltipButton>
             </div>
           </div>
 
@@ -397,10 +404,15 @@ export default function UserProfile() {
                         </Button>
                       </Link>
                     )}
-                    <Button type="button" size="sm" variant="outline" onClick={loadPointsWallet} disabled={pointsLoading} className="h-7 text-xs">
-                      {pointsLoading ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
-                      重新整理
-                    </Button>
+                    <IconTooltipButton
+                      variant="outline"
+                      size="icon"
+                      onClick={loadPointsWallet}
+                      disabled={pointsLoading}
+                      className="h-7 w-7"
+                      label={pointsLoading ? "重新整理中..." : "重新整理"}
+                      icon={pointsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    />
                   </div>
                 </div>
 

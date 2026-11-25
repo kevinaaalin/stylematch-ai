@@ -813,7 +813,11 @@ test("discovers gcloud/application_default_credentials.json, resolves canonical 
       resolveCanonicalAccountId("kinmencabin"),
       "8046c41ea0829fe5e26333c7f8bbc163d27cdfd12827a1799d7fa7e2e284b1f3"
     );
-    assert.equal(Object.keys(DEFAULT_CANONICAL_ACCOUNT_IDS).length, 7);
+    assert.equal(
+      resolveCanonicalAccountId("buyao2014"),
+      "050039ee22d22544a3e69caca702e4f03523f909dbf98917ccc23fe57c31e83c"
+    );
+    assert.equal(Object.keys(DEFAULT_CANONICAL_ACCOUNT_IDS).length, 8);
     const customHex = "f".repeat(64);
     const overrideHex = "e".repeat(64);
     assert.equal(resolveCanonicalAccountId("kinmencabin", customHex, JSON.stringify({ kinmencabin: overrideHex })), customHex);

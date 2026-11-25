@@ -3,6 +3,7 @@ import { ArrowRight, BriefcaseBusiness, CheckCircle2, Cloud, CloudUpload, Credit
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import IconTooltipButton from "@/components/IconTooltipButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -306,26 +307,30 @@ export default function MyProjects() {
             </div>
             <div className="flex items-center gap-2">
               {isAuthenticated && user ? (
-                <Button
+                <IconTooltipButton
                   onClick={handleSyncToCloud}
                   disabled={cloudSyncing}
-                  size="sm"
-                  className="bg-stone-900 text-white hover:bg-stone-800 text-xs shrink-0"
-                >
-                  {cloudSyncing ? (
-                    <><RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" />同步中...</>
-                  ) : (
-                    <><CloudUpload className="mr-1.5 h-3.5 w-3.5" />同步本機專案至雲端</>
-                  )}
-                </Button>
+                  variant="default"
+                  size="icon"
+                  className="bg-stone-900 text-white hover:bg-stone-800 shrink-0"
+                  label={cloudSyncing ? "同步中..." : "同步本機專案至雲端"}
+                  icon={
+                    cloudSyncing ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CloudUpload className="h-4 w-4" />
+                    )
+                  }
+                />
               ) : (
-                <Button
+                <IconTooltipButton
                   onClick={() => openAuthModal("login")}
-                  size="sm"
-                  className="bg-stone-900 text-white hover:bg-stone-800 text-xs shrink-0"
-                >
-                  <LogIn className="mr-1.5 h-3.5 w-3.5" />登入以同步雲端
-                </Button>
+                  variant="default"
+                  size="icon"
+                  className="bg-stone-900 text-white hover:bg-stone-800 shrink-0"
+                  label="登入以同步雲端"
+                  icon={<LogIn className="h-4 w-4" />}
+                />
               )}
             </div>
           </div>
@@ -371,15 +376,22 @@ export default function MyProjects() {
                 </div>
               )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={exportLocalData}>
-                <Download className="mr-2 h-4 w-4" />
-                匯出資料
-              </Button>
-              <Button variant="outline" disabled={importBusy} onClick={() => fileInputRef.current?.click()}>
-                <Upload className="mr-2 h-4 w-4" />
-                {importBusy ? '正在備份並匯入' : '匯入資料'}
-              </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <IconTooltipButton
+                variant="outline"
+                size="icon"
+                onClick={exportLocalData}
+                label="匯出資料"
+                icon={<Download className="h-4 w-4" />}
+              />
+              <IconTooltipButton
+                variant="outline"
+                size="icon"
+                disabled={importBusy}
+                onClick={() => fileInputRef.current?.click()}
+                label={importBusy ? "正在備份並匯入" : "匯入資料"}
+                icon={<Upload className="h-4 w-4" />}
+              />
               <Button variant="outline" disabled={importBusy} onClick={async () => {
                 try {
                   const backup = await readLatestImportBackup();
@@ -424,15 +436,19 @@ export default function MyProjects() {
                       </div>
                     ))}
                   </div>
-                  <div className="mt-6 flex flex-wrap gap-3">
-                    <Link to={createPageUrl("PricingPlans")}>
-                      <Button className="bg-stone-900 text-white hover:bg-stone-800">
-                        升級目前方案<ArrowRight className="ml-2 h-4 w-4" />
-                      </Button>
-                    </Link>
-                    <Button type="button" variant="outline" onClick={() => setShowPaymentPanel((v) => !v)}>
-                      <CreditCard className="mr-2 h-4 w-4" />{showPaymentPanel ? "收合付款方式管理" : "管理付款方式"}
-                    </Button>
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <IconTooltipButton asChild variant="default" size="icon" className="bg-stone-900 text-white hover:bg-stone-800" label="升級目前方案">
+                      <Link to={createPageUrl("PricingPlans")}>
+                        <ArrowRight className="h-4 w-4" />
+                      </Link>
+                    </IconTooltipButton>
+                    <IconTooltipButton
+                      variant="outline"
+                      size="icon"
+                      onClick={() => setShowPaymentPanel((v) => !v)}
+                      label={showPaymentPanel ? "收合付款方式管理" : "管理付款方式"}
+                      icon={<CreditCard className="h-4 w-4" />}
+                    />
                   </div>
                   {showPaymentPanel && (
                     <div className="mt-5 rounded-lg border border-stone-200 bg-stone-50 p-4 space-y-4">
@@ -486,9 +502,15 @@ export default function MyProjects() {
                           ) : (
                             <Input value={pmForm.account_suffix} onChange={(e) => setPmForm((f) => ({ ...f, account_suffix: e.target.value }))} placeholder="帳號末五碼" className="h-9 text-xs bg-white" />
                           )}
-                          <Button type="submit" size="sm" disabled={pmBusy} className="h-9 bg-stone-900 text-white hover:bg-stone-800">
-                            <Plus className="mr-1 h-3.5 w-3.5" />新增付款方式
-                          </Button>
+                          <IconTooltipButton
+                            type="submit"
+                            variant="default"
+                            size="icon"
+                            disabled={pmBusy}
+                            className="h-9 w-9 bg-stone-900 text-white hover:bg-stone-800"
+                            label="新增付款方式"
+                            icon={<Plus className="h-4 w-4" />}
+                          />
                         </form>
                       )}
                       {pmNotice && <p className="text-xs text-emerald-700">{pmNotice}</p>}
@@ -499,11 +521,11 @@ export default function MyProjects() {
               <div className="border border-stone-200 bg-white p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="font-bold text-stone-900">切換 MVP 方案檢視</h2>
-                  <Link to={createPageUrl("PricingPlans")}>
-                    <Button size="sm" variant="outline">
-                      查看平台方案價格<ArrowRight className="ml-2 h-4 w-4" />
-                    </Button>
-                  </Link>
+                  <IconTooltipButton asChild variant="outline" size="icon" className="h-8 w-8" label="查看平台方案價格">
+                    <Link to={createPageUrl("PricingPlans")}>
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </IconTooltipButton>
                 </div>
                 <div className="mt-4 space-y-2">
                   {plans.map((plan) => (
@@ -550,9 +572,11 @@ export default function MyProjects() {
                         <p className="mt-1 text-xs text-stone-500">建立日期：{new Date(project.created_at).toLocaleDateString("zh-TW")}</p>
                       </div>
                       <div className="flex flex-wrap justify-end gap-2">
-                        <Link to={createPageUrl("ProjectDetail") + "?project=" + project.project_id}>
-                          <Button variant="outline">開啟專案內頁<ArrowRight className="ml-2 h-4 w-4" /></Button>
-                        </Link>
+                        <IconTooltipButton asChild variant="outline" size="icon" label="開啟專案內頁">
+                          <Link to={createPageUrl("ProjectDetail") + "?project=" + project.project_id}>
+                            <ArrowRight className="h-4 w-4" />
+                          </Link>
+                        </IconTooltipButton>
                       </div>
                     </div>
                   ))}
@@ -585,9 +609,15 @@ export default function MyProjects() {
                     <option value="Designer">Designer（設計提案）</option>
                     <option value="Viewer">Viewer（僅檢視提案）</option>
                   </select>
-                  <Button type="submit" size="sm" disabled={memberBusy} className="h-9 bg-stone-900 text-white hover:bg-stone-800">
-                    <Plus className="mr-1 h-3.5 w-3.5" />新增／邀請成員
-                  </Button>
+                  <IconTooltipButton
+                    type="submit"
+                    variant="default"
+                    size="icon"
+                    disabled={memberBusy}
+                    className="h-9 w-9 bg-stone-900 text-white hover:bg-stone-800"
+                    label="新增／邀請成員"
+                    icon={<Plus className="h-4 w-4" />}
+                  />
                 </form>
               )}
               {memberNotice && <p className="px-5 pt-3 text-xs text-emerald-700">{memberNotice}</p>}
@@ -624,9 +654,14 @@ export default function MyProjects() {
                             {roleOpt}
                           </Button>
                         ))}
-                        <Button type="button" size="sm" variant="ghost" className="h-7 text-xs text-rose-600 ml-auto" onClick={() => handleRemoveMember(member.member_id)}>
-                          <Trash2 className="mr-1 h-3 w-3" />移除成員
-                        </Button>
+                        <IconTooltipButton
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-rose-600 ml-auto hover:bg-rose-50 hover:text-rose-700"
+                          onClick={() => handleRemoveMember(member.member_id)}
+                          label="移除成員"
+                          icon={<Trash2 className="h-3.5 w-3.5" />}
+                        />
                       </div>
                     )}
                   </div>
