@@ -80,7 +80,7 @@ export async function readImageTaskOutput(
   task,
   { comfyUrl = process.env.COMFYUI_URL || "http://127.0.0.1:8188", fetchImpl = fetch } = {},
 ) {
-  if ((task.provider_id === "google_gemini" || task.provider_id === "vgpumcp") && task.output_path) {
+  if (["google_gemini", "vgpumcp", "cpu"].includes(task.provider_id) && task.output_path) {
     if (!existsSync(task.output_path)) {
       throw defaultFail("Generated image file is missing.", "AI_IMAGE_MISSING", 404, { provider: task.provider_id });
     }

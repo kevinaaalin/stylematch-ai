@@ -112,7 +112,7 @@ function startCpuOnlyApi(name) {
             body: body ? JSON.stringify(body) : undefined,
           });
           const type = res.headers.get("content-type") || "";
-          return { status: res.status, data: type.startsWith("application/json") ? await res.json() : Buffer.from(await res.arrayBuffer()) };
+          return { status: res.status, contentType: type, data: type.startsWith("application/json") ? await res.json() : Buffer.from(await res.arrayBuffer()) };
         };
         for (let i = 0; i < 100; i += 1) {
           try { if ((await fetch(`${origin}/api/v1/health`)).ok) break; } catch { /* boot */ }
@@ -248,6 +248,20 @@ test("Hybrid V3 pure-CPU 6-dir stitch & 4-dir pitch-locked fast paths run with z
     assert.deepEqual(out6.viewer_constraints, { pitch_locked: false, min_pitch_deg: -90, max_pitch_deg: 90 });
     assert.equal(out4.pano360_stitch_mode, "pitch_locked_4dir");
     assert.equal(out4.viewer_constraints?.pitch_locked, true);
+
+    // 3b. Binary image serving works for provider_id === "cpu" across both member and admin endpoints
+    for (const [taskObj, token] of [[task6, member.token], [task4, member.token]]) {
+      const userImg = await api.call(`/api/v1/ai/image-tasks/${taskObj.ai_task_id}/image`, { token });
+      assert.equal(userImg.status, 200);
+      assert.match(userImg.contentType, /^image\/png/i);
+      assert.ok(Buffer.isBuffer(userImg.data) && userImg.data.length > 1024);
+      assert.equal(userImg.data.subarray(0, 4).toString("hex"), "89504e47");
+
+      const adminImg = await api.call(`/api/v1/admin/outputs/image_task/${taskObj.ai_task_id}/image`, { token: admin.token });
+      assert.equal(adminImg.status, 200);
+      assert.match(adminImg.contentType, /^image\/png/i);
+      assert.ok(Buffer.isBuffer(adminImg.data) && adminImg.data.equals(userImg.data));
+    }
 
     // 4. Backward-compatible 4-photo "auto" without GPU must still reject with 503 VGPUMCP_NOT_CONFIGURED
     const createLegacyAuto = await api.call("/api/v1/ai/image-tasks", {
