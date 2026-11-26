@@ -82,3 +82,25 @@
   - `local-api/test-admin-outputs-ui.mjs`: `11/11` passing
   - `npm run lint`: `0` errors, `0` warnings
   - `./node_modules/.bin/vite build`: exit `0`
+
+## Slice 2 Report (`AdminPoints.jsx` Decomposition, 2026-11-26)
+
+- **`src/pages/AdminPoints.jsx`**: `1,311` -> `243` LOC (`<= 350` LOC thin shell, `migrated: true`, `0` direct `fetch()`/`authFetch()`).
+- **Extracted Hook (`src/hooks/admin-points/**`, `<= 450` LOC)**:
+  - `src/hooks/admin-points/useAdminPointsConsole.js` (`409` LOC) — initial console load + lazy `costs`/`ip-audit` tabs + read-only grant expiries, top-up by ID & by email, `shouldSyncSelfWallet` self-wallet refresh, member role/tier updates, and `buildManualSupplementDraft` IP-audit supplement jump.
+- **Extracted Formatters & Components (`src/components/admin-points/**`, all `<= 450` LOC, pure props-driven)**:
+  - `src/components/admin-points/adminPointsFormatters.js` (`98` LOC)
+  - `src/components/admin-points/GrantExpiriesBanner.jsx` (`52` LOC)
+  - `src/components/admin-points/QuickTopupAndAdjustCards.jsx` (`146` LOC)
+  - `src/components/admin-points/MemberWalletDirectory.jsx` (`180` LOC)
+  - `src/components/admin-points/PointTransactionsLedger.jsx` (`100` LOC)
+  - `src/components/admin-points/UsageCostsTab.jsx` (`230` LOC)
+  - `src/components/admin-points/IpAuditTab.jsx` (`241` LOC)
+- **Unit & UI Characterization Tests**:
+  - `scripts/test-admin-points-ui.mjs` (`313` LOC): `4/4` passing
+  - `scripts/test-frontend-architecture-boundaries.mjs`: `7/7` passing (`AdminOutputs.jsx` & `AdminPoints.jsx` both `migrated: true`)
+  - `scripts/test-frontend-api-layer.mjs`: `5/5` passing
+  - `scripts/test-admin-outputs-hooks.mjs`: `3/3` passing
+  - `local-api/test-admin-outputs-ui.mjs`: `11/11` passing
+  - `./node_modules/.bin/eslint . --max-warnings 0`: `0` errors, `0` warnings
+  - `./node_modules/.bin/vite build`: exit `0`

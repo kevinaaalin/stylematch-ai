@@ -13,9 +13,9 @@
 
 ## Slice 2: Decompose `AdminPoints.jsx` (1,311 LOC -> <= 350 LOC Shell)
 
-- [ ] 2.1 Extract `A31` console hook (`src/hooks/admin-points/useAdminPointsConsole.js`) and pure formatters (`src/components/admin-points/adminPointsFormatters.js`) — split: src/pages/AdminPoints.jsx — artifact: src/hooks/admin-points/useAdminPointsConsole.js
-- [ ] 2.2 Extract `A32` wallet/expiry/top-up components (`GrantExpiriesBanner.jsx`, `QuickTopupAndAdjustCards.jsx`, `MemberWalletDirectory.jsx`), `A33` `PointTransactionsLedger.jsx`, and `A34` `UsageCostsTab.jsx` & `IpAuditTab.jsx` — artifact: src/components/admin-points/MemberWalletDirectory.jsx
-- [ ] 2.3 Shrink `src/pages/AdminPoints.jsx` to a `<= 350` LOC thin shell and verify Slice 2 gate (characterization tests for top-up, self-wallet refresh, IP audit supplement jump, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AdminPoints.jsx
+- [x] 2.1 Extract `A31` console hook (`src/hooks/admin-points/useAdminPointsConsole.js`) and pure formatters (`src/components/admin-points/adminPointsFormatters.js`) — split: src/pages/AdminPoints.jsx — artifact: src/hooks/admin-points/useAdminPointsConsole.js
+- [x] 2.2 Extract `A32` wallet/expiry/top-up components (`GrantExpiriesBanner.jsx`, `QuickTopupAndAdjustCards.jsx`, `MemberWalletDirectory.jsx`), `A33` `PointTransactionsLedger.jsx`, and `A34` `UsageCostsTab.jsx` & `IpAuditTab.jsx` — artifact: src/components/admin-points/MemberWalletDirectory.jsx
+- [x] 2.3 Shrink `src/pages/AdminPoints.jsx` to a `<= 350` LOC thin shell and verify Slice 2 gate (characterization tests for top-up, self-wallet refresh, IP audit supplement jump, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AdminPoints.jsx
 
 ## Slice 3: Decompose `AIGenerate.jsx` (2,022 LOC -> <= 350 LOC Shell)
 
