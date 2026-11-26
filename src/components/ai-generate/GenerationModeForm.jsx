@@ -55,6 +55,7 @@ export function GenerationModeForm({
   selectedPhoto = null,
   imageStyleAnalysis = null,
   panoramaSources = {},
+  pano360Mode = "pitch_locked_4dir",
   filledPanoramaCount = 0,
   autofillDisabledReason = "",
   directionSet = null,
@@ -100,6 +101,8 @@ export function GenerationModeForm({
   onSelectStyleCandidate,
   onAutoFillDirections,
   onPanoramaFileChange,
+  onClearPanoramaSource,
+  onPano360ModeChange,
   onSelectDirectionSpacePhoto,
   onCaptureConfirmedChange,
   onGenerateDirections,
@@ -153,6 +156,7 @@ export function GenerationModeForm({
         {mode === "panorama" ? (
           <PanoramaDirectionsForm
             panoramaSources={panoramaSources}
+            pano360Mode={pano360Mode}
             filledPanoramaCount={filledPanoramaCount}
             autofillDisabledReason={autofillDisabledReason}
             busy={busy}
@@ -169,6 +173,8 @@ export function GenerationModeForm({
             directionReviewed={directionReviewed}
             onAutoFillDirections={onAutoFillDirections}
             onPanoramaFileChange={onPanoramaFileChange}
+            onClearPanoramaSource={onClearPanoramaSource}
+            onPano360ModeChange={onPano360ModeChange}
             onSelectDirectionSpacePhoto={onSelectDirectionSpacePhoto}
             onCaptureConfirmedChange={onCaptureConfirmedChange}
             onGenerateDirections={onGenerateDirections}

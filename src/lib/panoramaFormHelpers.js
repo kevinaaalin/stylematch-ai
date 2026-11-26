@@ -59,6 +59,31 @@ export function getDirectionCompletionDisableReasons({
   ].filter(Boolean);
 }
 
+export function normalizeViewerConstraints(viewerConstraints) {
+  if (!viewerConstraints || viewerConstraints.pitch_locked !== true) {
+    return { pitchLocked: false, minPitchDeg: -85, maxPitchDeg: 85, badgeLabel: "" };
+  }
+  const rawMin = Number(viewerConstraints.min_pitch_deg);
+  const rawMax = Number(viewerConstraints.max_pitch_deg);
+  const minPitchDeg = Number.isFinite(rawMin) ? Math.max(-85, Math.min(0, rawMin)) : -34;
+  const maxPitchDeg = Number.isFinite(rawMax) ? Math.min(85, Math.max(0, rawMax)) : 34;
+  const sym = Math.round(Math.min(Math.abs(minPitchDeg), Math.abs(maxPitchDeg)));
+  const badgeLabel =
+    Math.abs(minPitchDeg + maxPitchDeg) <= 1
+      ? `真實視角鎖定 ±${sym}°`
+      : `真實視角鎖定 ${Math.round(minPitchDeg)}°~+${Math.round(maxPitchDeg)}°`;
+  return { pitchLocked: true, minPitchDeg, maxPitchDeg, badgeLabel };
+}
+
+export function hasCompleteSixDirections(panoramaSources = {}) {
+  return ["front", "right", "back", "left", "ceiling", "floor"].every((id) => Boolean(panoramaSources?.[id]));
+}
+
+export function resolveEffectivePano360Mode({ panoramaSources = {}, selectedMode = "pitch_locked_4dir" } = {}) {
+  if (hasCompleteSixDirections(panoramaSources)) return "full_6dir_stitch";
+  return selectedMode === "ai_polar_4dir" ? "ai_polar_4dir" : "pitch_locked_4dir";
+}
+
 export function getPanoramaGenerateDisableReasons({
   busy,
   directionSetBusy,
@@ -69,12 +94,14 @@ export function getPanoramaGenerateDisableReasons({
   filledCount,
   hasDirectionSet,
   directionReviewed,
+  effectivePano360Mode = "ai_polar_4dir",
 }) {
+  const needsGpu = !isPanoramaMode || effectivePano360Mode === "ai_polar_4dir";
   return [
     (Boolean(busy) || Boolean(directionSetBusy)) && "AI 運算或載入進行中，請稍候",
     !hasProject && "請先選擇專案",
     !hasAuthAccess && "請先登入",
-    !comfyuiOnline && "GPU 尚未就緒",
+    needsGpu && !comfyuiOnline && "GPU 尚未就緒",
     isPanoramaMode && filledCount < 4 && `請為前／右／後／左各選 1 張照片（目前 ${filledCount}/4）`,
     isPanoramaMode && Boolean(hasDirectionSet) && !directionReviewed && "請先完成方向圖審閱",
   ].filter(Boolean);

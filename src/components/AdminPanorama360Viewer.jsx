@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Maximize2, Minimize2, Minus, Plus, RotateCcw, RotateCw } from "lucide-react";
 import IconTooltipButton from "@/components/IconTooltipButton";
+import { normalizeViewerConstraints } from "@/lib/panoramaFormHelpers";
 import { fetchAdminOutputImage } from "@/lib/structuredSpaceApi";
 
 const MIN_FOV = 35;
@@ -106,11 +107,13 @@ export default function AdminPanorama360Viewer({
   loadImage = defaultLoadImage,
   alt = "360° 互動環景預覽",
   title = "360° 互動環景",
+  viewerConstraints = null,
   className = "",
 }) {
+  const { pitchLocked, minPitchDeg, maxPitchDeg, badgeLabel } = normalizeViewerConstraints(viewerConstraints);
   const viewerRef = useRef(null);
   const canvasRef = useRef(null);
-  const cameraRef = useRef({ yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, fov: DEFAULT_FOV });
+  const cameraRef = useRef({ yaw: DEFAULT_YAW, pitch: clamp(DEFAULT_PITCH, minPitchDeg, maxPitchDeg), fov: DEFAULT_FOV });
   const dragRef = useRef({ active: false, pointerId: null, lastX: 0, lastY: 0 });
   const autoRotateRef = useRef(false);
   const dirtyRef = useRef(true);
@@ -414,7 +417,7 @@ export default function AdminPanorama360Viewer({
     const height = Math.max(rect?.height || 480, 120);
     const degPerPx = cameraRef.current.fov / height;
     cameraRef.current.yaw = normalizeYaw(cameraRef.current.yaw - dx * degPerPx);
-    cameraRef.current.pitch = clamp(cameraRef.current.pitch + dy * degPerPx, MIN_PITCH, MAX_PITCH);
+    cameraRef.current.pitch = clamp(cameraRef.current.pitch + dy * degPerPx, minPitchDeg, maxPitchDeg);
     dirtyRef.current = true;
   };
 
@@ -428,10 +431,15 @@ export default function AdminPanorama360Viewer({
   };
 
   const resetView = () => {
-    cameraRef.current = { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, fov: DEFAULT_FOV };
+    cameraRef.current = { yaw: DEFAULT_YAW, pitch: clamp(DEFAULT_PITCH, minPitchDeg, maxPitchDeg), fov: DEFAULT_FOV };
     setDisplayFov(DEFAULT_FOV);
     dirtyRef.current = true;
   };
+
+  useEffect(() => {
+    cameraRef.current.pitch = clamp(cameraRef.current.pitch, minPitchDeg, maxPitchDeg);
+    dirtyRef.current = true;
+  }, [minPitchDeg, maxPitchDeg]);
 
   const toggleFullscreen = async () => {
     const el = viewerRef.current;
@@ -480,6 +488,14 @@ export default function AdminPanorama360Viewer({
           <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-md bg-stone-950/70 px-2.5 py-1 text-xs text-stone-100 backdrop-blur-sm">
             <span className="font-semibold">360° 互動環景</span>
             <span className="hidden text-stone-300 sm:inline">· 拖曳旋轉、滾輪縮放</span>
+            {pitchLocked && (
+              <span
+                data-testid="pano360-pitch-lock-pill"
+                className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 ring-1 ring-amber-400/30"
+              >
+                {badgeLabel}
+              </span>
+            )}
           </div>
 
           <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-white/15 bg-stone-950/80 p-1 text-white shadow-lg backdrop-blur-md">

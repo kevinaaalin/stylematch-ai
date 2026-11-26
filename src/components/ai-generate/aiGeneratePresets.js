@@ -14,7 +14,7 @@ export const DEFAULT_REQUIREMENTS = "自然採光、動線清楚、材質一致�
 export const DEFAULT_HEIGHT_NOTES = "FH 280 cm；如有樑位請依平面圖 BH／UBH 標示。";
 export const DEFAULT_VIEWPOINT = "空間中央，視線高度 150 cm";
 export const DEFAULT_ROOM_SIZE = { length: "5.2", width: "4.0", clearHeight: "2.8" };
-export const EMPTY_PANORAMA_SOURCES = { front: "", right: "", back: "", left: "" };
+export const EMPTY_PANORAMA_SOURCES = { front: "", right: "", back: "", left: "", ceiling: "", floor: "" };
 
 export const stylePresets = STYLE_CATALOG.map(({ name }) => name);
 export const roomPresets = [
@@ -86,6 +86,11 @@ export const panoramaCaptureDirections = [
   { id: "right", label: "右方 90°", yaw: 90 },
   { id: "back", label: "後方 180°", yaw: 180 },
   { id: "left", label: "左方 270°", yaw: 270 },
+];
+
+export const panoramaPolarDirections = [
+  { id: "ceiling", label: "天花板（上 / Zenith，選填推薦）", pitch: 90, yaw: 0 },
+  { id: "floor", label: "地板（下 / Nadir，選填推薦）", pitch: -90, yaw: 0 },
 ];
 
 export const roomMediaKeys = {
@@ -286,6 +291,7 @@ export function buildPanoramaOrImageTaskPayload({
   sourceImage,
   selectedPhoto,
   panoramaSources,
+  pano360Mode = "pitch_locked_4dir",
   captureConfirmed,
   directionSet,
   directionReviewed,
@@ -297,6 +303,21 @@ export function buildPanoramaOrImageTaskPayload({
     ...direction,
     media_url: panoramaSources[direction.id],
   }));
+  const polarSourceEntries = panoramaPolarDirections
+    .filter((direction) => Boolean(panoramaSources[direction.id]))
+    .map((direction) => ({
+      ...direction,
+      media_url: panoramaSources[direction.id],
+    }));
+  const hasCeilingAndFloor = Boolean(panoramaSources?.ceiling && panoramaSources?.floor);
+  const resolvedPano360Mode = hasCeilingAndFloor
+    ? "full_6dir_stitch"
+    : pano360Mode === "ai_polar_4dir"
+      ? "ai_polar_4dir"
+      : "pitch_locked_4dir";
+  const allOrderedPanoramaEntries = completeDirections
+    ? panoramaSourceEntries.filter((entry) => entry.media_url)
+    : [...panoramaSourceEntries, ...polarSourceEntries];
   const hasPanoramaSources = panoramaSourceEntries.some((entry) => entry.media_url);
   const openPlanNote =
     space === "客餐廳（開放式）"
@@ -319,7 +340,7 @@ export function buildPanoramaOrImageTaskPayload({
 
   const sourceMediaUrls = normalizeImageSourceMediaUrls(
     panorama
-      ? panoramaSourceEntries.map((entry) => entry.media_url)
+      ? [...panoramaSourceEntries, ...polarSourceEntries].map((entry) => entry.media_url)
       : selectedPhoto
         ? [selectedPhoto.url]
         : [sourceImage, ...(importedMedia?.referenceImages || []), floorPlan, ...(importedMedia?.all || [])],
@@ -375,11 +396,14 @@ export function buildPanoramaOrImageTaskPayload({
               ? hasPanoramaSources
                 ? "partial_direction_completion"
                 : "concept_direction_completion"
-              : "four_direction_photos",
+              : hasCeilingAndFloor
+                ? "six_direction_photos"
+                : "four_direction_photos",
+            pano360_mode: resolvedPano360Mode,
+            ceiling_image: !completeDirections && panoramaSources?.ceiling ? panoramaSources.ceiling : null,
+            floor_image: !completeDirections && panoramaSources?.floor ? panoramaSources.floor : null,
             concept_only_confirmed: completeDirections && !hasPanoramaSources && captureConfirmed,
-            ordered_sources: completeDirections
-              ? panoramaSourceEntries.filter((entry) => entry.media_url)
-              : panoramaSourceEntries,
+            ordered_sources: allOrderedPanoramaEntries,
             shared_center_confirmed: captureConfirmed,
             horizontal_fov_degrees: 100,
             processing_order: [
@@ -393,6 +417,7 @@ export function buildPanoramaOrImageTaskPayload({
           }
         : null,
     },
+    ...(panorama && !completeDirections ? { pano360_mode: resolvedPano360Mode } : {}),
   };
 }
 

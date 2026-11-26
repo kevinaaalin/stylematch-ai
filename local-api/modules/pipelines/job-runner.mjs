@@ -292,7 +292,6 @@ export function createJobRunner({
     if (requestedProvider === "vgpumcp") {
       const videoRunReady = Boolean(videoMcp.capabilities().run_enabled);
       const txt2imgReady = vgpuGateway.isConfigured();
-      if (!txt2imgReady && (!sourceMedia || !videoRunReady)) fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
       const videoCtx = { user_id: (ctx.user_id || payload.user_id) || "member", tenant_id: ctx.tenant_id || "tenant_local_tigi", member_tier: ["headquarter", "dealer", "certified_member"].includes(ctx.member_tier) ? ctx.member_tier : "certified_member", trace_id: ctx.trace_id };
       const videoAuth = { authenticated: true, bypassTrialBudget: true, allowServerRenderOverrides: true };
 
@@ -300,25 +299,31 @@ export function createJobRunner({
         const { targetWidth, targetHeight } = media.resolvePanoramaCanvas({ width: payload.width, height: payload.height, origComfyParity });
         const panoPrep = await media.prepareVgpuPanoramaSources({ payload, aiTaskId, targetWidth, targetHeight });
         const spec = pano360Cubemap.buildComputeSpec({ payload, panoPrep, targetWidth, targetHeight, videoRunReady, txt2imgReady, negativePrompt, seed });
-        if (origComfyParity && !spec.panoUseInpaint && !spec.panoUseImg2Img && !spec.isConceptOnly) fail("360° 全景 ComfyUI Parity 服務 (sdxl-inpaint-colab) 尚未啟用，請確認 vgpumcp 連線設定。", "VGPUMCP_INPAINT_NOT_READY", 503);
-        if (origComfyParity && !spec.panoUseInpaint && !spec.panoUseImg2Img && !txt2imgReady) fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
+        if (!spec.cpuOnly) {
+          if (!txt2imgReady && (!sourceMedia || !videoRunReady)) fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
+          if (origComfyParity && !spec.panoUseInpaint && !spec.panoUseImg2Img && !spec.isConceptOnly) fail("360° 全景 ComfyUI Parity 服務 (sdxl-inpaint-colab) 尚未啟用，請確認 vgpumcp 連線設定。", "VGPUMCP_INPAINT_NOT_READY", 503);
+          if (origComfyParity && !spec.panoUseInpaint && !spec.panoUseImg2Img && !txt2imgReady) fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
+        }
         const panoBeforeMeta = spec.hasPanoDraft ? media.persistTaskBeforeSource(aiTaskId, readFileSync(panoPrep.erpDraftPath), "image/png") : {};
-        const panoMetaBase = { backend: spec.initialPanoBackend, gpu_shape: "L4", projection: "equirectangular_2_1", pano360_mode: spec.panoUseCubemapPoles ? "human_eye_pitched_v2" : "legacy_erp_v1", stage1_skipped: Boolean(spec.skipStage1), horizontal_gap_ratio: spec.horizontalGapRatio ?? null, output_canvas: { width: targetWidth, height: targetHeight }, ...(origComfyParity ? { orig_comfy_parity: true, checkpoint, steps: spec.panoSteps, cfg: spec.panoCfg, sampler_name: spec.panoSampler, scheduler: spec.panoScheduler, denoise: spec.panoDenoise, grow_mask_by: spec.panoGrowMaskBy, inpaint_mode: spec.panoInpaintMode, width: targetWidth, height: targetHeight } : {}), ...panoBeforeMeta };
+        const panoMetaBase = { backend: spec.initialPanoBackend, gpu_shape: spec.cpuOnly ? "CPU" : "L4", projection: "equirectangular_2_1", pano360_mode: spec.cpuOnly ? spec.panoStitchMode : (spec.panoUseCubemapPoles ? "human_eye_pitched_v2" : "legacy_erp_v1"), pano360_stitch_mode: spec.panoStitchMode, gpu_used: spec.gpuUsed, viewer_constraints: spec.viewerConstraints, stage1_skipped: Boolean(spec.skipStage1), horizontal_gap_ratio: spec.horizontalGapRatio ?? null, output_canvas: { width: targetWidth, height: targetHeight }, ...(origComfyParity && !spec.cpuOnly ? { orig_comfy_parity: true, checkpoint, steps: spec.panoSteps, cfg: spec.panoCfg, sampler_name: spec.panoSampler, scheduler: spec.panoScheduler, denoise: spec.panoDenoise, grow_mask_by: spec.panoGrowMaskBy, inpaint_mode: spec.panoInpaintMode, width: targetWidth, height: targetHeight } : {}), ...panoBeforeMeta };
         holdPointsOnce();
-        startUsage("vgpumcp", spec.initialPanoBackend);
+        const usageProvider = spec.cpuOnly ? "cpu" : "vgpumcp";
+        startUsage(usageProvider, spec.initialPanoBackend);
         const wfVersion = panoPrep?.manifest?.workflow_version || (spec.panoUseInpaint ? "vgpumcp-sdxl-inpaint-panorama-v1" : "vgpumcp-panorama-erp-v1");
-        taskStore.insertQueued({ ...baseRowFields, negativePrompt: spec.panoPrompts.negativePrompt, workflowVersion: wfVersion, checkpoint: origComfyParity ? checkpoint : spec.initialPanoBackend, seed, width: targetWidth, height: targetHeight, sourceMediaCount: sourceUrls.length, outputType: "equirectangular_2_1", operation: panoPrep?.manifest ? { ...operation, panorama_capture: panoPrep.manifest } : operation, providerId: "vgpumcp", modelId: spec.initialPanoBackend, providerMetadata: panoMetaBase });
+        taskStore.insertQueued({ ...baseRowFields, negativePrompt: spec.panoPrompts.negativePrompt, workflowVersion: wfVersion, checkpoint: origComfyParity && !spec.cpuOnly ? checkpoint : spec.initialPanoBackend, seed, width: targetWidth, height: targetHeight, sourceMediaCount: sourceUrls.length, outputType: "equirectangular_2_1", operation: panoPrep?.manifest ? { ...operation, panorama_capture: panoPrep.manifest } : operation, providerId: usageProvider, modelId: spec.initialPanoBackend, providerMetadata: panoMetaBase });
         void (async () => {
           try {
             const result = await pano360Cubemap.execute({ aiTaskId, payload, panoPrep, spec, panoMetaBase, seed, videoCtx, videoAuth, taskStore });
-            settleAsyncOutcome(aiTaskId, startedMs, { spendResult, featureKey, panorama: true, result, usageProvider: "vgpumcp", modelName: spec.initialPanoBackend });
+            settleAsyncOutcome(aiTaskId, startedMs, { spendResult, featureKey, panorama: true, result, usageProvider, modelName: spec.initialPanoBackend });
           } catch (error) {
             const failure = pano360Cubemap.formatFailure(error, panoMetaBase, spec.initialPanoBackend);
-            settleAsyncOutcome(aiTaskId, startedMs, { spendResult, featureKey, panorama: true, failure: { ...failure, userId: ctx.user_id }, usageProvider: "vgpumcp", modelName: spec.initialPanoBackend });
+            settleAsyncOutcome(aiTaskId, startedMs, { spendResult, featureKey, panorama: true, failure: { ...failure, userId: ctx.user_id }, usageProvider, modelName: spec.initialPanoBackend });
           }
         })();
         return { task: serializeImageTask(taskStore.getById(aiTaskId)), created: true, ...pointMeta(), unlocked_by_points: Boolean(spendResult?.charged > 0) };
       }
+
+      if (!txt2imgReady && (!sourceMedia || !videoRunReady)) fail("vgpumcp 服務尚未完成設定（缺少憑證、CA 或可用帳號）。", "VGPUMCP_NOT_CONFIGURED", 503);
 
       if (sourceMedia) {
         let resolvedSources = [];

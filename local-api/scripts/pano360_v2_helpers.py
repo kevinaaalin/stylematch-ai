@@ -316,3 +316,56 @@ def unclamped_color_match_erp(
     bias_full = _upsample2_float32(bias_s, (h, w))
     # Apply bias ONLY to inpainted pixels so untouched known pixels in the view are never shifted!
     return np.clip(proj_rgb + np.where(inpainted_zone[..., None], bias_full, 0.0), 0.0, 255.0)
+
+
+def harmonic_inpaint_erp(erp_rgb: np.ndarray, valid_mask: np.ndarray, pad_x: int = 64) -> np.ndarray:
+    """Wrap-aware multi-scale harmonic fill for small missing ERP slivers; pins all valid pixels."""
+    if valid_mask.all():
+        return erp_rgb.astype(np.float32, copy=True)
+    if not valid_mask.any():
+        return np.full_like(erp_rgb, 127.0, dtype=np.float32)
+    h, w = valid_mask.shape
+    px = min(max(8, int(pad_x)), w)
+    padded_rgb = np.concatenate([erp_rgb[:, w - px :], erp_rgb, erp_rgb[:, :px]], axis=1)
+    padded_mask = np.concatenate([valid_mask[:, w - px :], valid_mask, valid_mask[:, :px]], axis=1)
+    filled_padded = harmonic_inpaint_init(padded_rgb, padded_mask)
+    filled = filled_padded[:, px : px + w, :].astype(np.float32)
+    filled[valid_mask] = erp_rgb.astype(np.float32)[valid_mask]
+    return np.clip(filled, 0.0, 255.0)
+
+
+def compute_erp_pole_wrap_metrics(
+    arr_rgb: np.ndarray,
+    draft_rgb: np.ndarray | None = None,
+    strict_known: np.ndarray | None = None,
+) -> dict:
+    """Compute pole divergence, wrap-seam continuity, and known-pixel preservation metrics."""
+    arr = arr_rgb.astype(np.float32)
+    h, w = arr.shape[:2]
+    row0 = arr[0]
+    row_last = arr[-1]
+    y0_std = float(row0.std(axis=0).mean())
+    y0_span = float((row0.max(axis=0) - row0.min(axis=0)).max())
+    y_last_std = float(row_last.std(axis=0).mean())
+    y_last_span = float((row_last.max(axis=0) - row_last.min(axis=0)).max())
+
+    col_diffs = np.abs(arr[:, 1:, :] - arr[:, :-1, :]).mean(axis=(0, 2))
+    interior_col_median_mae = float(np.median(col_diffs))
+    wrap_seam_mae = float(np.abs(arr[:, 0, :] - arr[:, -1, :]).mean())
+    wrap_ratio = wrap_seam_mae / max(interior_col_median_mae, 1e-6)
+
+    out = {
+        "width": w,
+        "height": h,
+        "y0_std": round(y0_std, 4),
+        "y0_span": round(y0_span, 2),
+        "y_last_std": round(y_last_std, 4),
+        "y_last_span": round(y_last_span, 2),
+        "interior_col_median_mae": round(interior_col_median_mae, 4),
+        "wrap_seam_mae": round(wrap_seam_mae, 4),
+        "wrap_ratio": round(wrap_ratio, 4),
+    }
+    if draft_rgb is not None and strict_known is not None and strict_known.any():
+        known_mae = float(np.abs(arr[strict_known] - draft_rgb.astype(np.float32)[strict_known]).mean())
+        out["known_preserved_mae"] = round(known_mae, 4)
+    return out

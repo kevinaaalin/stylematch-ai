@@ -72,8 +72,10 @@ export function validatePanoramaOrProjectGeneration({
     if (panorama && completeDirections && !captureConfirmed) {
       throw new Error("請確認共同拍攝中心；零照片時請確認接受純概念設計。");
     }
-    if (panorama && !completeDirections && new Set(Object.values(panoramaSources).filter(Boolean)).size !== 4) {
-      throw new Error("請先補齊四方向參考圖，或提供四個已知方向。");
+    const horizUrls = panoramaCaptureDirections.map((dir) => panoramaSources[dir.id]).filter(Boolean);
+    const allSuppliedUrls = Object.values(panoramaSources).filter(Boolean);
+    if (panorama && !completeDirections && (horizUrls.length !== 4 || new Set(horizUrls).size !== 4 || new Set(allSuppliedUrls).size !== allSuppliedUrls.length)) {
+      throw new Error("請先補齊四方向參考圖，或提供四個已知方向（且各方向不可重複）。");
     }
     if (panorama && !completeDirections && directionSet && !directionReviewed) {
       throw new Error("請先核對四方向的門窗、家具、重疊與接縫。");
@@ -120,6 +122,7 @@ export function useGenerationPolling({
   floorPlan,
   uploadedPanorama,
   panoramaSources,
+  pano360Mode = "pitch_locked_4dir",
   captureConfirmed,
   isAuthenticated,
   img2imgCost,
@@ -295,6 +298,7 @@ export function useGenerationPolling({
       sourceImage,
       selectedPhoto,
       panoramaSources,
+      pano360Mode,
       captureConfirmed,
       directionSet,
       directionReviewed,

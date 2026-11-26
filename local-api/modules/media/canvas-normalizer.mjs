@@ -198,7 +198,7 @@ export function resolvePanoramaCanvas({ width = null, height = null, origComfyPa
 }
 
 /**
- * Prepares 2:1 equirectangular draft + seam/valid masks from 4-direction or partial/concept capture inputs.
+ * Prepares 2:1 equirectangular draft + seam/valid masks from 4-direction, 6-direction, or partial/concept capture inputs.
  */
 export async function prepareVgpuPanoramaSources({
   payload,
@@ -214,24 +214,35 @@ export async function prepareVgpuPanoramaSources({
   if (!capture) return null;
   const ordered = Array.isArray(capture.ordered_sources) ? capture.ordered_sources : [];
   const expected = ["front", "right", "back", "left"];
+  const polarDirs = ["ceiling", "floor"];
+  const allDirs = [...expected, ...polarDirs];
   const concept = capture.input_mode === "concept_direction_completion";
   const completion = concept || capture.input_mode === "partial_direction_completion";
+  const explicitCeiling = capture.ceiling_image || payload.ceiling_image || ordered.find((item) => item?.id === "ceiling")?.media_url || "";
+  const explicitFloor = capture.floor_image || payload.floor_image || ordered.find((item) => item?.id === "floor")?.media_url || "";
+  const isMultiDir = ["four_direction_photos", "six_direction_photos"].includes(capture.input_mode);
   if (completion) {
     try {
       validateDirectionCompletion(capture);
     } catch (error) {
       throw mediaError(error.message, "DIRECTION_COMPLETION_INVALID", 400);
     }
-  } else if (capture.input_mode === "four_direction_photos") {
-    if (ordered.length !== 4 || expected.some((d, idx) => ordered[idx]?.id !== d || !ordered[idx]?.media_url)) {
+  } else if (isMultiDir) {
+    const horizOrdered = ordered.filter((item) => expected.includes(item?.id));
+    if (horizOrdered.length !== 4 || expected.some((d, idx) => horizOrdered[idx]?.id !== d || !horizOrdered[idx]?.media_url)) {
       throw mediaError(
-        "Panorama generation requires four ordered sources: front, right, back, left.",
+        "Panorama generation requires four ordered horizontal sources: front, right, back, left.",
         "PANORAMA_FOUR_DIRECTION_SOURCES_REQUIRED",
         400,
         { expected_order: expected },
       );
     }
-    if (new Set(ordered.map((entry) => entry.media_url)).size !== ordered.length) {
+    const allMediaUrls = [
+      ...horizOrdered.map((entry) => entry.media_url),
+      ...(explicitCeiling ? [explicitCeiling] : []),
+      ...(explicitFloor ? [explicitFloor] : []),
+    ];
+    if (new Set(allMediaUrls).size !== allMediaUrls.length) {
       throw mediaError("Each direction must use a different source photo.", "PANORAMA_DUPLICATE_SOURCE", 400);
     }
   } else {
@@ -240,11 +251,21 @@ export async function prepareVgpuPanoramaSources({
 
   const taskDir = join(dataDir, "panorama-tasks", aiTaskId);
   mkdirSync(taskDir, { recursive: true });
-  const inputPaths = {};
+  const sourceByDir = new Map();
   for (const direction of expected) {
-    const entry = ordered.find((item) => item.id === direction);
-    if (!entry) continue;
-    const resolved = await resolveSourceMediaEntry(entry.media_url);
+    const entry = ordered.find((item) => item?.id === direction);
+    if (entry?.media_url) sourceByDir.set(direction, entry.media_url);
+  }
+  if (!completion) {
+    if (explicitCeiling) sourceByDir.set("ceiling", explicitCeiling);
+    if (explicitFloor) sourceByDir.set("floor", explicitFloor);
+  }
+
+  const inputPaths = {};
+  for (const direction of allDirs) {
+    const mediaUrl = sourceByDir.get(direction);
+    if (!mediaUrl) continue;
+    const resolved = await resolveSourceMediaEntry(mediaUrl);
     if (resolved) {
       const ext = resolved.mimeType.includes("png") ? "png" : resolved.mimeType.includes("webp") ? "webp" : "jpg";
       const filePath = join(taskDir, `${direction}.${ext}`);
@@ -254,29 +275,36 @@ export async function prepareVgpuPanoramaSources({
   }
   if (!Object.keys(inputPaths).length && !concept) return null;
 
+  const requestedMode = String(payload.pano360_mode || payload.operation?.pano360_mode || capture.pano360_mode || "auto").trim();
   const erpDraftPath = join(taskDir, "erp-draft.png");
+  const erpRgbPath = join(taskDir, "erp-rgb.png");
   const maskPath = join(taskDir, "erp-mask.png");
   const validMaskPath = join(taskDir, "erp-valid-mask.png");
   const manifestPath = join(taskDir, "manifest.json");
   const script = join(rootDir, "scripts", "four_direction_to_erp.py");
+  const polarHfov = Number(capture.polar_fov_degrees);
   const args = [
     script,
     ...Object.entries(inputPaths).flatMap(([direction, p]) => [`--${direction}`, p]),
     ...(completion ? ["--allow-partial"] : []),
     ...(concept ? ["--concept-only"] : []),
+    ...(requestedMode === "pitch_locked_4dir" ? ["--fill-gaps"] : []),
     "--output", erpDraftPath,
+    "--rgb-output", erpRgbPath,
     "--mask-output", maskPath,
     "--valid-mask-output", validMaskPath,
     "--manifest-output", manifestPath,
     "--width", String(targetWidth),
     "--height", String(targetHeight),
     "--hfov", String(Number(capture.horizontal_fov_degrees) || 100),
+    ...(Number.isFinite(polarHfov) && polarHfov >= 60 && polarHfov < 180 ? ["--polar-hfov", String(polarHfov)] : []),
   ];
   const pyRes = spawnSync(pythonBin, args, { cwd: rootDir, encoding: "utf8", timeout: 120000, windowsHide: true });
   if (pyRes.error || pyRes.status !== 0 || !existsSync(manifestPath)) {
     return {
       taskDir,
       erpDraftPath: null,
+      erpRgbPath: null,
       maskPath: null,
       validMaskPath: null,
       manifest: {
@@ -290,6 +318,7 @@ export async function prepareVgpuPanoramaSources({
   return {
     taskDir,
     erpDraftPath: existsSync(erpDraftPath) ? erpDraftPath : null,
+    erpRgbPath: existsSync(erpRgbPath) ? erpRgbPath : null,
     maskPath: existsSync(maskPath) ? maskPath : null,
     validMaskPath: existsSync(validMaskPath) ? validMaskPath : null,
     manifest: JSON.parse(readFileSync(manifestPath, "utf8")),

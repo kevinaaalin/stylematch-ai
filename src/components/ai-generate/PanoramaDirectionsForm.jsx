@@ -3,15 +3,17 @@ import { FileImage } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { hasCompleteSixDirections } from "@/lib/panoramaFormHelpers";
 import { UploadField } from "./SourceMediaStagePanel";
-import { panoramaCaptureDirections } from "./aiGeneratePresets";
+import { panoramaCaptureDirections, panoramaPolarDirections } from "./aiGeneratePresets";
 
 /**
- * 4-direction panorama capture slots, autofill, direction-completion trigger,
- * and mandatory human review checklist.
+ * 6-direction (4 horizontal + optional ceiling/floor) panorama capture slots,
+ * hybrid mode selector, autofill, direction-completion trigger, and human review checklist.
  */
 export function PanoramaDirectionsForm({
   panoramaSources = {},
+  pano360Mode = "pitch_locked_4dir",
   filledPanoramaCount = 0,
   autofillDisabledReason = "",
   busy = false,
@@ -28,24 +30,30 @@ export function PanoramaDirectionsForm({
   directionReviewed = false,
   onAutoFillDirections,
   onPanoramaFileChange,
+  onClearPanoramaSource,
+  onPano360ModeChange,
   onSelectDirectionSpacePhoto,
   onCaptureConfirmedChange,
   onGenerateDirections,
   onLoadDirectionReferences,
   onDirectionReviewedChange,
 }) {
-  const hasAnySource = Object.values(panoramaSources).some(Boolean);
+  const hasAnySource = panoramaCaptureDirections.some((dir) => Boolean(panoramaSources[dir.id]));
+  const hasAllSix = hasCompleteSixDirections(panoramaSources);
+  const polarFilledCount = panoramaPolarDirections.filter((dir) => Boolean(panoramaSources[dir.id])).length;
 
   return (
     <div className="rounded-md border border-amber-200 bg-amber-50/50 p-3">
       <div className="mb-3 flex items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-stone-900">四方向參考圖與缺失方向補生成</p>
+          <p className="text-sm font-semibold text-stone-900">方向參考圖與 360° 混合縫合模式</p>
           <p className="mt-1 text-xs leading-5 text-stone-600">
-            站在同一位置、同一相機高度，依前、右、後、左順序拍攝，相鄰畫面需保留重疊區域。
+            站在同一位置、同一相機高度，依前、右、後、左順序拍攝；可加傳天花板與地板進行 6 面全向真縫合。
           </p>
         </div>
-        <span className="shrink-0 text-xs font-semibold text-amber-800">{filledPanoramaCount}/4</span>
+        <span className="shrink-0 text-xs font-semibold text-amber-800">
+          {filledPanoramaCount}/4{polarFilledCount > 0 ? ` + ${polarFilledCount}/2` : ""}
+        </span>
       </div>
 
       <div className="mb-3 space-y-1">
@@ -97,6 +105,73 @@ export function PanoramaDirectionsForm({
             )}
           </div>
         ))}
+      </div>
+
+      <div className="mt-3 rounded-md border border-stone-200 bg-white/80 p-2.5">
+        <p className="mb-2 text-xs font-semibold text-stone-800">上下極點實景照片（選填推薦，補齊即自動啟用 6 面全向真縫合）</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {panoramaPolarDirections.map((direction) => (
+            <div key={direction.id}>
+              <UploadField
+                label={direction.label}
+                hint="JPG、PNG、WebP（正上／正下各 1 張）"
+                preview={panoramaSources[direction.id]}
+                disabled={Boolean(busy) || directionSetBusy}
+                onChange={onPanoramaFileChange?.(direction.id)}
+              />
+              {panoramaSources[direction.id] && (
+                <button
+                  type="button"
+                  disabled={Boolean(busy) || directionSetBusy}
+                  onClick={() => onClearPanoramaSource?.(direction.id)}
+                  className="mt-1 text-xs text-stone-500 underline hover:text-stone-800"
+                >
+                  清除{direction.id === "ceiling" ? "天花板" : "地板"}照片
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="mt-3 rounded-md border border-stone-200 bg-white p-2.5 text-xs">
+        {hasAllSix ? (
+          <div data-testid="pano360-hybrid-6dir-badge" className="rounded bg-emerald-50 px-2.5 py-2 font-medium text-emerald-800">
+            6 面全向純真縫合（免 GPU・秒出・無補丁）
+          </div>
+        ) : (
+          <div data-testid="pano360-hybrid-4dir-toggle" className="space-y-1.5">
+            <p className="font-medium text-stone-700">僅 4 張水平照片時之合成模式：</p>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={Boolean(busy) || directionSetBusy}
+                aria-pressed={pano360Mode !== "ai_polar_4dir"}
+                onClick={() => onPano360ModeChange?.("pitch_locked_4dir")}
+                className={`rounded border px-2.5 py-1.5 text-left font-medium transition ${
+                  pano360Mode !== "ai_polar_4dir"
+                    ? "border-amber-600 bg-amber-50 text-amber-900"
+                    : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                真實視角鎖定（免 GPU・秒出・零補丁）
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busy) || directionSetBusy}
+                aria-pressed={pano360Mode === "ai_polar_4dir"}
+                onClick={() => onPano360ModeChange?.("ai_polar_4dir")}
+                className={`rounded border px-2.5 py-1.5 text-left font-medium transition ${
+                  pano360Mode === "ai_polar_4dir"
+                    ? "border-amber-600 bg-amber-50 text-amber-900"
+                    : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                AI 補齊天花板與地板（需 GPU 推論）
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <label className="mt-3 flex gap-2 text-sm">

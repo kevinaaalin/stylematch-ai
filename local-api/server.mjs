@@ -209,6 +209,7 @@ const aiRoutes = createAiGenerationRoutes({
         panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1",
         panorama_provider: AI_IMAGE_PROVIDER === "vgpumcp" ? "vgpumcp" : AI_IMAGE_PROVIDER === "google_gemini" ? "google_gemini" : "comfyui",
         pano360_cubemap_poles: { enabled: PANO360_CUBEMAP_POLES, mode: PANO360_CUBEMAP_POLES ? "human_eye_pitched_v2" : "legacy_erp_v1", pole_stagger_ms: PANO360_POLE_STAGGER_MS },
+        pano360_hybrid: { enabled: true, modes: ["full_6dir_stitch", "pitch_locked_4dir", "ai_polar_4dir"] },
       };
     },
   },

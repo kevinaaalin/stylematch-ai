@@ -210,6 +210,7 @@ export function MessageBody({
               loadImage={loadPriorityImage}
               title={`${featureLabel(item)} 360° 互動環景`}
               alt={`${featureLabel(item)} 360° 互動環景`}
+              viewerConstraints={item.viewer_constraints || p.viewer_constraints || null}
               className={compactDesktop ? "h-[24vh] min-h-[180px] max-h-[240px]" : ""}
             />
           ) : (

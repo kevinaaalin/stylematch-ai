@@ -136,6 +136,7 @@ export default function AIGenerate() {
               selectedPhoto={session.selectedPhoto}
               imageStyleAnalysis={session.imageStyleAnalysis}
               panoramaSources={session.panoramaSources}
+              pano360Mode={session.pano360Mode}
               filledPanoramaCount={session.filledPanoramaCount}
               autofillDisabledReason={session.autofillDisabledReason}
               directionSet={session.directionSet}
@@ -204,6 +205,10 @@ export default function AIGenerate() {
               onSelectStyleCandidate={session.setStyle}
               onAutoFillDirections={session.handleAutoFillDirections}
               onPanoramaFileChange={session.panoramaSourceHandler}
+              onClearPanoramaSource={(dirId) =>
+                session.setPanoramaSources((old) => ({ ...old, [dirId]: "" }))
+              }
+              onPano360ModeChange={session.setPano360Mode}
               onSelectDirectionSpacePhoto={(dirId, key) => {
                 const photo = session.spacePhotoInputs.find((item) => item.key === key);
                 if (photo) {

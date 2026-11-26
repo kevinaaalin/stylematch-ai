@@ -51,8 +51,21 @@ export function resolvePano360PoleStaggerMs(env = process.env) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6000;
 }
 
+export const PANO360_HYBRID_MODES = Object.freeze(["auto", "full_6dir_stitch", "pitch_locked_4dir", "ai_polar_4dir"]);
+
+export function resolvePano360Mode(payload = {}) {
+  const raw = String(
+    payload?.pano360_mode
+      || payload?.operation?.pano360_mode
+      || payload?.source_content?.panorama_capture?.pano360_mode
+      || "auto",
+  ).trim();
+  return PANO360_HYBRID_MODES.includes(raw) ? raw : "auto";
+}
+
 /**
- * Pure A55 compute spec builder for V2 Human-Eye 3D Continuous 360° & legacy ERP / txt2img fallback.
+ * Pure A55 compute spec builder for Hybrid V3 (6-dir full stitch, 4-dir pitch-locked CPU,
+ * V2 Human-Eye 3D Continuous 360°) & legacy ERP / txt2img fallback.
  * Strictly forbids `render.width`, `render.height`, and `render.denoise` on all `sdxl_inpaint` stage specs.
  */
 export function buildComputeSpec({
@@ -81,31 +94,76 @@ export function buildComputeSpec({
   const isConceptOnly = Boolean(
     panoPrep?.manifest?.concept_only
     || directionCaptureMode === "concept_direction_completion"
-    || !sourceUrls.length
+    || (!sourceUrls.length && !panoPrep?.manifest?.has_ceiling && !panoPrep?.manifest?.has_floor)
     || (Number.isFinite(maskRatio) && maskRatio > 0.99),
   );
-  const validPanoMaskRange = !Number.isFinite(maskRatio) || (maskRatio >= 0.01 && maskRatio <= 0.99);
-  const panoUseInpaint = origComfyParity
-    ? Boolean(videoRunReady && hasPanoDraft && hasPanoMask && validPanoMaskRange)
-    : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && hasPanoMask && validPanoMaskRange);
-  const panoUseImg2Img = origComfyParity
-    ? Boolean(videoRunReady && !panoUseInpaint && !isConceptOnly && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01)
-    : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01);
-
-  const panoUseCubemapPoles = Boolean(cubemapEnabled && panoUseInpaint);
-  const horizontalGapRatioRaw = Number(panoPrep?.manifest?.horizontal_stitch?.horizontal_gap_ratio);
+  const requestedPanoMode = resolvePano360Mode(payload);
+  const hasCeiling = Boolean(panoPrep?.manifest?.has_ceiling);
+  const hasFloor = Boolean(panoPrep?.manifest?.has_floor);
+  const missingAfterSliverRaw = Number(panoPrep?.manifest?.missing_ratio_after_sliver_fill ?? panoPrep?.manifest?.missing_ratio);
+  const missingAfterSliver = Number.isFinite(missingAfterSliverRaw) ? missingAfterSliverRaw : null;
+  const horizontalGapRatioRaw = Number(panoPrep?.manifest?.horizontal_stitch?.horizontal_gap_ratio ?? panoPrep?.manifest?.horizontal_gap_ratio);
   const horizontalGapRatio = Number.isFinite(horizontalGapRatioRaw) ? horizontalGapRatioRaw : null;
+
+  const full6DirEligible = Boolean(
+    hasPanoDraft
+    && !isConceptOnly
+    && hasCeiling
+    && hasFloor
+    && (requestedPanoMode === "auto" || requestedPanoMode === "full_6dir_stitch")
+    && missingAfterSliver !== null
+    && missingAfterSliver <= 0.005,
+  );
+  const pitchLocked4DirEligible = Boolean(
+    hasPanoDraft
+    && !isConceptOnly
+    && !full6DirEligible
+    && requestedPanoMode === "pitch_locked_4dir",
+  );
+  const cpuOnly = full6DirEligible || pitchLocked4DirEligible;
+
+  const validPanoMaskRange = !Number.isFinite(maskRatio) || (maskRatio >= 0.01 && maskRatio <= 0.99);
+  const panoUseInpaint = !cpuOnly && (origComfyParity
+    ? Boolean(videoRunReady && hasPanoDraft && hasPanoMask && validPanoMaskRange)
+    : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && hasPanoMask && validPanoMaskRange));
+  const panoUseImg2Img = !cpuOnly && (origComfyParity
+    ? Boolean(videoRunReady && !panoUseInpaint && !isConceptOnly && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01)
+    : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01));
+
+  const panoUseCubemapPoles = Boolean(!cpuOnly && cubemapEnabled && panoUseInpaint);
   const skipStage1 = Boolean(
     panoUseCubemapPoles
     && horizontalGapRatio !== null
     && horizontalGapRatio === 0
     && !isConceptOnly,
   );
-  const initialPanoBackend = panoUseInpaint
-    ? SDXL_INPAINT_BACKEND
-    : panoUseImg2Img
-      ? SDXL_IMG2IMG_BACKEND
-      : VGPUMCP_TXT2IMG_BACKEND;
+  const panoStitchMode = full6DirEligible
+    ? "full_6dir_stitch"
+    : pitchLocked4DirEligible
+      ? "pitch_locked_4dir"
+      : panoUseCubemapPoles
+        ? "ai_polar_4dir"
+        : "legacy_erp_v1";
+  const manifestBounds = panoPrep?.manifest?.valid_pitch_bounds || {};
+  const viewerConstraints = full6DirEligible
+    ? { pitch_locked: false, min_pitch_deg: -90, max_pitch_deg: 90 }
+    : pitchLocked4DirEligible
+      ? {
+          pitch_locked: true,
+          min_pitch_deg: Number.isFinite(Number(manifestBounds.min_pitch_deg)) ? Number(manifestBounds.min_pitch_deg) : -30,
+          max_pitch_deg: Number.isFinite(Number(manifestBounds.max_pitch_deg)) ? Number(manifestBounds.max_pitch_deg) : 30,
+        }
+      : { pitch_locked: false, min_pitch_deg: -85, max_pitch_deg: 85 };
+
+  const initialPanoBackend = full6DirEligible
+    ? "cpu-pano360-6dir-stitch"
+    : pitchLocked4DirEligible
+      ? "cpu-pano360-4dir-pitchlock"
+      : panoUseInpaint
+        ? SDXL_INPAINT_BACKEND
+        : panoUseImg2Img
+          ? SDXL_IMG2IMG_BACKEND
+          : VGPUMCP_TXT2IMG_BACKEND;
 
   const panoPrompts = (origComfyParity || panoUseCubemapPoles)
     ? buildOrigComfyPanoramaPrompts({ prompt: payload.prompt, negativePrompt })
@@ -192,7 +250,14 @@ export function buildComputeSpec({
   }
 
   return {
-    mode: panoUseCubemapPoles ? "pano360_cubemap" : "pano360_legacy",
+    mode: full6DirEligible ? "pano360_full_6dir_stitch" : pitchLocked4DirEligible ? "pano360_pitch_locked_4dir" : (panoUseCubemapPoles ? "pano360_cubemap" : "pano360_legacy"),
+    requestedPanoMode,
+    panoStitchMode,
+    cpuOnly,
+    gpuUsed: !cpuOnly,
+    viewerConstraints,
+    hasCeiling,
+    hasFloor,
     targetWidth: w,
     targetHeight: h,
     hasPanoDraft,
@@ -584,6 +649,67 @@ export function createPano360CubemapPipeline({
       let fallbackNote = null;
       let cubemapResult = null;
 
+      if (spec.cpuOnly) {
+        const cpuSourcePath = (panoPrep?.erpRgbPath && existsSync(panoPrep.erpRgbPath)) ? panoPrep.erpRgbPath : panoPrep?.erpDraftPath;
+        const rawCpuBytes = readFileSync(cpuSourcePath);
+        const erpBytes = panoPrep?.erpRgbPath && existsSync(panoPrep.erpRgbPath)
+          ? rawCpuBytes
+          : ensurePanorama2to1Png(rawCpuBytes, { targetWidth: spec.targetWidth, targetHeight: spec.targetHeight, pythonBin });
+        const finalPath = join(vgpuOutputDir, `${aiTaskId}.png`);
+        writeFileSync(finalPath, erpBytes);
+        const finalSha = createHash("sha256").update(erpBytes).digest("hex");
+        const qualityReport = inspectGeneratedImage({
+          bytes: erpBytes,
+          contentType: "image/png",
+          expectedWidth: spec.targetWidth,
+          expectedHeight: spec.targetHeight,
+          outputType: "equirectangular_2_1",
+        });
+        const manifestErp = panoPrep?.manifest?.erp_metrics || {};
+        const pano360Metrics = {
+          ...manifestErp,
+          coverage_ratio: panoPrep?.manifest?.coverage_ratio ?? null,
+          missing_ratio: panoPrep?.manifest?.missing_ratio ?? null,
+          missing_ratio_after_sliver_fill: panoPrep?.manifest?.missing_ratio_after_sliver_fill ?? null,
+          horizontal_gap_ratio: spec.horizontalGapRatio,
+        };
+        return {
+          outcome: "pipeline_completed",
+          status: "completed",
+          promptId: `cpu_${aiTaskId}`,
+          modelId: spec.initialPanoBackend,
+          outputPath: finalPath,
+          outputMimeType: "image/png",
+          outputSha256: finalSha,
+          qualityReport,
+          colabAccount: null,
+          receipt: { compute_units: 0, gpu_seconds: 0 },
+          usageProvider: "cpu",
+          providerMetadata: {
+            ...panoMetaBase,
+            pano360_mode: spec.panoStitchMode,
+            pano360_stitch_mode: spec.panoStitchMode,
+            gpu_used: false,
+            viewer_constraints: spec.viewerConstraints,
+            coverage_ratio: panoPrep?.manifest?.coverage_ratio ?? null,
+            missing_ratio: panoPrep?.manifest?.missing_ratio ?? null,
+            missing_ratio_after_sliver_fill: panoPrep?.manifest?.missing_ratio_after_sliver_fill ?? null,
+            horizontal_gap_ratio: spec.horizontalGapRatio,
+            y0_std: manifestErp.y0_std ?? null,
+            y_last_std: manifestErp.y_last_std ?? null,
+            wrap_seam_mae: manifestErp.wrap_seam_mae ?? null,
+            wrap_ratio: manifestErp.wrap_ratio ?? null,
+            pano360_metrics: pano360Metrics,
+            backend: spec.initialPanoBackend,
+            job_id: `cpu_${aiTaskId}`,
+            stage_renders: [{ stage: spec.panoStitchMode, engine: "cpu", gpu_used: false, skipped: false }],
+            postprocessed: true,
+            bytes: erpBytes.length,
+            sha256: finalSha,
+          },
+        };
+      }
+
       if (spec.panoUseCubemapPoles) {
         try {
           cubemapResult = await runPano360CubemapPolesPipeline({
@@ -770,6 +896,9 @@ export function createPano360CubemapPipeline({
       const cubemapMeta = cubemapResult
         ? {
             pano360_mode: "human_eye_pitched_v2",
+            pano360_stitch_mode: spec.panoStitchMode,
+            gpu_used: true,
+            viewer_constraints: spec.viewerConstraints,
             stage1_skipped: Boolean(cubemapResult.skipStage1),
             horizontal_gap_ratio: spec.horizontalGapRatio,
             y0_std: cubemapResult.metrics.y0_std,
@@ -792,7 +921,12 @@ export function createPano360CubemapPipeline({
               ),
             ],
           }
-        : { pano360_mode: "legacy_erp_v1" };
+        : {
+            pano360_mode: "legacy_erp_v1",
+            pano360_stitch_mode: spec.panoStitchMode,
+            gpu_used: true,
+            viewer_constraints: spec.viewerConstraints,
+          };
 
       return {
         outcome: "pipeline_completed",

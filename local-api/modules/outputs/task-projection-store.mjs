@@ -146,6 +146,10 @@ function providerSummaryFromImage(meta) {
     input_tokens: numOrNull(meta.input_tokens),
     output_tokens: numOrNull(meta.output_tokens),
     finish_reason: typeof meta.finish_reason === "string" ? meta.finish_reason : null,
+    pano360_mode: typeof meta.pano360_mode === "string" ? meta.pano360_mode : null,
+    pano360_stitch_mode: typeof meta.pano360_stitch_mode === "string" ? meta.pano360_stitch_mode : null,
+    gpu_used: typeof meta.gpu_used === "boolean" ? meta.gpu_used : null,
+    viewer_constraints: meta.viewer_constraints && typeof meta.viewer_constraints === "object" ? meta.viewer_constraints : null,
   };
 }
 
@@ -269,6 +273,8 @@ export function serializeImageTaskOutput(row, ledgerEntry = null) {
     render_job_id: meta.render_id || null,
     render_status: null,
     render_diagnostics: null,
+    pano360_stitch_mode: typeof meta.pano360_stitch_mode === "string" ? meta.pano360_stitch_mode : null,
+    viewer_constraints: meta.viewer_constraints && typeof meta.viewer_constraints === "object" ? meta.viewer_constraints : null,
   };
 }
 

@@ -21,6 +21,8 @@ import {
   getDirectionCompletionDisableReasons,
   getPanoramaGenerateDisableReasons,
   getUniqueSpacePhotoUrls,
+  normalizeViewerConstraints,
+  resolveEffectivePano360Mode,
 } from "../src/lib/panoramaFormHelpers.js";
 import {
   classifyImageTaskOutcome,
@@ -382,4 +384,125 @@ test("AIGenerate modular UI components enforce IconTooltipButton rules and prese
   assertIconOnlyControl(panoSettlementHtml, "前往安全付款");
   assertIconOnlyControl(panoSettlementHtml, "沙盒／匯款測試解鎖");
   assertIconOnlyControl(panoSettlementHtml, "進入提案圖確認");
+});
+
+test("Hybrid V3 6-slot panorama form, mode auto-switching, payload, and viewer_constraints badge", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+  assert.equal(
+    resolveEffectivePano360Mode({
+      panoramaSources: { front: "a", right: "b", back: "c", left: "d", ceiling: "", floor: "" },
+      selectedMode: "pitch_locked_4dir",
+    }),
+    "pitch_locked_4dir",
+  );
+  assert.equal(
+    resolveEffectivePano360Mode({
+      panoramaSources: { front: "a", right: "b", back: "c", left: "d", ceiling: "e", floor: "f" },
+      selectedMode: "pitch_locked_4dir",
+    }),
+    "full_6dir_stitch",
+  );
+  assert.deepEqual(normalizeViewerConstraints({ pitch_locked: true, min_pitch_deg: -30, max_pitch_deg: 30 }), {
+    pitchLocked: true,
+    minPitchDeg: -30,
+    maxPitchDeg: 30,
+    badgeLabel: "真實視角鎖定 ±30°",
+  });
+  assert.deepEqual(normalizeViewerConstraints({ pitch_locked: false, min_pitch_deg: -90, max_pitch_deg: 90 }), {
+    pitchLocked: false,
+    minPitchDeg: -85,
+    maxPitchDeg: 85,
+    badgeLabel: "",
+  });
+
+  // Pure-CPU modes (full_6dir_stitch, pitch_locked_4dir) must NOT require GPU online
+  const cpuReasons = getPanoramaGenerateDisableReasons({
+    busy: false,
+    directionSetBusy: false,
+    hasProject: true,
+    hasAuthAccess: true,
+    comfyuiOnline: false,
+    isPanoramaMode: true,
+    filledCount: 4,
+    hasDirectionSet: null,
+    directionReviewed: false,
+    effectivePano360Mode: "full_6dir_stitch",
+  });
+  assert.deepEqual(cpuReasons, []);
+
+  const payload6 = buildPanoramaOrImageTaskPayload({
+    mode: "panorama",
+    completeDirections: false,
+    space: "客廳",
+    style: "現代極簡",
+    roomSize: { length: "5.2", width: "4.0", clearHeight: "2.8" },
+    heightNotes: "FH 280 cm",
+    viewpoint: "空間中央",
+    inputType: "空間實景照片",
+    creativeMode: "維持格局與主要物件",
+    lighting: "自然光",
+    material: "自然木質",
+    colorPalette: "米白與暖灰",
+    requirements: "動線流暢",
+    selectedProject: { project_id: "p1", case_code: "C001" },
+    projectId: "p1",
+    panoramaSources: {
+      front: "https://cdn.example/f.png",
+      right: "https://cdn.example/r.png",
+      back: "https://cdn.example/b.png",
+      left: "https://cdn.example/l.png",
+      ceiling: "https://cdn.example/c.png",
+      floor: "https://cdn.example/fl.png",
+    },
+    pano360Mode: "pitch_locked_4dir",
+    captureConfirmed: true,
+  });
+  assert.equal(payload6.pano360_mode, "full_6dir_stitch");
+  assert.equal(payload6.source_content.panorama_capture.input_mode, "six_direction_photos");
+  assert.equal(payload6.source_content.panorama_capture.ordered_sources.length, 6);
+  assert.equal(payload6.source_content.panorama_capture.ceiling_image, "https://cdn.example/c.png");
+  assert.equal(payload6.source_content.panorama_capture.floor_image, "https://cdn.example/fl.png");
+
+  const formMod = await loadComponent("src/components/ai-generate/GenerationModeForm.jsx", "gen-form-hybrid.bundle.mjs");
+  const wrapRouter = (el) => formMod.React.createElement(formMod.MemoryRouter, null, el);
+
+  const form4Html = formMod.renderToStaticMarkup(
+    wrapRouter(
+      formMod.React.createElement(formMod.mod.GenerationModeForm, {
+        mode: "panorama",
+        space: "客廳",
+        style: "現代極簡",
+        isAuthenticated: true,
+        panoramaSources: { front: "a", right: "b", back: "c", left: "d", ceiling: "", floor: "" },
+        pano360Mode: "pitch_locked_4dir",
+        filledPanoramaCount: 4,
+        roomSize: { length: "5.2", width: "4.0", clearHeight: "2.8" },
+        importedMedia: { referenceImages: [], all: [], excludedPdfFloorPlan: false },
+      }),
+    ),
+  );
+  assert.match(form4Html, /天花板（上 \/ Zenith，選填推薦）/);
+  assert.match(form4Html, /地板（下 \/ Nadir，選填推薦）/);
+  assert.match(form4Html, /data-testid="pano360-hybrid-4dir-toggle"/);
+  assert.match(form4Html, /真實視角鎖定（免 GPU・秒出・零補丁）/);
+  assert.match(form4Html, /AI 補齊天花板與地板（需 GPU 推論）/);
+
+  const form6Html = formMod.renderToStaticMarkup(
+    wrapRouter(
+      formMod.React.createElement(formMod.mod.GenerationModeForm, {
+        mode: "panorama",
+        space: "客廳",
+        style: "現代極簡",
+        isAuthenticated: true,
+        panoramaSources: { front: "a", right: "b", back: "c", left: "d", ceiling: "e", floor: "f" },
+        pano360Mode: "full_6dir_stitch",
+        filledPanoramaCount: 4,
+        roomSize: { length: "5.2", width: "4.0", clearHeight: "2.8" },
+        importedMedia: { referenceImages: [], all: [], excludedPdfFloorPlan: false },
+      }),
+    ),
+  );
+  assert.match(form6Html, /data-testid="pano360-hybrid-6dir-badge"/);
+  assert.match(form6Html, /6 面全向純真縫合（免 GPU・秒出・無補丁）/);
 });

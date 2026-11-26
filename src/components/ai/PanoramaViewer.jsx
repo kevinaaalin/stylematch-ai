@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Maximize2, Minus, Plus, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { normalizeViewerConstraints } from "@/lib/panoramaFormHelpers";
 
 let pannellumLoader;
 const publicAssetUrl = (path) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, "")}`;
@@ -45,7 +46,10 @@ export default function PanoramaViewer({
   initialFov = 100,
   minFov = 35,
   maxFov = 120,
+  viewerConstraints = null,
 }) {
+  const { pitchLocked, minPitchDeg, maxPitchDeg, badgeLabel } = normalizeViewerConstraints(viewerConstraints);
+  const clampedInitialLat = Math.max(minPitchDeg, Math.min(maxPitchDeg, initialLatitude));
   const viewerRef = useRef(null);
   const containerRef = useRef(null);
   const instanceRef = useRef(null);
@@ -67,8 +71,9 @@ export default function PanoramaViewer({
           type: "equirectangular",
           panorama: imageUrl,
           autoLoad: true,
-          pitch: initialLatitude,
+          pitch: clampedInitialLat,
           yaw: initialLongitude,
+          ...(pitchLocked ? { minPitch: minPitchDeg, maxPitch: maxPitchDeg } : {}),
           hfov: initialFov,
           minHfov: minFov,
           maxHfov: maxFov,
@@ -105,7 +110,7 @@ export default function PanoramaViewer({
       instanceRef.current = null;
       instance?.destroy();
     };
-  }, [imageUrl, initialFov, initialLatitude, initialLongitude, maxFov, minFov]);
+  }, [imageUrl, initialFov, clampedInitialLat, initialLongitude, maxFov, minFov, pitchLocked, minPitchDeg, maxPitchDeg]);
 
   const changeZoom = (amount) => {
     const instance = instanceRef.current;
@@ -114,7 +119,7 @@ export default function PanoramaViewer({
   };
 
   const resetView = () => {
-    instanceRef.current?.lookAt(initialLatitude, initialLongitude, initialFov, 400);
+    instanceRef.current?.lookAt(clampedInitialLat, initialLongitude, initialFov, 400);
   };
 
   const enterFullscreen = async () => {
@@ -126,9 +131,19 @@ export default function PanoramaViewer({
     <div ref={viewerRef} className="relative aspect-[4/3] w-full overflow-hidden rounded-md bg-[#11130f]">
       <div ref={containerRef} className="h-full w-full" aria-label={title} />
 
-      <p className="pointer-events-none absolute left-16 top-5 rounded bg-stone-950/60 px-3 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">
-        {title}
-      </p>
+      <div className="pointer-events-none absolute left-16 top-5 flex flex-wrap items-center gap-2">
+        <p className="rounded bg-stone-950/60 px-3 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">
+          {title}
+        </p>
+        {pitchLocked && (
+          <span
+            data-testid="pano360-pitch-lock-pill"
+            className="rounded bg-amber-500/25 px-2 py-1 text-xs font-medium text-amber-200 ring-1 ring-amber-400/40 backdrop-blur-sm"
+          >
+            {badgeLabel}
+          </span>
+        )}
+      </div>
       <p className="pointer-events-none absolute right-4 top-5 hidden rounded bg-stone-950/45 px-3 py-1.5 text-xs text-white backdrop-blur-sm sm:block">
         拖曳觀看，滾輪縮放
       </p>

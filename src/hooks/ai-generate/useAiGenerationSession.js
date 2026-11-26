@@ -11,6 +11,7 @@ import {
   getDirectionCompletionDisableReasons,
   getPanoramaGenerateDisableReasons,
   getUniqueSpacePhotoUrls,
+  resolveEffectivePano360Mode,
 } from "../../lib/panoramaFormHelpers.js";
 import { PLAN_CHANGE_EVENT, isBusinessPlan, readActivePlan } from "../../lib/planAccess.js";
 import { projectSpacePhotos } from "../../lib/spacePhotoContract.js";
@@ -74,6 +75,7 @@ export function useAiGenerationSession({
   const [viewpoint, setViewpoint] = useState(DEFAULT_VIEWPOINT);
   const [health, setHealth] = useState(null);
   const [planId, setPlanId] = useState(readActivePlan);
+  const [pano360Mode, setPano360Mode] = useState("pitch_locked_4dir");
 
   const suppressTaskPollIdRef = useRef(null);
   const refreshPointsRef = useRef(refreshPoints);
@@ -110,8 +112,12 @@ export function useAiGenerationSession({
     [selectedProject, space, projectProposalImages],
   );
 
-  const filledPanoramaCount = Object.values(media.panoramaSources).filter(Boolean).length;
+  const filledPanoramaCount = panoramaCaptureDirections.filter((dir) => Boolean(media.panoramaSources[dir.id])).length;
   const hasAnyPanoramaSource = filledPanoramaCount > 0;
+  const effectivePano360Mode = resolveEffectivePano360Mode({
+    panoramaSources: media.panoramaSources,
+    selectedMode: pano360Mode,
+  });
   const img2imgCost = pointsPricing?.ai_img2img?.cost ?? IMAGE_GENERATION_COST;
   const panoramaStitchCost = pointsPricing?.ai_panorama_360?.cost ?? PANORAMA_GENERATION_COST;
   const directionFillPerImage = pointsPricing?.ai_direction_fill?.cost ?? DIRECTION_FILL_COST_PER_IMAGE;
@@ -154,6 +160,7 @@ export function useAiGenerationSession({
     floorPlan: media.floorPlan,
     uploadedPanorama: media.uploadedPanorama,
     panoramaSources: media.panoramaSources,
+    pano360Mode: effectivePano360Mode,
     captureConfirmed: media.captureConfirmed,
     isAuthenticated,
     img2imgCost,
@@ -243,6 +250,7 @@ export function useAiGenerationSession({
     filledCount: filledPanoramaCount,
     hasDirectionSet: polling.directionSet,
     directionReviewed: polling.directionReviewed,
+    effectivePano360Mode,
   });
 
   useEffect(() => {
@@ -403,6 +411,8 @@ export function useAiGenerationSession({
     selectedPhoto,
     importedMedia,
     filledPanoramaCount,
+    pano360Mode: effectivePano360Mode,
+    setPano360Mode,
     img2imgCost,
     panoramaStitchCost,
     directionFillPerImage,

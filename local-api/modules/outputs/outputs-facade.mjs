@@ -61,11 +61,15 @@ export function createOutputsService({
 
   function serializeImageTask(row) {
     const { capability_token: _cap, ...rest } = row;
+    const providerMeta = row.provider_metadata ? JSON.parse(row.provider_metadata) : null;
     return {
       ...rest,
       quality_report: row.quality_report ? JSON.parse(row.quality_report) : null,
       operation: row.operation_metadata ? JSON.parse(row.operation_metadata) : null,
-      provider_metadata: row.provider_metadata ? JSON.parse(row.provider_metadata) : null,
+      provider_metadata: providerMeta,
+      pano360_stitch_mode: providerMeta?.pano360_stitch_mode || null,
+      viewer_constraints: providerMeta?.viewer_constraints || null,
+      gpu_used: typeof providerMeta?.gpu_used === "boolean" ? providerMeta.gpu_used : null,
       image_url: row.status === "completed" ? `http://${host}:${port}/api/v1/ai/image-tasks/${row.ai_task_id}/image` : null,
       human_review_required: true,
       advisory_only: true,
@@ -77,7 +81,7 @@ export function createOutputsService({
     const row = db.prepare("SELECT * FROM ai_image_tasks WHERE ai_task_id=?").get(aiTaskId);
     if (!row) fail("AI image task not found.", "AI_TASK_NOT_FOUND", 404);
     if (["completed", "failed"].includes(row.status)) return row;
-    if (row.provider_id === "vgpumcp" || row.provider_id === "google_gemini") return row;
+    if (["vgpumcp", "google_gemini", "cpu"].includes(row.provider_id)) return row;
     try {
       const response = await fetch(`${comfyUrl}/history/${encodeURIComponent(row.prompt_id)}`);
       if (!response.ok) return row;

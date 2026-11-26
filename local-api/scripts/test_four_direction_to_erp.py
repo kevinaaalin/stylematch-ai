@@ -46,8 +46,51 @@ def main() -> None:
             assert pixels[400, 0][3] == 0
         assert manifest["workflow_version"] == "stylematch-panorama-4dir-v1"
         assert manifest["ordered_directions"] == ["front", "right", "back", "left"]
+        assert manifest["recommended_stitch_mode"] == "ai_polar_4dir"
+        assert manifest["viewer_constraints"]["pitch_locked"] is True
+        assert -40 <= manifest["valid_pitch_bounds"]["min_pitch_deg"] <= -20
+        assert 20 <= manifest["valid_pitch_bounds"]["max_pitch_deg"] <= 40
         assert 0 < manifest["mask"]["coverage_ratio"] < 1
         assert json.loads(manifest_path.read_text(encoding="utf-8"))["projection"] == "equirectangular_2_1"
+
+        # Verify aligned 4-direction stitch recommends pitch_locked_4dir
+        aligned_inputs = {}
+        for idx, direction in enumerate(("front", "right", "back", "left")):
+            p = root / f"aligned-{direction}.png"
+            Image.new("RGB", (320, 240), (190 + idx, 180, 170)).save(p)
+            aligned_inputs[direction] = p
+        man_aligned = compose(aligned_inputs, root / "p4a.png", root / "m4a.png", root / "j4a.json", 800, 400, 100.0, 8.0)
+        assert man_aligned["recommended_stitch_mode"] == "pitch_locked_4dir"
+        assert man_aligned["viewer_constraints"]["pitch_locked"] is True
+
+        # Verify 6-direction full-sphere stitch (front/right/back/left + ceiling/floor)
+        six_inputs = dict(inputs)
+        six_colors = {**colors, "ceiling": (240, 240, 235), "floor": (120, 90, 60)}
+        for pole, color in [("ceiling", six_colors["ceiling"]), ("floor", six_colors["floor"])]:
+            p = root / f"{pole}.png"
+            Image.new("RGB", (320, 320), color).save(p)
+            six_inputs[pole] = p
+        out6 = root / "panorama6.png"
+        rgb6 = root / "panorama6-rgb.png"
+        mask6 = root / "mask6.png"
+        man6_path = root / "manifest6.json"
+        man6 = compose(six_inputs, out6, mask6, man6_path, 800, 400, 100.0, 8.0, rgb_output=rgb6)
+        assert man6["workflow_version"] == "stylematch-panorama-6dir-v1"
+        assert man6["input_count"] == 6
+        assert man6["has_ceiling"] is True and man6["has_floor"] is True
+        assert man6["missing_ratio_after_sliver_fill"] == 0.0
+        assert man6["recommended_stitch_mode"] == "full_6dir_stitch"
+        assert man6["viewer_constraints"] == {"pitch_locked": False, "min_pitch_deg": -90, "max_pitch_deg": 90}
+        with Image.open(rgb6) as im6:
+            assert im6.mode == "RGB"
+            px6 = im6.load()
+            for x_top, expected in [(400, six_colors["ceiling"])]:
+                actual = px6[x_top, 5]
+                assert max(abs(actual[i] - expected[i]) for i in range(3)) <= 2, ("ceiling", actual, expected)
+            for x_bot, expected in [(400, six_colors["floor"])]:
+                actual = px6[x_bot, 394]
+                assert max(abs(actual[i] - expected[i]) for i in range(3)) <= 2, ("floor", actual, expected)
+
         for invalid in [{**inputs, "right": inputs["front"]}, {"front": inputs["front"]}]:
             try:
                 compose(invalid, output, mask, manifest_path, 800, 400, 100.0, 8.0)

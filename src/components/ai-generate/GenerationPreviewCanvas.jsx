@@ -235,7 +235,11 @@ export function GenerationPreviewCanvas({
             </div>
           )
         ) : panoramaImage ? (
-          <PanoramaViewer imageUrl={panoramaImage} title={`${space} ${style} 360° 環景`} />
+          <PanoramaViewer
+            imageUrl={panoramaImage}
+            title={`${space} ${style} 360° 環景`}
+            viewerConstraints={task?.viewer_constraints || task?.provider_metadata?.viewer_constraints || null}
+          />
         ) : (
           <div className="flex h-[clamp(320px,58vh,640px)] items-center justify-center rounded-md bg-stone-200 text-center text-stone-500">
             {busy ? (

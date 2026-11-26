@@ -454,3 +454,31 @@ test("Home Hero primary CTA renders pure text 免費測出你的設計風格 wit
   assert.doesNotMatch(heroCtaInner, /<svg\b/);
   assert.doesNotMatch(heroCtaInner, /aria-label="免費測出你的設計風格"/);
 });
+
+test("AdminOutputs & AdminPanorama360Viewer render pitch-lock pill only when viewer_constraints.pitch_locked is true", async (t) => {
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const { page, React, renderToStaticMarkup } = await loadPage();
+
+  const lockedPanoItem = {
+    ...realShapedItem,
+    id: "aitask_pano_locked",
+    feature_key: "ai_panorama_360",
+    output_type: "equirectangular_2_1",
+    pano360_stitch_mode: "pitch_locked_4dir",
+    viewer_constraints: { pitch_locked: true, min_pitch_deg: -32, max_pitch_deg: 32 },
+  };
+  const lockedHtml = renderToStaticMarkup(React.createElement(page.MessageBody, { item: lockedPanoItem }));
+  assert.match(lockedHtml, /data-testid="pano360-pitch-lock-pill"/);
+  assert.match(lockedHtml, /真實視角鎖定 ±32°/);
+
+  const unlockedPanoItem = {
+    ...realShapedItem,
+    id: "aitask_pano_6dir",
+    feature_key: "ai_panorama_360",
+    output_type: "equirectangular_2_1",
+    pano360_stitch_mode: "full_6dir_stitch",
+    viewer_constraints: { pitch_locked: false, min_pitch_deg: -90, max_pitch_deg: 90 },
+  };
+  const unlockedHtml = renderToStaticMarkup(React.createElement(page.MessageBody, { item: unlockedPanoItem }));
+  assert.doesNotMatch(unlockedHtml, /data-testid="pano360-pitch-lock-pill"/);
+});
