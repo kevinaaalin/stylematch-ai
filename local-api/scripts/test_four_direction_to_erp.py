@@ -6,7 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from four_direction_to_erp import compose
@@ -62,6 +63,41 @@ def main() -> None:
         man_aligned = compose(aligned_inputs, root / "p4a.png", root / "m4a.png", root / "j4a.json", 800, 400, 100.0, 8.0)
         assert man_aligned["recommended_stitch_mode"] == "pitch_locked_4dir"
         assert man_aligned["viewer_constraints"]["pitch_locked"] is True
+
+        # Verify pitch_locked_4dir (--fill-gaps) eliminates vertical barcode column-copy streaks on aligned captures
+        # even when horizontal_gap_ratio == 0.0 and high-contrast vertical stripes touch the bottom edge.
+        striped_inputs = {}
+        for idx, direction in enumerate(("front", "right", "back", "left")):
+            p = root / f"striped-{direction}.png"
+            im = Image.new("RGB", (320, 240), (225 - idx * 2, 220, 210 + idx * 2))
+            draw = ImageDraw.Draw(im)
+            for bx in range(40, 280, 40):
+                draw.rectangle([bx, 120, bx + 18, 239], fill=(35 + idx, 25, 20))
+            im.save(p)
+            striped_inputs[direction] = p
+        rgb_fill = root / "p4-fill-rgb.png"
+        man_fill = compose(
+            striped_inputs,
+            root / "p4-fill.png",
+            root / "m4-fill.png",
+            root / "j4-fill.json",
+            800,
+            400,
+            100.0,
+            8.0,
+            fill_horizontal_gaps=True,
+            rgb_output=rgb_fill,
+        )
+        assert man_fill["horizontal_gap_ratio"] == 0.0
+        assert man_fill["recommended_stitch_mode"] == "pitch_locked_4dir"
+        assert man_fill["erp_metrics"]["known_preserved_mae"] == 0.0
+        assert man_fill["erp_metrics"]["y_last_std"] <= 15.0, man_fill["erp_metrics"]
+        with Image.open(rgb_fill) as im_fill:
+            arr_fill = np.asarray(im_fill, dtype=np.float32)
+            # Bottom polar row must be smoothly inpainted rather than vertical-barcode copied stripes.
+            assert float(arr_fill[-1].std(axis=0).max()) <= 15.0, float(arr_fill[-1].std(axis=0).max())
+            # Eye-level center stripe pixel inside front view remains dark (known real pixels untouched).
+            assert arr_fill[210, 400].mean() < 80.0, arr_fill[210, 400]
 
         # Verify 6-direction full-sphere stitch (front/right/back/left + ceiling/floor)
         six_inputs = dict(inputs)

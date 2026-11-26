@@ -515,8 +515,9 @@ def compose(
         horiz_gaps = (corner_seam_mask & valid) | ((~valid) & band_env)
         horizontal_gap_ratio = round(float(horiz_gaps.mean()), 6)
 
-    if not concept_only and fill_horizontal_gaps and horizontal_gap_ratio > 0.0 and not (has_ceiling and has_floor):
+    if not concept_only and fill_horizontal_gaps and not (has_ceiling and has_floor) and (horizontal_gap_ratio > 0.0 or not valid.all()):
         rgb = harmonic_inpaint_erp(rgb, valid & (~corner_seam_mask))
+        rgb = _polish_polar_convergence(rgb, np.ones((height, width), dtype=bool))
 
     missing_ratio_after_sliver_fill = round(float((~valid_after_fill).mean()), 6)
     full_sphere_complete = bool(not concept_only and has_ceiling and has_floor and missing_ratio_after_sliver_fill <= 0.005)

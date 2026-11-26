@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Maximize2, Minimize2, Minus, Plus, RotateCcw, RotateCw } from "lucide-react";
 import IconTooltipButton from "@/components/IconTooltipButton";
+import { clampFrustumCameraState, computeFrustumCameraBounds } from "@/lib/panoramaFrustumClamp";
 import { normalizeViewerConstraints } from "@/lib/panoramaFormHelpers";
 import { fetchAdminOutputImage } from "@/lib/structuredSpaceApi";
 
 const MIN_FOV = 35;
 const MAX_FOV = 110;
 const DEFAULT_FOV = 75;
-const MIN_PITCH = -85;
-const MAX_PITCH = 85;
 const DEFAULT_YAW = 0;
 const DEFAULT_PITCH = 0;
 const AUTO_ROTATE_DEG_PER_SEC = 8;
@@ -111,9 +110,31 @@ export default function AdminPanorama360Viewer({
   className = "",
 }) {
   const { pitchLocked, minPitchDeg, maxPitchDeg, badgeLabel } = normalizeViewerConstraints(viewerConstraints);
+  const constraintsRef = useRef(viewerConstraints);
+  constraintsRef.current = viewerConstraints;
   const viewerRef = useRef(null);
   const canvasRef = useRef(null);
-  const cameraRef = useRef({ yaw: DEFAULT_YAW, pitch: clamp(DEFAULT_PITCH, minPitchDeg, maxPitchDeg), fov: DEFAULT_FOV });
+  const getAspect = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0) return canvas.clientWidth / canvas.clientHeight;
+    if (canvas && canvas.width > 0 && canvas.height > 0) return canvas.width / canvas.height;
+    const viewer = viewerRef.current;
+    if (viewer && viewer.clientWidth > 0 && viewer.clientHeight > 0) return viewer.clientWidth / viewer.clientHeight;
+    return 16 / 9;
+  }, []);
+  const initialBounds = computeFrustumCameraBounds({
+    aspect: 16 / 9,
+    minFov: MIN_FOV,
+    maxFov: MAX_FOV,
+    defaultFov: DEFAULT_FOV,
+    viewerConstraints,
+    fovMode: "vertical",
+  });
+  const cameraRef = useRef({
+    yaw: DEFAULT_YAW,
+    pitch: clamp(DEFAULT_PITCH, initialBounds.safeMinPitchDeg, initialBounds.safeMaxPitchDeg),
+    fov: initialBounds.defaultFov,
+  });
   const dragRef = useRef({ active: false, pointerId: null, lastX: 0, lastY: 0 });
   const autoRotateRef = useRef(false);
   const dirtyRef = useRef(true);
@@ -123,17 +144,44 @@ export default function AdminPanorama360Viewer({
   const [fetchError, setFetchError] = useState("");
   const [webglFallback, setWebglFallback] = useState(false);
   const [fallbackNotice, setFallbackNotice] = useState("");
-  const [displayFov, setDisplayFov] = useState(DEFAULT_FOV);
+  const [displayFov, setDisplayFov] = useState(() => Math.round(initialBounds.defaultFov));
+  const [fovRange, setFovRange] = useState(() => ({ minFov: initialBounds.minFov, maxFov: initialBounds.maxFov }));
   const [autoRotate, setAutoRotate] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const syncFov = useCallback((nextFov) => {
-    const clamped = clamp(nextFov, MIN_FOV, MAX_FOV);
-    cameraRef.current.fov = clamped;
-    dirtyRef.current = true;
-    setDisplayFov(Math.round(clamped));
-  }, []);
+  const applyCameraState = useCallback(
+    (nextPitch, nextFov) => {
+      const clamped = clampFrustumCameraState({
+        pitchDeg: nextPitch,
+        fovDeg: nextFov,
+        aspect: getAspect(),
+        minFov: MIN_FOV,
+        maxFov: MAX_FOV,
+        defaultFov: DEFAULT_FOV,
+        viewerConstraints: constraintsRef.current,
+        fovMode: "vertical",
+      });
+      cameraRef.current.pitch = clamped.pitchDeg;
+      cameraRef.current.fov = clamped.fovDeg;
+      dirtyRef.current = true;
+      setDisplayFov(Math.round(clamped.fovDeg));
+      setFovRange((prev) =>
+        Math.abs(prev.minFov - clamped.minFov) < 1e-4 && Math.abs(prev.maxFov - clamped.maxFov) < 1e-4
+          ? prev
+          : { minFov: clamped.minFov, maxFov: clamped.maxFov },
+      );
+      return clamped;
+    },
+    [getAspect],
+  );
+
+  const syncFov = useCallback(
+    (nextFov) => {
+      applyCameraState(cameraRef.current.pitch, nextFov);
+    },
+    [applyCameraState],
+  );
 
   useEffect(() => {
     autoRotateRef.current = autoRotate;
@@ -141,9 +189,22 @@ export default function AdminPanorama360Viewer({
   }, [autoRotate]);
 
   useEffect(() => {
-    cameraRef.current = { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, fov: DEFAULT_FOV };
+    const resetBounds = computeFrustumCameraBounds({
+      aspect: getAspect(),
+      minFov: MIN_FOV,
+      maxFov: MAX_FOV,
+      defaultFov: DEFAULT_FOV,
+      viewerConstraints: constraintsRef.current,
+      fovMode: "vertical",
+    });
+    cameraRef.current = {
+      yaw: DEFAULT_YAW,
+      pitch: clamp(DEFAULT_PITCH, resetBounds.safeMinPitchDeg, resetBounds.safeMaxPitchDeg),
+      fov: resetBounds.defaultFov,
+    };
     dirtyRef.current = true;
-    setDisplayFov(DEFAULT_FOV);
+    setDisplayFov(Math.round(resetBounds.defaultFov));
+    setFovRange({ minFov: resetBounds.minFov, maxFov: resetBounds.maxFov });
     setAutoRotate(false);
     setWebglFallback(false);
     setFallbackNotice("");
@@ -192,11 +253,11 @@ export default function AdminPanorama360Viewer({
   useEffect(() => {
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement && document.fullscreenElement === viewerRef.current));
-      dirtyRef.current = true;
+      applyCameraState(cameraRef.current.pitch, cameraRef.current.fov);
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, []);
+  }, [applyCameraState]);
 
   useEffect(() => {
     if (!objectSrc || fetchError) return undefined;
@@ -267,7 +328,7 @@ export default function AdminPanorama360Viewer({
         canvas.height = nextHeight;
       }
       gl.viewport(0, 0, canvas.width, canvas.height);
-      dirtyRef.current = true;
+      applyCameraState(cameraRef.current.pitch, cameraRef.current.fov);
     };
 
     img.onload = () => {
@@ -391,7 +452,7 @@ export default function AdminPanorama360Viewer({
       img.src = "";
       cleanupGl();
     };
-  }, [objectSrc, fetchError, syncFov]);
+  }, [objectSrc, fetchError, syncFov, applyCameraState]);
 
   const handlePointerDown = (event) => {
     if (webglFallback || loading || fetchError) return;
@@ -417,7 +478,17 @@ export default function AdminPanorama360Viewer({
     const height = Math.max(rect?.height || 480, 120);
     const degPerPx = cameraRef.current.fov / height;
     cameraRef.current.yaw = normalizeYaw(cameraRef.current.yaw - dx * degPerPx);
-    cameraRef.current.pitch = clamp(cameraRef.current.pitch + dy * degPerPx, minPitchDeg, maxPitchDeg);
+    const clamped = clampFrustumCameraState({
+      pitchDeg: cameraRef.current.pitch + dy * degPerPx,
+      fovDeg: cameraRef.current.fov,
+      aspect: getAspect(),
+      minFov: MIN_FOV,
+      maxFov: MAX_FOV,
+      defaultFov: DEFAULT_FOV,
+      viewerConstraints: constraintsRef.current,
+      fovMode: "vertical",
+    });
+    cameraRef.current.pitch = clamped.pitchDeg;
     dirtyRef.current = true;
   };
 
@@ -431,15 +502,21 @@ export default function AdminPanorama360Viewer({
   };
 
   const resetView = () => {
-    cameraRef.current = { yaw: DEFAULT_YAW, pitch: clamp(DEFAULT_PITCH, minPitchDeg, maxPitchDeg), fov: DEFAULT_FOV };
-    setDisplayFov(DEFAULT_FOV);
-    dirtyRef.current = true;
+    const bounds = computeFrustumCameraBounds({
+      aspect: getAspect(),
+      minFov: MIN_FOV,
+      maxFov: MAX_FOV,
+      defaultFov: DEFAULT_FOV,
+      viewerConstraints: constraintsRef.current,
+      fovMode: "vertical",
+    });
+    cameraRef.current = { yaw: DEFAULT_YAW, pitch: DEFAULT_PITCH, fov: bounds.defaultFov };
+    applyCameraState(DEFAULT_PITCH, bounds.defaultFov);
   };
 
   useEffect(() => {
-    cameraRef.current.pitch = clamp(cameraRef.current.pitch, minPitchDeg, maxPitchDeg);
-    dirtyRef.current = true;
-  }, [minPitchDeg, maxPitchDeg]);
+    applyCameraState(cameraRef.current.pitch, cameraRef.current.fov);
+  }, [pitchLocked, minPitchDeg, maxPitchDeg, applyCameraState]);
 
   const toggleFullscreen = async () => {
     const el = viewerRef.current;
@@ -504,7 +581,7 @@ export default function AdminPanorama360Viewer({
               size="icon"
               className="h-8 w-8 text-white hover:bg-white/15 hover:text-white disabled:opacity-40"
               onClick={() => syncFov(cameraRef.current.fov - 10)}
-              disabled={displayFov <= MIN_FOV}
+              disabled={displayFov <= Math.round(fovRange.minFov)}
               label="放大"
               shortcut="+"
               portalContainer={isFullscreen ? viewerRef.current : undefined}
@@ -518,7 +595,7 @@ export default function AdminPanorama360Viewer({
               size="icon"
               className="h-8 w-8 text-white hover:bg-white/15 hover:text-white disabled:opacity-40"
               onClick={() => syncFov(cameraRef.current.fov + 10)}
-              disabled={displayFov >= MAX_FOV}
+              disabled={displayFov >= Math.round(fovRange.maxFov)}
               label="縮小"
               shortcut="-"
               portalContainer={isFullscreen ? viewerRef.current : undefined}

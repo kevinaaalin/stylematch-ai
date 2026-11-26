@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize2, Minus, Plus, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { clampFrustumCameraState, computeFrustumCameraBounds } from "@/lib/panoramaFrustumClamp";
 import { normalizeViewerConstraints } from "@/lib/panoramaFormHelpers";
 
 let pannellumLoader;
@@ -49,34 +50,84 @@ export default function PanoramaViewer({
   viewerConstraints = null,
 }) {
   const { pitchLocked, minPitchDeg, maxPitchDeg, badgeLabel } = normalizeViewerConstraints(viewerConstraints);
-  const clampedInitialLat = Math.max(minPitchDeg, Math.min(maxPitchDeg, initialLatitude));
   const viewerRef = useRef(null);
   const containerRef = useRef(null);
   const instanceRef = useRef(null);
+  const getAspect = useCallback(() => {
+    const el = containerRef.current || viewerRef.current;
+    if (el && el.clientWidth > 0 && el.clientHeight > 0) return el.clientWidth / el.clientHeight;
+    return 4 / 3;
+  }, []);
+  const initialBounds = computeFrustumCameraBounds({
+    aspect: 4 / 3,
+    minFov,
+    maxFov,
+    defaultFov: initialFov,
+    viewerConstraints,
+    fovMode: "horizontal",
+  });
+  const clampedInitialLat = Math.max(initialBounds.safeMinPitchDeg, Math.min(initialBounds.safeMaxPitchDeg, initialLatitude));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [fovBounds, setFovBounds] = useState(() => ({ minFov: initialBounds.minFov, maxFov: initialBounds.maxFov }));
+  const [currentFov, setCurrentFov] = useState(() => initialBounds.defaultFov);
 
   useEffect(() => {
     let disposed = false;
     let instance;
+    let resizeObserver = null;
 
     setLoading(true);
     setError("");
+
+    const syncFrustumBounds = () => {
+      const inst = instanceRef.current;
+      if (!inst) return;
+      inst.resize();
+      if (!pitchLocked) return;
+      const clamped = clampFrustumCameraState({
+        pitchDeg: inst.getPitch(),
+        fovDeg: inst.getHfov(),
+        aspect: getAspect(),
+        minFov,
+        maxFov,
+        defaultFov: initialFov,
+        viewerConstraints,
+        fovMode: "horizontal",
+      });
+      inst.setHfovBounds([clamped.minFov, clamped.maxFov]);
+      if (Math.abs(inst.getHfov() - clamped.fovDeg) > 0.05) inst.setHfov(clamped.fovDeg, 0);
+      if (Math.abs(inst.getPitch() - clamped.pitchDeg) > 0.05) inst.setPitch(clamped.pitchDeg, 0);
+      setFovBounds({ minFov: clamped.minFov, maxFov: clamped.maxFov });
+      setCurrentFov(clamped.fovDeg);
+    };
 
     loadPannellum()
       .then((pannellum) => {
         if (disposed || !containerRef.current || !pannellum) return;
 
+        const liveBounds = computeFrustumCameraBounds({
+          aspect: getAspect(),
+          minFov,
+          maxFov,
+          defaultFov: initialFov,
+          viewerConstraints,
+          fovMode: "horizontal",
+        });
+        const startPitch = Math.max(liveBounds.safeMinPitchDeg, Math.min(liveBounds.safeMaxPitchDeg, initialLatitude));
+        setFovBounds({ minFov: liveBounds.minFov, maxFov: liveBounds.maxFov });
+        setCurrentFov(liveBounds.defaultFov);
+
         instance = pannellum.viewer(containerRef.current, {
           type: "equirectangular",
           panorama: imageUrl,
           autoLoad: true,
-          pitch: clampedInitialLat,
+          pitch: startPitch,
           yaw: initialLongitude,
-          ...(pitchLocked ? { minPitch: minPitchDeg, maxPitch: maxPitchDeg } : {}),
-          hfov: initialFov,
-          minHfov: minFov,
-          maxHfov: maxFov,
+          ...(pitchLocked ? { minPitch: minPitchDeg, maxPitch: maxPitchDeg, avoidShowingBackground: true } : {}),
+          hfov: liveBounds.defaultFov,
+          minHfov: liveBounds.minFov,
+          maxHfov: liveBounds.maxFov,
           showZoomCtrl: false,
           showFullscreenCtrl: false,
           keyboardZoom: true,
@@ -85,7 +136,30 @@ export default function PanoramaViewer({
         });
         instanceRef.current = instance;
         instance.on("load", () => {
-          if (!disposed) setLoading(false);
+          if (!disposed) {
+            setLoading(false);
+            syncFrustumBounds();
+          }
+        });
+        instance.on("zoomchange", (nextHfov) => {
+          if (disposed) return;
+          if (!pitchLocked) {
+            setCurrentFov(nextHfov);
+            return;
+          }
+          const clamped = clampFrustumCameraState({
+            pitchDeg: instance.getPitch(),
+            fovDeg: nextHfov,
+            aspect: getAspect(),
+            minFov,
+            maxFov,
+            defaultFov: initialFov,
+            viewerConstraints,
+            fovMode: "horizontal",
+          });
+          setFovBounds({ minFov: clamped.minFov, maxFov: clamped.maxFov });
+          setCurrentFov(clamped.fovDeg);
+          if (Math.abs(instance.getPitch() - clamped.pitchDeg) > 0.05) instance.setPitch(clamped.pitchDeg, 0);
         });
         instance.on("error", () => {
           if (!disposed) {
@@ -93,6 +167,10 @@ export default function PanoramaViewer({
             setError("環景載入失敗，請重新整理後再試。");
           }
         });
+        if (typeof ResizeObserver !== "undefined" && containerRef.current) {
+          resizeObserver = new ResizeObserver(syncFrustumBounds);
+          resizeObserver.observe(containerRef.current);
+        }
       })
       .catch(() => {
         if (!disposed) {
@@ -101,25 +179,66 @@ export default function PanoramaViewer({
         }
       });
 
-    const resizeViewer = () => instanceRef.current?.resize();
-    document.addEventListener("fullscreenchange", resizeViewer);
+    document.addEventListener("fullscreenchange", syncFrustumBounds);
+    window.addEventListener("resize", syncFrustumBounds);
 
     return () => {
       disposed = true;
-      document.removeEventListener("fullscreenchange", resizeViewer);
+      resizeObserver?.disconnect();
+      document.removeEventListener("fullscreenchange", syncFrustumBounds);
+      window.removeEventListener("resize", syncFrustumBounds);
       instanceRef.current = null;
       instance?.destroy();
     };
-  }, [imageUrl, initialFov, clampedInitialLat, initialLongitude, maxFov, minFov, pitchLocked, minPitchDeg, maxPitchDeg]);
+  }, [imageUrl, initialFov, initialLatitude, clampedInitialLat, initialLongitude, maxFov, minFov, pitchLocked, minPitchDeg, maxPitchDeg, getAspect, viewerConstraints]);
 
   const changeZoom = (amount) => {
     const instance = instanceRef.current;
     if (!instance) return;
-    instance.setHfov(Math.max(minFov, Math.min(maxFov, instance.getHfov() + amount)), 250);
+    const clamped = clampFrustumCameraState({
+      pitchDeg: instance.getPitch(),
+      fovDeg: instance.getHfov() + amount,
+      aspect: getAspect(),
+      minFov,
+      maxFov,
+      defaultFov: initialFov,
+      viewerConstraints,
+      fovMode: "horizontal",
+    });
+    if (pitchLocked) {
+      instance.setHfovBounds([clamped.minFov, clamped.maxFov]);
+      if (Math.abs(instance.getPitch() - clamped.pitchDeg) > 0.05) instance.setPitch(clamped.pitchDeg, 250);
+    }
+    instance.setHfov(clamped.fovDeg, 250);
+    setFovBounds({ minFov: clamped.minFov, maxFov: clamped.maxFov });
+    setCurrentFov(clamped.fovDeg);
   };
 
   const resetView = () => {
-    instanceRef.current?.lookAt(clampedInitialLat, initialLongitude, initialFov, 400);
+    const instance = instanceRef.current;
+    if (!instance) return;
+    const clamped = clampFrustumCameraState({
+      pitchDeg: initialLatitude,
+      fovDeg: initialFov,
+      aspect: getAspect(),
+      minFov,
+      maxFov,
+      defaultFov: initialFov,
+      viewerConstraints,
+      fovMode: "horizontal",
+    });
+    const bounds = computeFrustumCameraBounds({
+      aspect: getAspect(),
+      minFov,
+      maxFov,
+      defaultFov: initialFov,
+      viewerConstraints,
+      fovMode: "horizontal",
+    });
+    if (pitchLocked) instance.setHfovBounds([bounds.minFov, bounds.maxFov]);
+    instance.lookAt(clamped.pitchDeg, initialLongitude, bounds.defaultFov, 400);
+    setFovBounds({ minFov: bounds.minFov, maxFov: bounds.maxFov });
+    setCurrentFov(bounds.defaultFov);
   };
 
   const enterFullscreen = async () => {
@@ -149,10 +268,10 @@ export default function PanoramaViewer({
       </p>
 
       <div className="absolute left-3 top-3 flex flex-col gap-1 rounded-md bg-white/90 p-1 shadow backdrop-blur">
-        <Button size="icon" variant="ghost" className="h-8 w-8 text-stone-950 hover:bg-stone-200" onClick={() => changeZoom(-10)} title="放大">
+        <Button size="icon" variant="ghost" className="h-8 w-8 text-stone-950 hover:bg-stone-200 disabled:opacity-40" disabled={currentFov <= fovBounds.minFov + 0.5} onClick={() => changeZoom(-10)} title="放大">
           <Plus className="h-4 w-4" />
         </Button>
-        <Button size="icon" variant="ghost" className="h-8 w-8 text-stone-950 hover:bg-stone-200" onClick={() => changeZoom(10)} title="縮小">
+        <Button size="icon" variant="ghost" className="h-8 w-8 text-stone-950 hover:bg-stone-200 disabled:opacity-40" disabled={currentFov >= fovBounds.maxFov - 0.5} onClick={() => changeZoom(10)} title="縮小">
           <Minus className="h-4 w-4" />
         </Button>
         <Button size="icon" variant="ghost" className="h-8 w-8 text-stone-950 hover:bg-stone-200" onClick={resetView} title="重設視角">

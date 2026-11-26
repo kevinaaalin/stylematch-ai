@@ -25,6 +25,12 @@ import {
   resolveEffectivePano360Mode,
 } from "../src/lib/panoramaFormHelpers.js";
 import {
+  clampFrustumCameraState,
+  computeFrustumCameraBounds,
+  computePixelLatDeg,
+  hfovToVfov,
+} from "../src/lib/panoramaFrustumClamp.js";
+import {
   classifyImageTaskOutcome,
   validatePanoramaOrProjectGeneration,
 } from "../src/hooks/ai-generate/useGenerationPolling.js";
@@ -505,4 +511,86 @@ test("Hybrid V3 6-slot panorama form, mode auto-switching, payload, and viewer_c
   );
   assert.match(form6Html, /data-testid="pano360-hybrid-6dir-badge"/);
   assert.match(form6Html, /6 面全向純真縫合（免 GPU・秒出・無補丁）/);
+});
+
+test("panoramaFrustumClamp enforces exact frustum pixel-latitude bounds across inline and fullscreen aspects", () => {
+  const constraints = { pitch_locked: true, min_pitch_deg: -30, max_pitch_deg: 30 };
+  const viewports = [
+    { name: "wide_inline", width: 1172, height: 214 },
+    { name: "standard_4_3", width: 800, height: 600 },
+    { name: "card_16_9", width: 800, height: 450 },
+    { name: "fullscreen_16_10", width: 1280, height: 800 },
+    { name: "fullscreen_1080p", width: 1920, height: 1080 },
+  ];
+
+  for (const vp of viewports) {
+    const aspect = vp.width / vp.height;
+    for (const fovMode of ["vertical", "horizontal"]) {
+      const baseMax = fovMode === "vertical" ? 110 : 120;
+      const baseDef = fovMode === "vertical" ? 75 : 100;
+      const bounds = computeFrustumCameraBounds({
+        aspect,
+        minFov: 35,
+        maxFov: baseMax,
+        defaultFov: baseDef,
+        viewerConstraints: constraints,
+        fovMode,
+      });
+
+      assert.ok(bounds.defaultFov <= bounds.maxFov * 0.85 + 1e-6, `${vp.name} ${fovMode} defaultFov=${bounds.defaultFov}`);
+      const maxVfov = fovMode === "horizontal" ? hfovToVfov(bounds.maxFov, aspect) : bounds.maxFov;
+      assert.ok(maxVfov <= 60, `${vp.name} ${fovMode} maxVfov=${maxVfov} must fit in [-30,30]`);
+
+      // Test extreme zoom-out (150), default, and zoom-in (35) while dragging hard UP (+90) and hard DOWN (-90).
+      for (const reqFov of [35, bounds.defaultFov, bounds.maxFov, 150]) {
+        for (const reqPitch of [-90, 0, 90]) {
+          const clamped = clampFrustumCameraState({
+            pitchDeg: reqPitch,
+            fovDeg: reqFov,
+            aspect,
+            minFov: 35,
+            maxFov: baseMax,
+            defaultFov: baseDef,
+            viewerConstraints: constraints,
+            fovMode,
+          });
+          assert.ok(clamped.fovDeg >= bounds.minFov - 1e-6 && clamped.fovDeg <= bounds.maxFov + 1e-6);
+          const vfovDeg = fovMode === "horizontal" ? hfovToVfov(clamped.fovDeg, aspect) : clamped.fovDeg;
+
+          // Verify EVERY sampled pixel along top/bottom edges & 4 corners stays strictly inside [-30, +30].
+          for (const ndcX of [-1, -0.5, 0, 0.5, 1]) {
+            for (const ndcY of [-1, 0, 1]) {
+              const pixelLat = computePixelLatDeg({
+                pitchDeg: clamped.pitchDeg,
+                vfovDeg,
+                aspect,
+                ndcX,
+                ndcY,
+              });
+              assert.ok(
+                pixelLat >= -30 && pixelLat <= 30,
+                `${vp.name} ${fovMode} fov=${clamped.fovDeg} pitch=${clamped.pitchDeg} ndc=(${ndcX},${ndcY}) => lat=${pixelLat} out of [-30,30]`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Unlocked full-sphere mode must preserve full [-85, 85] pitch and full [35, 110]/[35, 120] FOV untouched.
+  const unlockedV = clampFrustumCameraState({
+    pitchDeg: -85,
+    fovDeg: 110,
+    aspect: 1280 / 800,
+    minFov: 35,
+    maxFov: 110,
+    defaultFov: 75,
+    viewerConstraints: { pitch_locked: false, min_pitch_deg: -90, max_pitch_deg: 90 },
+    fovMode: "vertical",
+  });
+  assert.equal(unlockedV.pitchLocked, false);
+  assert.equal(unlockedV.fovDeg, 110);
+  assert.equal(unlockedV.pitchDeg, -85);
+  assert.equal(unlockedV.defaultFov, 75);
 });

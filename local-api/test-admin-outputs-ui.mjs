@@ -470,6 +470,7 @@ test("AdminOutputs & AdminPanorama360Viewer render pitch-lock pill only when vie
   const lockedHtml = renderToStaticMarkup(React.createElement(page.MessageBody, { item: lockedPanoItem }));
   assert.match(lockedHtml, /data-testid="pano360-pitch-lock-pill"/);
   assert.match(lockedHtml, /真實視角鎖定 ±32°/);
+  assert.match(lockedHtml, /aria-label="目前視角">54°</);
 
   const unlockedPanoItem = {
     ...realShapedItem,
@@ -481,4 +482,5 @@ test("AdminOutputs & AdminPanorama360Viewer render pitch-lock pill only when vie
   };
   const unlockedHtml = renderToStaticMarkup(React.createElement(page.MessageBody, { item: unlockedPanoItem }));
   assert.doesNotMatch(unlockedHtml, /data-testid="pano360-pitch-lock-pill"/);
+  assert.match(unlockedHtml, /aria-label="目前視角">75°</);
 });
