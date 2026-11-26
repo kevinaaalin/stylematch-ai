@@ -660,7 +660,10 @@ export function createPano360CubemapPipeline({
           ...spec.txt2imgFallbackSpec,
           execTimeoutSeconds: payload.exec_timeout_seconds,
           outputDir: vgpuOutputDir,
-          onSlotAcquired: () => taskStore?.markRunning(aiTaskId),
+          onSlotAcquired: () => {
+            recordWarmSettlement?.(null);
+            taskStore?.markRunning(aiTaskId);
+          },
         });
         rawGeneratedBytes = generated.bytes;
         usedBackend = generated.backend || VGPUMCP_TXT2IMG_BACKEND;
@@ -672,7 +675,11 @@ export function createPano360CubemapPipeline({
         rotation = generated.rotation || null;
         gpuHardware = formatGpuHardware(generated.rotation?.gpu_hardware);
         warmMeta = extractWarmReceiptFields(generated);
-        recordWarmSettlement?.(warmMeta);
+        recordWarmSettlement?.({
+          ...warmMeta,
+          ...(generated.accountId ? { account_id: generated.accountId } : {}),
+          ...(generated.account ? { account_label: generated.account } : {}),
+        });
         receipt = generated.receipt;
       }
 

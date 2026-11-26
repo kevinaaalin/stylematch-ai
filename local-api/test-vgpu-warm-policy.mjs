@@ -278,3 +278,71 @@ test("server.mjs exposes warm_renew + warm_policy in /api/v1/ai/health and admin
     rmSync(scratchRoot, { recursive: true, force: true });
   }
 });
+
+test("createWarmManager: freshly completed/retained job resets vgpu_idle so low server idle_remaining_seconds never auto-stops prematurely", async () => {
+  let fakeNow = taipeiMs(23); // peak/shoulder -> dynamic_timeout_seconds around 7000s (specifically >= 4463s)
+  const stopCalls = [];
+  const logs = [];
+  const jeweryId = "a1ff530baf44b87bd632c5aea57a1663e784389e36de6d0b991cd3e4f75e3a82";
+
+  const manager = createWarmManager({
+    enabled: true,
+    intervalMs: 1_500_000,
+    policyCheckIntervalMs: 300_000,
+    nowMs: () => fakeNow,
+    log: (line) => logs.push(line),
+    evaluatePolicy: () => ({ dynamic_timeout_seconds: 4463, min_timeout_seconds: 3600, max_timeout_seconds: 14400 }),
+    provider: {
+      async warmRenew() {
+        return {
+          status: "ok",
+          code: "VMCP_OK",
+          renewed: [{
+            lease_id: "wl-4a9b0235-130",
+            account_id: jeweryId,
+            warm_family: "txt2img-sdxl-colab",
+            runtime_id: "rt_txt_1",
+            state: "warm",
+            // Simulates server returning 2999s (14400 - 2999 = 11401s >= 4463s) right after a job ran 6 min ago
+            idle_remaining_seconds: 2999,
+          }],
+        };
+      },
+      async warmStop({ leaseId } = {}) {
+        stopCalls.push(leaseId || null);
+        return { status: "ok", code: "VMCP_OK", stopped: [{ lease_id: leaseId || "wl-4a9b0235-130", teardown_status: "ok" }] };
+      },
+    },
+  });
+
+  // 1. Job starts & completes at T=0 retaining wl-4a9b0235-130
+  manager.recordJobActivity({}, fakeNow - 60_000);
+  manager.recordJobWarmReceipt({
+    warm_lease_id: "wl-4a9b0235-130",
+    warm_retained: true,
+    account_id: jeweryId,
+    account_label: "jewery-101",
+    warm_family: "txt2img-sdxl-colab",
+  }, fakeNow);
+  assert.equal(manager.getActiveLeasesSummary()[0].account_id, jeweryId);
+  assert.equal(manager.getActiveLeasesSummary()[0].account_label, "jewery-101");
+  assert.ok(manager.getHealthState().warm_renew.last_vgpu_activity_at);
+
+  // 2. Advance only 6 minutes (360s << 4463s): MUST renew and NEVER auto-stop despite idle_remaining_seconds=2999!
+  fakeNow += 6 * 60_000;
+  const tick6m = await manager.tick({ forceRenew: true });
+  assert.equal(tick6m.action, "renewed");
+  assert.equal(tick6m.renewedCount, 1);
+  assert.equal(tick6m.stoppedCount, 0);
+  assert.deepEqual(stopCalls, []);
+  assert.equal(manager.getActiveLeasesSummary().length, 1);
+  assert.equal(logs.some((l) => l.includes("vgpu_idle=11401s")), false);
+
+  // 3. Advance another 70 minutes with NO activity (total local idle = 76 min = 4560s >= 4463s): MUST stop now
+  fakeNow += 70 * 60_000;
+  const tick76m = await manager.tick();
+  assert.equal(tick76m.action, "stopped");
+  assert.equal(tick76m.stoppedCount, 1);
+  assert.deepEqual(stopCalls, ["wl-4a9b0235-130"]);
+  assert.equal(manager.getActiveLeasesSummary().length, 0);
+});

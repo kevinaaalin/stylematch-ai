@@ -293,6 +293,7 @@ export function createAiGenerationRoutes({
           { authenticated: auth.isAuthenticatedRenderUser(req) },
           { capabilityToken: token, bypassDailyQuota: Boolean(authMember), bypassTrialBudget: Boolean(authMember) },
         );
+        aiHealthConfig.recordWarmSettlement?.(null);
       } catch (runError) {
         let refundRes = null;
         if (authMember && spendResult?.charged) {
@@ -329,7 +330,11 @@ export function createAiGenerationRoutes({
       const statusPayload = await videoMcp.status(renderId, effectiveCtx, { authenticated: auth.isAuthenticatedRenderUser(req) }, { capabilityToken: videoCapabilityToken });
       const isFailureOutcome = ["failed", "failed_verification", "low_change"].includes(statusPayload?.status);
       if (statusPayload?.status === "completed" || isFailureOutcome) {
-        aiHealthConfig.recordWarmSettlement(aiHealthConfig.extractWarmReceiptFields(statusPayload));
+        aiHealthConfig.recordWarmSettlement({
+          ...aiHealthConfig.extractWarmReceiptFields(statusPayload),
+          ...(statusPayload?.account ? { account_id: statusPayload.account } : {}),
+          ...(statusPayload?.account_label ? { account_label: statusPayload.account_label } : {}),
+        });
         const renderJobRow = db.prepare("SELECT user_id, client_account, account_id, created_at, settled_at, actual_cost_units, backend_result FROM stylematch_video_render_jobs WHERE render_id=?").get(renderId);
         ledger.settleVideoRenderUsage({ renderId, statusPayload, renderJobRow, modelName: videomcpBackendName });
       }

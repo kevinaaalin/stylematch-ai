@@ -407,6 +407,146 @@ test("A41/A42 up-to-16 unpinned failover excludes miatlab.api and stops immediat
     assert.equal(createCalls, 1);
   } finally {
     gwIndet.close();
+  }
+});
+
+test("A42/A43 warmRenew & warmStop preserve full multi-account delegated namespace, >=1500s refresh margin, and service auth", async () => {
+  const accounts = ["kinmencabin", "braworm", "bigdatadog", "fraworm", "jewery-101", "buyao2014", "raw.sob.com.tw", "yeatsluo"];
+  const bearer = "b".repeat(64);
+  const jeweryId = createHash("sha256").update("jewery-101").digest("hex");
+  const seenMargins = [];
+  const callHistory = [];
+  const dataDir = join(scratchRoot, "warm-namespace");
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+
+  const namespaceForCreds = (creds = []) => `delegated:${[...new Set(creds.map((c) => c.account_id))].sort().join(",")}`;
+
+  let activeNamespace = null;
+  const gw = createVgpuGateway({
+    dataDir,
+    pollIntervalMs: 5,
+    accountPriority: accounts,
+    serviceBearer: bearer,
+    caPem: "DUMMY-CA",
+    serverUrl: "https://127.0.0.1:8443/mcp",
+    loadAccountCredentials: async (acct, { refreshMarginSeconds }) => {
+      seenMargins.push({ acct, refreshMarginSeconds });
+      return {
+        account_id: createHash("sha256").update(acct).digest("hex"),
+        access_token: `tok_${acct}_m${refreshMarginSeconds}`,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+      };
+    },
+    executor: {
+      async callTool(name, args, opts) {
+        callHistory.push({
+          name,
+          args,
+          accountIds: (opts.credentials || []).map((c) => c.account_id),
+          serviceAuth: opts.headers?.["x-vgpu-service-authorization"] || null,
+        });
+        const callerNs = namespaceForCreds(opts.credentials);
+        if (name === "video_job_create") {
+          activeNamespace = callerNs;
+          return { status: "ok", data: { job_id: "job_ns_1" } };
+        }
+        if (name === "video_consent_request") return { status: "ok", data: { request_id: "r_ns_1", token: "ct_ns_1", account_id: jeweryId } };
+        if (name === "video_job_run") return { status: "ok", code: "VMCP_JOB_ACCEPTED", data: { final: false } };
+        if (name === "video_job_status") {
+          return {
+            status: "ok",
+            data: {
+              final: true,
+              phase: "settled",
+              outcome: "ok",
+              result: {
+                status: "ok",
+                code: "VMCP_OK",
+                data: {
+                  account_id: jeweryId,
+                  warm_retained: true,
+                  warm_lease_id: "wl-1df51425-b66",
+                  clips: [{ index: 1, status: "ok", sha256: SAMPLE_PNG_SHA }],
+                },
+              },
+            },
+          };
+        }
+        if (name === "video_warm_renew") {
+          if (callerNs !== activeNamespace) {
+            return { status: "empty", code: "VMCP_WARM_NOT_FOUND", renewed: [] };
+          }
+          return {
+            status: "ok",
+            code: "VMCP_OK",
+            renewed: [{
+              lease_id: args.lease_id || "wl-1df51425-b66",
+              account_id: jeweryId,
+              warm_family: "interior-restyle",
+              runtime_id: "rt_jewery_1",
+              state: "warm",
+              idle_remaining_seconds: 14200,
+            }],
+          };
+        }
+        if (name === "video_warm_stop") {
+          if (callerNs !== activeNamespace) {
+            return { status: "empty", code: "VMCP_WARM_NOT_FOUND", stopped: [] };
+          }
+          return {
+            status: "ok",
+            code: "VMCP_OK",
+            stopped: [{ lease_id: args.lease_id || "wl-1df51425-b66", account_id: jeweryId, teardown_status: "ok" }],
+          };
+        }
+        throw new Error(`Unexpected tool ${name}`);
+      },
+      async readResource(uri) {
+        if (uri.endsWith("result.json")) {
+          const txt = JSON.stringify({ clips: [{ index: 1, sha256: SAMPLE_PNG_SHA, bytes: SAMPLE_PNG.length }] });
+          return { contents: [{ text: txt, _meta: { bytes: Buffer.byteLength(txt), sha256: createHash("sha256").update(txt).digest("hex") } }] };
+        }
+        return { contents: [{ bytes: SAMPLE_PNG, _meta: { bytes: SAMPLE_PNG.length, sha256: SAMPLE_PNG_SHA } }] };
+      },
+    },
+  });
+
+  try {
+    const out = await gw.executeComputeJob({ prompt: "warm nordic loft" });
+    assert.equal(out.account, "jewery-101");
+    assert.equal(out.warm_lease_id, "wl-1df51425-b66");
+
+    seenMargins.length = 0;
+    const renewAll = await gw.warmRenew();
+    assert.equal(renewAll.status, "ok");
+    assert.equal(renewAll.renewed.length, 1);
+    assert.equal(renewAll.renewed[0].lease_id, "wl-1df51425-b66");
+    assert.equal(renewAll.renewed[0].account_label, "jewery-101");
+    assert.equal(seenMargins.length, 8);
+    assert.ok(seenMargins.every((m) => m.refreshMarginSeconds === WARM_RENEW_TOKEN_REFRESH_MARGIN_SECONDS));
+
+    const renewById = await gw.warmRenew({ leaseId: "wl-1df51425-b66" });
+    assert.equal(renewById.status, "ok");
+    assert.equal(renewById.renewed[0].lease_id, "wl-1df51425-b66");
+
+    seenMargins.length = 0;
+    const stopRes = await gw.warmStop();
+    assert.equal(stopRes.status, "ok");
+    assert.equal(stopRes.stopped[0].lease_id, "wl-1df51425-b66");
+    assert.equal(stopRes.stopped[0].account_label, "jewery-101");
+    assert.equal(seenMargins.length, 8);
+    assert.ok(seenMargins.every((m) => m.refreshMarginSeconds === DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS));
+
+    const createCall = callHistory.find((c) => c.name === "video_job_create");
+    const renewCall = callHistory.find((c) => c.name === "video_warm_renew");
+    const stopCall = callHistory.find((c) => c.name === "video_warm_stop");
+    assert.deepEqual(renewCall.accountIds, createCall.accountIds);
+    assert.deepEqual(stopCall.accountIds, createCall.accountIds);
+    assert.equal(createCall.serviceAuth, `Bearer ${bearer}`);
+    assert.equal(renewCall.serviceAuth, `Bearer ${bearer}`);
+    assert.equal(stopCall.serviceAuth, `Bearer ${bearer}`);
+  } finally {
+    gw.close();
     rmSync(scratchRoot, { recursive: true, force: true });
   }
 });

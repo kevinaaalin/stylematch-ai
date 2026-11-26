@@ -507,6 +507,7 @@ export function createAccountTokenPool(options = {}) {
   async function loadAllWarmCredentialsGroup({ refreshMarginSeconds = DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS } = {}) {
     const entries = [];
     for (const accountName of accountPriority) {
+      if (entries.length >= maxAccountsPerJob) break;
       if (BLOCKED_VGPU_ACCOUNT_LABELS.has(accountName.toLowerCase())) continue;
       try {
         const entry = await loadGroupEntry(accountName, { refreshMarginSeconds });

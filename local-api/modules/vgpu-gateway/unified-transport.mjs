@@ -123,7 +123,7 @@ export function createNodeHttpsMcpClient({ serverUrl, caPem, serviceBearer, defa
         Accept: "application/json, text/event-stream",
         Host: parsedUrl.host,
         "Content-Length": Buffer.byteLength(body),
-        "x-vgpu-service-authorization": `Bearer ${serviceBearer}`,
+        ...(serviceBearer ? { "x-vgpu-service-authorization": `Bearer ${serviceBearer}` } : {}),
       };
       if (credentialsHeader) {
         headers["x-vmcp-colab-credentials"] = JSON.stringify(credentialsHeader);
@@ -660,14 +660,27 @@ export function createUnifiedTransport(options = {}) {
     return createNodeHttpsMcpClient({ serverUrl, caPem, serviceBearer });
   }
 
-  async function callWarmTool(toolName, args, { tokenPool, listKey, fallbackCode, refreshMarginSeconds = DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS }) {
+  function getServiceAuthorization() {
+    const token = readServiceBearerToken({ bearer: options.serviceBearer, bearerPath, env });
+    return token ? `Bearer ${token}` : null;
+  }
+
+  async function callWarmTool(toolName, args, {
+    tokenPool,
+    listKey,
+    fallbackCode,
+    refreshMarginSeconds = DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS,
+  } = {}) {
+    const serviceAuthorization = getServiceAuthorization();
+    const serviceHeaders = serviceAuthorization ? { "x-vgpu-service-authorization": serviceAuthorization } : null;
     if (options.callTool) {
-      const accountList = tokenPool?.accountPriority || [];
+      const accountList = (tokenPool?.accountPriority || []).slice(0, tokenPool?.maxAccountsPerJob || 16);
       const labelById = (accountId) => tokenPool?.labelForId?.(accountId, accountList) || null;
       try {
         const res = await options.callTool(toolName, args, {
           account: accountGroupKey(accountList),
           accounts: accountList,
+          ...(serviceHeaders ? { headers: serviceHeaders, serviceAuthorization } : {}),
         });
         return listKey === "renewed"
           ? normalizeWarmRenewResult(res, labelById)
@@ -692,6 +705,7 @@ export function createUnifiedTransport(options = {}) {
       account: entries[0].label,
       accounts: entries.map((entry) => entry.label),
       credentials,
+      ...(serviceHeaders ? { headers: serviceHeaders, serviceAuthorization } : {}),
     };
     try {
       const client = getMcpClient();
@@ -722,6 +736,7 @@ export function createUnifiedTransport(options = {}) {
     runSlot,
     isConfigured,
     getMcpClient,
+    getServiceAuthorization,
     callWarmTool,
     createWebDavStager: (callToolFn) => createWebDavStager({ webdavClient, callTool: callToolFn }),
     close() {

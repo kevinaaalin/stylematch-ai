@@ -262,6 +262,7 @@ export function createFloorplanLockPipeline({
             execTimeoutSeconds: payload.exec_timeout_seconds || 900,
             pollIntervalMs: Number(env.VGPU_FLOORPLAN_LOCK_POLL_INTERVAL_MS) || 1500,
             onJobStarted: ({ jobId }) => {
+              recordWarmSettlement?.(null);
               taskStore.markRunning(aiTaskId, jobId);
             },
           });
@@ -337,7 +338,11 @@ export function createFloorplanLockPipeline({
         lastExecMeta?.backendResult?.data,
         lastExecMeta?.backendResult,
       );
-      recordWarmSettlement?.(lockWarm);
+      recordWarmSettlement?.({
+        ...lockWarm,
+        ...(lastExecMeta?.accountId ? { account_id: lastExecMeta.accountId } : {}),
+        ...(lastExecMeta?.accountLabel || lastExecMeta?.account ? { account_label: lastExecMeta.accountLabel || lastExecMeta.account } : {}),
+      });
 
       return {
         outcome: "pipeline_completed",

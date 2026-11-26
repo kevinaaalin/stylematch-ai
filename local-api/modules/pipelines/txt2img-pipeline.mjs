@@ -208,7 +208,10 @@ export function createTxt2ImgPipeline({
       ...spec.gatewayArgs,
       taskId: aiTaskId,
       outputDir: vgpuOutputDir,
-      onSlotAcquired: () => taskStore.markRunning(aiTaskId),
+      onSlotAcquired: () => {
+        recordWarmSettlement?.(null);
+        taskStore.markRunning(aiTaskId);
+      },
     });
     const actualW = generated.width || spec.canvas.width;
     const actualH = generated.height || spec.canvas.height;
@@ -221,7 +224,11 @@ export function createTxt2ImgPipeline({
     });
     const gpuHardware = formatGpuHardware?.(generated.rotation?.gpu_hardware) ?? null;
     const warm = extractWarmReceiptFields(generated);
-    recordWarmSettlement?.(warm);
+    recordWarmSettlement?.({
+      ...warm,
+      ...(generated.accountId ? { account_id: generated.accountId } : {}),
+      ...(generated.account ? { account_label: generated.account } : {}),
+    });
     const usedBackend = generated.backend || defaultBackend;
     return {
       outcome: "pipeline_completed",

@@ -224,7 +224,13 @@ export function createTxt2ImgExecutor({ tokenPool, transport, options = {} }) {
 
     async function getCallOpts() {
       activeGroup = await tokenPool.refreshActiveGroupIfNeeded(activeGroup, DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS);
-      return { account: accountName, accounts: groupLabels, credentials: buildCredentialsHeader(activeGroup) };
+      const serviceAuthorization = transport.getServiceAuthorization?.() || null;
+      return {
+        account: accountName,
+        accounts: groupLabels,
+        credentials: buildCredentialsHeader(activeGroup),
+        ...(serviceAuthorization ? { headers: { "x-vgpu-service-authorization": serviceAuthorization }, serviceAuthorization } : {}),
+      };
     }
 
     const createArgs = buildTxt2ImgJobCreateArgs({

@@ -352,26 +352,31 @@ function sanitizeLeaseSummary(lease) {
 
 /**
  * Estimates a warm lease's current idle duration in seconds using vgpumcp's `idle_remaining_seconds`
- * against the 14400s ceiling when available, falling back to local `lastAiJobSettledAtMs`.
+ * against the 14400s ceiling when available, bounded by the latest observed VGPU job activity.
  */
 export function computeLeaseIdleSeconds({
   lease = null,
   nowMs = Date.now(),
   lastAiJobSettledAtMs = null,
+  lastVgpuActivityAtMs = null,
   ceilingSeconds = WARM_HARD_MAX_TIMEOUT_SECONDS,
 } = {}) {
-  const localIdle = lastAiJobSettledAtMs != null && Number.isFinite(Number(lastAiJobSettledAtMs))
-    ? Math.max(0, (nowMs - Number(lastAiJobSettledAtMs)) / 1000)
-    : null;
+  const leaseActivityMs = Number(lease?._lastActivityAtMs);
+  const globalActivityCandidates = [lastVgpuActivityAtMs, lastAiJobSettledAtMs]
+    .map((v) => (v == null ? NaN : Number(v)))
+    .filter(Number.isFinite);
+  const globalActivityMs = globalActivityCandidates.length ? Math.max(...globalActivityCandidates) : null;
+  const effectiveActivityMs = Number.isFinite(leaseActivityMs)
+    ? (globalActivityMs != null ? Math.max(leaseActivityMs, globalActivityMs) : leaseActivityMs)
+    : globalActivityMs;
+  const localIdle = effectiveActivityMs != null ? Math.max(0, (nowMs - effectiveActivityMs) / 1000) : null;
   const rawRem = lease?.idle_remaining_seconds;
   if (rawRem !== undefined && rawRem !== null && Number.isFinite(Number(rawRem))) {
     const baseVgpuIdle = Math.max(0, ceilingSeconds - Number(rawRem));
     const observedAtMs = Number(lease?._observedAtMs);
-    if (localIdle != null && Number.isFinite(observedAtMs) && Number(lastAiJobSettledAtMs) > observedAtMs) {
-      return localIdle;
-    }
     const elapsedSinceObserved = Number.isFinite(observedAtMs) ? Math.max(0, (nowMs - observedAtMs) / 1000) : 0;
-    return baseVgpuIdle + elapsedSinceObserved;
+    const vgpuDerivedIdle = baseVgpuIdle + elapsedSinceObserved;
+    return localIdle != null ? Math.min(vgpuDerivedIdle, localIdle) : vgpuDerivedIdle;
   }
   return localIdle ?? 0;
 }
@@ -432,6 +437,7 @@ export function createWarmManager({
   let lastRenewedCount = 0;
   let lastStoppedCount = 0;
   let lastAiJobSettledAtMs = null;
+  let lastVgpuActivityAtMs = null;
   let inFlightTick = null;
   let timer = null;
 
@@ -441,39 +447,92 @@ export function createWarmManager({
     return computeDynamicWarmTimeout({ nowMs: tsMs });
   }
 
-  function upsertLeases(list, observedAtMs) {
+  function upsertLeases(list, observedAtMs, previousMap = activeLeases) {
     for (const item of list || []) {
       const clean = sanitizeLeaseSummary(item);
       if (!clean) continue;
-      activeLeases.set(clean.lease_id, { ...clean, _observedAtMs: observedAtMs });
+      const prev = previousMap.get(clean.lease_id);
+      const explicitActivityMs = Number(item?._lastActivityAtMs);
+      const prevActivityMs = Number(prev?._lastActivityAtMs);
+      const preservedActivityMs = Number.isFinite(explicitActivityMs)
+        ? explicitActivityMs
+        : (Number.isFinite(prevActivityMs) ? prevActivityMs : null);
+      activeLeases.set(clean.lease_id, {
+        ...(clean.account_id ? {} : (prev?.account_id ? { account_id: prev.account_id } : {})),
+        ...(clean.account_label ? {} : (prev?.account_label ? { account_label: prev.account_label } : {})),
+        ...clean,
+        _observedAtMs: observedAtMs,
+        ...(preservedActivityMs != null ? { _lastActivityAtMs: preservedActivityMs } : {}),
+      });
+    }
+  }
+
+  function recordJobActivity(meta = {}, activityAtMs = nowMs()) {
+    const ts = Number(activityAtMs);
+    if (Number.isFinite(ts)) {
+      lastVgpuActivityAtMs = ts;
+      lastAiJobSettledAtMs = ts;
+    }
+    const leaseId = typeof meta?.lease_id === "string"
+      ? meta.lease_id.trim()
+      : (typeof meta?.warm_lease_id === "string" ? meta.warm_lease_id.trim() : "");
+    if (leaseId && activeLeases.has(leaseId)) {
+      const existing = activeLeases.get(leaseId);
+      activeLeases.set(leaseId, {
+        ...existing,
+        ...(typeof meta?.account_id === "string" && meta.account_id.trim() ? { account_id: meta.account_id.trim().toLowerCase() } : {}),
+        ...(typeof meta?.account_label === "string" && meta.account_label.trim() ? { account_label: meta.account_label.trim() } : {}),
+        ...(Number.isFinite(ts) ? { _lastActivityAtMs: ts } : {}),
+      });
+    } else if (!leaseId && Number.isFinite(ts) && activeLeases.size === 1) {
+      const [onlyId, onlyLease] = activeLeases.entries().next().value;
+      activeLeases.set(onlyId, { ...onlyLease, _lastActivityAtMs: ts });
     }
   }
 
   function recordJobWarmReceipt(receipt = {}, settledAtMs = nowMs()) {
-    lastAiJobSettledAtMs = Number(settledAtMs);
+    const ts = Number(settledAtMs);
+    lastAiJobSettledAtMs = ts;
+    lastVgpuActivityAtMs = ts;
     const leaseId = typeof receipt?.warm_lease_id === "string" ? receipt.warm_lease_id.trim() : "";
-    if (!leaseId) return;
+    if (!leaseId) {
+      recordJobActivity({}, ts);
+      return;
+    }
     if (receipt.warm_retained === false) {
       activeLeases.delete(leaseId);
       return;
     }
     if (receipt.warm_retained === true || receipt.warm_reused === true) {
       const existing = activeLeases.get(leaseId) || {};
+      const accountId = typeof receipt.account_id === "string" && receipt.account_id.trim()
+        ? receipt.account_id.trim().toLowerCase()
+        : (typeof receipt.charged_account_id === "string" && receipt.charged_account_id.trim()
+          ? receipt.charged_account_id.trim().toLowerCase()
+          : existing.account_id);
+      const accountLabel = typeof receipt.account_label === "string" && receipt.account_label.trim()
+        ? receipt.account_label.trim()
+        : (typeof receipt.account === "string" && receipt.account.trim()
+          ? receipt.account.trim()
+          : existing.account_label);
       upsertLeases([{
         ...existing,
         lease_id: leaseId,
+        ...(accountId ? { account_id: accountId } : {}),
+        ...(accountLabel ? { account_label: accountLabel } : {}),
         warm_family: receipt.warm_family ?? existing.warm_family,
         runtime_id: receipt.runtime_id ?? existing.runtime_id,
         idle_deadline: receipt.warm_idle_deadline ?? existing.idle_deadline,
         effective_stop_at: receipt.warm_effective_stop_at ?? existing.effective_stop_at,
         idle_remaining_seconds: WARM_HARD_MAX_TIMEOUT_SECONDS,
         state: "warm",
-      }], lastAiJobSettledAtMs);
+        _lastActivityAtMs: ts,
+      }], ts);
     }
   }
 
   function recordJobSettled(settledAtMs = nowMs()) {
-    lastAiJobSettledAtMs = Number(settledAtMs);
+    recordJobActivity({}, settledAtMs);
   }
 
   async function stopLease(leaseId, stopAfterCurrent) {
@@ -506,7 +565,7 @@ export function createWarmManager({
       const toKeep = [];
 
       for (const lease of known) {
-        const idleSec = computeLeaseIdleSeconds({ lease, nowMs: ts, lastAiJobSettledAtMs });
+        const idleSec = computeLeaseIdleSeconds({ lease, nowMs: ts, lastAiJobSettledAtMs, lastVgpuActivityAtMs });
         if (idleSec >= policy.dynamic_timeout_seconds) {
           toStop.push({ lease, idleSec });
         } else {
@@ -580,14 +639,21 @@ export function createWarmManager({
       }
 
       if (overallStatus === "ok") {
+        const previousLeases = new Map(activeLeases);
         if (toStop.length === 0) {
           activeLeases.clear();
         }
-        upsertLeases(renewResults, ts);
+        upsertLeases(renewResults, ts, previousLeases);
         const retainedRenewed = [];
         for (const lease of renewResults) {
-          if (lease?.idle_remaining_seconds != null && Number.isFinite(Number(lease.idle_remaining_seconds))) {
-            const vgpuIdle = Math.max(0, WARM_HARD_MAX_TIMEOUT_SECONDS - Number(lease.idle_remaining_seconds));
+          const trackedLease = activeLeases.get(lease.lease_id) || lease;
+          if (trackedLease?.idle_remaining_seconds != null && Number.isFinite(Number(trackedLease.idle_remaining_seconds))) {
+            const vgpuIdle = computeLeaseIdleSeconds({
+              lease: trackedLease,
+              nowMs: ts,
+              lastAiJobSettledAtMs,
+              lastVgpuActivityAtMs,
+            });
             if (vgpuIdle >= policy.dynamic_timeout_seconds) {
               const stopRes = await stopLease(lease.lease_id);
               if (stopRes?.status === "ok" || stopRes?.status === "empty") {
@@ -627,8 +693,9 @@ export function createWarmManager({
     const list = Array.isArray(res?.renewed) ? res.renewed : [];
     lastRenewedCount = list.length;
     if (res?.status === "ok") {
+      const previousLeases = new Map(activeLeases);
       if (!leaseId) activeLeases.clear();
-      upsertLeases(list, ts);
+      upsertLeases(list, ts, previousLeases);
     } else if (res?.status === "empty" && !leaseId) {
       activeLeases.clear();
     } else if (leaseId && (res?.status === "empty" || res?.code === "VMCP_WARM_NOT_FOUND")) {
@@ -690,6 +757,7 @@ export function createWarmManager({
         last_renewed_count: lastRenewedCount,
         last_stopped_count: lastStoppedCount,
         last_ai_job_settled_at: lastAiJobSettledAtMs != null ? new Date(lastAiJobSettledAtMs).toISOString() : null,
+        last_vgpu_activity_at: lastVgpuActivityAtMs != null ? new Date(lastVgpuActivityAtMs).toISOString() : null,
         active_leases: getActiveLeasesSummary(),
       },
       warm_policy: getCurrentPolicy(),
@@ -700,6 +768,7 @@ export function createWarmManager({
     get enabled() { return Boolean(enabled); },
     get intervalMs() { return safeIntervalMs; },
     get policyCheckIntervalMs() { return safeCheckMs; },
+    recordJobActivity,
     recordJobWarmReceipt,
     recordJobSettled,
     tick,

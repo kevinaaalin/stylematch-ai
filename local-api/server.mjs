@@ -151,10 +151,10 @@ const spatial = createSpatialProjectService({
   onTriggerConnectorAiRender: (AI_IMAGE_PROVIDER === "vgpumcp" && vgpuTxt2ImgProvider.isConfigured()) ? ({ aiTaskId, prompt, seed }) => {
     void (async () => {
       try {
-        const generated = await vgpuTxt2ImgProvider.generate({ taskId: aiTaskId, prompt, negativePrompt: "low quality, blurry, distorted, watermark", seed, outputDir: join(dataDir, "vgpumcp-txt2img"), onSlotAcquired: () => db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId) });
+        const generated = await vgpuTxt2ImgProvider.generate({ taskId: aiTaskId, prompt, negativePrompt: "low quality, blurry, distorted, watermark", seed, outputDir: join(dataDir, "vgpumcp-txt2img"), onSlotAcquired: () => { recordWarmSettlement(null); db.prepare("UPDATE ai_image_tasks SET status='running',updated_at=? WHERE ai_task_id=? AND status='queued'").run(now(), aiTaskId); } });
         const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: FIXED_TXT2IMG_CANVAS.width, expectedHeight: FIXED_TXT2IMG_CANVAS.height, outputType: "perspective_draft" });
         const warm = extractWarmReceiptFields(generated);
-        recordWarmSettlement(warm);
+        recordWarmSettlement({ ...warm, ...(generated.accountId ? { account_id: generated.accountId } : {}), ...(generated.account ? { account_label: generated.account } : {}) });
         db.prepare("UPDATE ai_image_tasks SET status='completed',prompt_id=?,output_path=?,output_mime_type=?,output_sha256=?,quality_report=?,provider_metadata=?,updated_at=? WHERE ai_task_id=?").run(generated.jobId, generated.outputPath, generated.mimeType, generated.sha256, JSON.stringify(qualityReport), JSON.stringify({ backend: generated.backend || VGPUMCP_TXT2IMG_BACKEND, job_id: generated.jobId, ...warm }), now(), aiTaskId);
       } catch (err) { db.prepare("UPDATE ai_image_tasks SET status='failed',error=?,updated_at=? WHERE ai_task_id=?").run(formatUserErrorMessage(err), now(), aiTaskId); }
     })();

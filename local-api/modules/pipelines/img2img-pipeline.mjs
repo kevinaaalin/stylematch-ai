@@ -132,6 +132,7 @@ export async function runVideoMcpImageRender({
       bypassTrialBudget: true,
     });
     taskStore?.markRunning(aiTaskId, createdRender.videomcp_job_id || createdRender.render_id);
+    recordWarmSettlement?.(null);
 
     let renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
     const pollDeadline = Date.now() + (Number(execTimeoutSeconds) || 600) * 1000;
@@ -140,15 +141,17 @@ export async function runVideoMcpImageRender({
       renderStat = await videoMcp.status(createdRender.render_id, videoCtx, videoAuth);
     }
     if (renderStat.status === "completed") {
-      recordWarmSettlement?.(
-        extractWarmReceiptFields(
+      recordWarmSettlement?.({
+        ...extractWarmReceiptFields(
           renderStat,
           renderStat?.backend?.data?.result?.data,
           renderStat?.backend?.data?.result,
           renderStat?.backend?.data,
           renderStat?.backend,
         ),
-      );
+        ...(renderStat?.account ? { account_id: renderStat.account } : {}),
+        ...(renderStat?.account_label ? { account_label: renderStat.account_label } : {}),
+      });
       const imgOut = videoMcp.readImage(createdRender.render_id, videoCtx, "after", videoAuth);
       return { ok: true, createdRender, renderStat, imgOut };
     }
@@ -419,7 +422,10 @@ export function createImg2ImgPipeline({
       cfg: payload.cfg,
       execTimeoutSeconds: payload.exec_timeout_seconds,
       outputDir: vgpuOutputDir,
-      onSlotAcquired: () => taskStore?.markRunning(aiTaskId),
+      onSlotAcquired: () => {
+        recordWarmSettlement?.(null);
+        taskStore?.markRunning(aiTaskId);
+      },
     });
     const qualityReport = inspectGeneratedImage({
       bytes: generated.bytes,
@@ -430,7 +436,11 @@ export function createImg2ImgPipeline({
     });
     const txtBackend = generated.backend || VGPUMCP_TXT2IMG_BACKEND;
     const synthWarm = extractWarmReceiptFields(generated);
-    recordWarmSettlement?.(synthWarm);
+    recordWarmSettlement?.({
+      ...synthWarm,
+      ...(generated.accountId ? { account_id: generated.accountId } : {}),
+      ...(generated.account ? { account_label: generated.account } : {}),
+    });
     return {
       outcome: "pipeline_completed",
       status: "completed",
