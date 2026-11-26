@@ -19,9 +19,9 @@
 
 ## Slice 3: Decompose `AIGenerate.jsx` (2,022 LOC -> <= 350 LOC Shell)
 
-- [ ] 3.1 Extract `A41` session/polling hooks & presets (`src/hooks/ai-generate/useAiGenerationSession.js`, `src/hooks/ai-generate/useGenerationPolling.js`, `src/components/ai-generate/aiGeneratePresets.js`) covering all 5 AI modes (`txt2img`, `img2img`, `inpaint`, `floorplan`, `panorama`) — split: src/pages/AIGenerate.jsx — artifact: src/hooks/ai-generate/useGenerationPolling.js
-- [ ] 3.2 Extract `A42`–`A45` UI panels (`GenerationModeForm.jsx`, `PanoramaDirectionsForm.jsx`, `SourceMediaStagePanel.jsx`, `TrialRenderHistoryList.jsx`, `GenerationPreviewCanvas.jsx`, `EntitlementSettlementBar.jsx`) enforcing `IconTooltipButton` and pure text buttons untouched — artifact: src/components/ai-generate/GenerationPreviewCanvas.jsx
-- [ ] 3.3 Shrink `src/pages/AIGenerate.jsx` to a `<= 350` LOC thin shell and verify Slice 3 gate (5-mode form/mask/trial-history unit tests, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AIGenerate.jsx
+- [x] 3.1 Extract `A41` session/polling hooks & presets (`src/hooks/ai-generate/useAiGenerationSession.js`, `src/hooks/ai-generate/useGenerationPolling.js`, `src/components/ai-generate/aiGeneratePresets.js`) covering all 5 AI modes (`txt2img`, `img2img`, `inpaint`, `floorplan`, `panorama`) — split: src/pages/AIGenerate.jsx — artifact: src/hooks/ai-generate/useGenerationPolling.js
+- [x] 3.2 Extract `A42`–`A45` UI panels (`GenerationModeForm.jsx`, `PanoramaDirectionsForm.jsx`, `SourceMediaStagePanel.jsx`, `TrialRenderHistoryList.jsx`, `GenerationPreviewCanvas.jsx`, `EntitlementSettlementBar.jsx`) enforcing `IconTooltipButton` and pure text buttons untouched — artifact: src/components/ai-generate/GenerationPreviewCanvas.jsx
+- [x] 3.3 Shrink `src/pages/AIGenerate.jsx` to a `<= 350` LOC thin shell and verify Slice 3 gate (5-mode form/mask/trial-history unit tests, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AIGenerate.jsx
 
 ## Slice 4: Full UI Verification, Safe Vite Build & CT100 `www` Cutover
 

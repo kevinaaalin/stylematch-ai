@@ -104,3 +104,29 @@
   - `local-api/test-admin-outputs-ui.mjs`: `11/11` passing
   - `./node_modules/.bin/eslint . --max-warnings 0`: `0` errors, `0` warnings
   - `./node_modules/.bin/vite build`: exit `0`
+
+## Slice 3 Report (`AIGenerate.jsx` Decomposition, 2026-11-26)
+
+- **`src/pages/AIGenerate.jsx`**: `2,022` -> `300` LOC (`<= 350` LOC thin shell, `migrated: true`, `0` direct `fetch()`).
+- **Extracted Hooks (`src/hooks/ai-generate/**`, all `<= 450` LOC, zero direct `fetch()`)**:
+  - `src/hooks/ai-generate/useAiGenerationSession.js` (`420` LOC)
+  - `src/hooks/ai-generate/useGenerationPolling.js` (`422` LOC)
+  - `src/hooks/ai-generate/useSourceMediaUpload.js` (`174` LOC)
+  - `src/hooks/ai-generate/useTrialRenderWorkflow.js` (`437` LOC)
+- **Extracted Presets & UI Components (`src/components/ai-generate/**`, all `<= 450` LOC, zero direct `fetch()`)**:
+  - `src/components/ai-generate/aiGeneratePresets.js` (`417` LOC)
+  - `src/components/ai-generate/GenerationModeForm.jsx` (`363` LOC)
+  - `src/components/ai-generate/GenerationPreviewCanvas.jsx` (`293` LOC)
+  - `src/components/ai-generate/PanoramaDirectionsForm.jsx` (`280` LOC)
+  - `src/components/ai-generate/PromptAndStyleFields.jsx` (`233` LOC)
+  - `src/components/ai-generate/SourceMediaStagePanel.jsx` (`172` LOC)
+  - `src/components/ai-generate/EntitlementSettlementBar.jsx` (`141` LOC)
+  - `src/components/ai-generate/TrialRenderHistoryList.jsx` (`54` LOC)
+- **Verification (Strict Final Frontend Architecture Gate Passed!)**:
+  - `STYLEMATCH_FRONTEND_ARCH_STRICT=1 node --test scripts/test-frontend-architecture-boundaries.mjs`: `7/7` passing (`scanned=212, edges=597, strict=true`; `AdminOutputs.jsx=175`, `AdminPoints.jsx=243`, `AIGenerate.jsx=300` all `migrated: true, status: "enforced"`)
+  - `scripts/test-ai-generate-ui.mjs` (`385` LOC): `4/4` passing
+  - Full frontend test bundle (`test-frontend-api-layer` 5 + `test-admin-outputs-hooks` 3 + `test-admin-points-ui` 4 + `test-ai-generate-ui` 4 + `local-api/test-admin-outputs-ui` 11): `27/27` passing (`34/34` incl. strict boundaries)
+  - `./node_modules/.bin/eslint . --max-warnings 0`: `0` errors, `0` warnings
+  - `./node_modules/.bin/vite build`: exit `0` (`13.02s`)
+  - Immutable SHA-256 unchanged: `src/data/styleTestImageManifest.js` (`16c3701e...`), `local-api/points-ledger.mjs` (`67da4f1b...`)
+
