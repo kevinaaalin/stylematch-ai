@@ -42,3 +42,21 @@
 | `src/pages/AdminOutputs.jsx` | — | `926` | `<= 350` |
 | `src/components/IconTooltipButton.jsx` | — | `128` | `<= 250` (unchanged) |
 | `src/data/styleTestImageManifest.js` | `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` | — | frozen |
+
+## Slice 0 Characterization Baseline & Receipts (2026-11-26)
+
+- **Boundary Guard (`scripts/test-frontend-architecture-boundaries.mjs`, 415 LOC)**: `7/7` passing (`scanned=183, edges=506`, `strict=false`; 1 positive + 5 negative self-tests verifying DAG/cycle detection, direct `fetch()`, `<IconTooltipButton title=` / missing `label`, LOC ceilings, and manifest SHA-256).
+- **Typed API & Contract Layer (`src/contracts/**` + `src/api/**`, all `<= 350` LOC)**:
+  - `src/contracts/frontendOutcomeContracts.js` (`115` LOC)
+  - `src/api/frontendApiFacade.js` (`221` LOC)
+  - `src/api/adminOutputsApi.js` (`87` LOC)
+  - `src/api/adminPointsApi.js` (`145` LOC)
+  - `src/api/aiGenerateApi.js` (`319` LOC)
+- **Unit & UI Baseline Gates**:
+  - `scripts/test-frontend-api-layer.mjs` (`301` LOC): `5/5` passing
+  - `local-api/test-admin-outputs-ui.mjs`: `11/11` passing
+  - `npm run lint`: `0` errors, `0` warnings
+  - `./node_modules/.bin/vite build`: built cleanly (`2681` modules transformed)
+- **Frozen Checksums Verified**:
+  - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c`
+  - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22`

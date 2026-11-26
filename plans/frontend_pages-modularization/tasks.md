@@ -2,8 +2,8 @@
 
 ## Slice 0: Frontend Architecture Boundary Guard & Characterization Baseline
 
-- [ ] 0.1 Create `scripts/test-frontend-architecture-boundaries.mjs` enforcing the 4-layer frontend DAG (`api/contracts` -> `hooks/state` -> `components` -> `pages`), page shell ceiling (`<= 350` LOC), leaf ceiling (`<= 450` LOC), zero direct `fetch()` inside `src/components/**` and modularized page shells, zero native `title=` on `IconTooltipButton`, and immutable `src/data/styleTestImageManifest.js` SHA-256 — artifact: scripts/test-frontend-architecture-boundaries.mjs
-- [ ] 0.2 Extract shared typed API layer (`src/contracts/frontendOutcomeContracts.js`, `src/api/frontendApiFacade.js`, `src/api/adminOutputsApi.js`, `src/api/adminPointsApi.js`, `src/api/aiGenerateApi.js`) with unit tests and record baseline UI characterization (`local-api/test-admin-outputs-ui.mjs`, `npm run lint`, `./node_modules/.bin/vite build`) — artifact: src/api/frontendApiFacade.js
+- [x] 0.1 Create `scripts/test-frontend-architecture-boundaries.mjs` enforcing the 4-layer frontend DAG (`api/contracts` -> `hooks/state` -> `components` -> `pages`), page shell ceiling (`<= 350` LOC), leaf ceiling (`<= 450` LOC), zero direct `fetch()` inside `src/components/**` and modularized page shells, zero native `title=` on `IconTooltipButton`, and immutable `src/data/styleTestImageManifest.js` SHA-256 — artifact: scripts/test-frontend-architecture-boundaries.mjs
+- [x] 0.2 Extract shared typed API layer (`src/contracts/frontendOutcomeContracts.js`, `src/api/frontendApiFacade.js`, `src/api/adminOutputsApi.js`, `src/api/adminPointsApi.js`, `src/api/aiGenerateApi.js`) with unit tests and record baseline UI characterization (`local-api/test-admin-outputs-ui.mjs`, `npm run lint`, `./node_modules/.bin/vite build`) — artifact: src/api/frontendApiFacade.js
 
 ## Slice 1: Decompose `AdminOutputs.jsx` (926 LOC -> <= 350 LOC Shell)
 
