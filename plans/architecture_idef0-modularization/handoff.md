@@ -255,4 +255,41 @@ Runtime: Node 24 (`/home/pkcs12/.cache/ms-playwright-go/1.57.0/node --test`).
 - **Immutable SHA-256 verification**:
   - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged)
   - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
-- **Task 4.3 (`live GPU verification & CT100 cutover`)**: Intentionally NOT executed in Slice 4A (`[ ]`), awaiting Yeats' explicit sign-off.
+- **Task 4.3 (`live GPU verification & CT100 cutover`)**: Completed in Slice 4B below (`[x]`).
+
+
+## Slice 4B / Task 4.3 Report: CT100 `www` Cutover & Live Verification (2026-11-26)
+
+### 1. CT100 `www` Cutover & Rollback Backup
+- **Rollback backup**: `/opt/stylematch-main/backups/pre-idef0-c5f4d7b-20261126T041545` (87 files).
+- **Cutover (`c5f4d7b` -> `d3d645e`)**:
+  - Synced thin `local-api/server.mjs` (`271` LOC), `local-api/floorplan-object-lock-harness.mjs`, and all 40 modules under `local-api/modules/`; deleted all 6 retired legacy root files.
+  - Applied incremental fix `d3d645e` (full multi-account `x-vmcp-colab-credentials` namespace parity on `warmRenew`/`warmStop`, consistent `x-vgpu-service-authorization`, and `vgpu_idle` reset on job activity) across 10 backend files with SHA-256 parity verified between local `HEAD` and CT100 `/opt/stylematch-main/`.
+  - `stylematch-main-api.service` (`www`, `:4181`): restarted cleanly (`MainPID 859139 -> 863724 -> 877036`), `active (running)`, zero startup errors, `GET https://www.stylematchai.com/api/v1/ai/health` HTTP `200`.
+  - `stylematch-api.service` (`beta`, `:4180`): `MainPID=418015` **UNCHANGED** throughout cutover and verification.
+
+### 2. Unified 5-Mode Live Verification (`https://www.stylematchai.com/` -> `vgpumcp:9d0bc32`) — 5 / 5 First-Attempt Pass
+- **Round 1 note**: Initial Round 1 surfaced upstream `vgpumcp:0d4c788` `NameError: name '__file__' is not defined` in remote Colab exec; GRAFCET `S7` atomically refunded 100% of failed charges (`net 0 pts`). Upstream hotfixed to `vgpumcp:9d0bc32`.
+- **Round 2 (5/5 first-attempt pass, zero retries, zero `VMCP_PIN_DRIFT` / `VMCP_RENDER_PARAM_OUT_OF_RANGE`)**:
+  - `IDEF0-TXT2IMG` (`aitask_1c3c99ea...`, `182.1s`, `yeatsluo`/L4, `warm_retained=true`, `10 pts`)
+  - `IDEF0-IMG2IMG` (`aitask_72367396...`, `117.4s`, `jewery-101`/L4, `warm_retained=true`, `wl-1df51425-b66`, `10 pts`)
+  - `IDEF0-INPAINT` (`aitask_65e6fad8...`, `148.8s`, `jewery-101`/L4, **`warm_reused=true`**, **`prep_skipped=true`** on `wl-1df51425-b66`, `10 pts`)
+  - `IDEF0-LOCK` (`aitask_1b577293...`, `169.7s`, `yeatsluo`/L4, `edge_recall_tol2=0.995743`, `quadrant_min=0.994881`, `aspect_drift=0`, `passed=true`, `10 pts`)
+  - `IDEF0-PANO` Option A (`aitask_ed34e69f...`, `342.4s`, `jewery-101`/L4, **`warm_reused=true`**, **`prep_skipped=true`** on `wl-1df51425-b66`, `y0_std=0.38`, `y_last_std=0.77`, `wrap_seam_mae=0.78`, `15 pts`)
+- **Playwright `/#/AdminOutputs` Deduplication & WebGL Check**: `count=1` dedup for all 5 modes, `broken_imgs=0`, `console_errors=0`, `page_errors=0`, `http_errors=0`, 360° WebGL canvas `rgb_std=51.86`.
+
+### 3. Targeted `warm-renew` / `vgpu_idle` / `warm-stop` Live Gate (`d3d645e`) — PASSED
+- **Job**: `aitask_55408fd1-4c73-415e-ab54-751ea42d3b3b` (`sdxl-txt2img-colab`, `jewery-101`, `305.32s`, `warm_retained=true`, `wl-ffbad33c-020`, `10 pts`).
+- **Pre-Renew Health**: `last_vgpu_activity_at="2026-11-26T03:17:34.704Z"`, `active_leases=[wl-ffbad33c-020]` (`idle_remaining_seconds=14400`, no premature `vgpu_idle` stop).
+- **`POST /api/v1/admin/vgpu/warm-renew` (`{}`)**: HTTP `200`, `status="ok"`, `code="VMCP_OK"`, `renewed=[{ lease_id: "wl-ffbad33c-020", account_label: "jewery-101", warm_family: "sdxl-base", state: "idle", token_expires_at: "2026-11-26T04:11:37.000Z", effective_stop_at: "2026-11-26T04:01:37.000Z" }]`.
+- **`POST /api/v1/admin/vgpu/warm-stop` (`{}`)**: HTTP `200`, `status="ok"`, `code="VMCP_OK"`, `stopped=[{ lease_id: "wl-ffbad33c-020", teardown_status: "ok" }]`.
+- **Final Health**: `GET https://www.stylematchai.com/api/v1/ai/health` HTTP `200`, `last_status="ok"`, `last_code="VMCP_OK"`, `last_renewed_count=1`, `last_stopped_count=1`, `active_leases=[]`.
+
+### 4. Wallet & Immutable Integrity
+- `kevinaaalin@gmail.com`: `2090` (unchanged)
+- `amylifecollection168@gmail.com`: `1080` (unchanged)
+- `yeatsluo@gmail.com`: `295 -> 240 -> 230` (exact `-55` for 5 modes + `-10` for warm-renew check; 0 retries)
+- `point_grant_expiries`: `3` rows (`status="scheduled"`, `2026-12-31T15:59:59.000Z`, unchanged)
+- `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22` (unchanged local & CT100)
+- `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c` (unchanged)
+

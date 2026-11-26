@@ -1,6 +1,8 @@
 # StyleMatch AI — 系統架構說明書（IDEF0 + GRAFCET）
 
-> **文件狀態**：架構規格已完成規劃（[`plans/architecture_idef0-modularization/`](plans/architecture_idef0-modularization/README.md) 處於 `planned` 狀態，尚未開始執行 Slice 0–4 程式碼遷移）。  
+> **文件狀態**：
+> - **Phase 1 後端核心 IDEF0 模組化（[`plans/architecture_idef0-modularization/`](plans/architecture_idef0-modularization/README.md)）**：**Slice 0–4 全數完成並已切換上線至 `www.stylematchai.com`**（`local-api/server.mjs` 由 `8,213 LOC` 精簡為 **`271 LOC`**，拆分為 **`40` 個單向 DAG 模組**，5 模式線上實測 + `warm-renew`/`warm-stop` + `AdminOutputs` 去重驗收全數通過）。
+> - **Phase 2 前端頁面 IDEF0 模組化（[`plans/frontend_pages-modularization/`](plans/frontend_pages-modularization/README.md)）**：規格處於 `planned` 狀態（鎖定 `AIGenerate.jsx`、`AdminPoints.jsx`、`AdminOutputs.jsx`），待排程啟動執行。
 > **目標定位**：先確立全平台 IDEF0 功能邊界、GRAFCET 任務狀態機與不可違背的依賴 DAG，再以 Strangler-Fig 分切片重構後端核心（Phase 1）與前端頁面（Phase 2）。
 
 StyleMatch AI 是一套結合 **室內設計風格測試、AI 空間設計生成（文生圖 / 圖生圖 / 局部重繪 / 平面圖 1:1 物件鎖定 / 360° 全景圖）、點數帳本計費** 與 **iSAFE R5.2 / R9.2 工程治理案件控台** 的 SaaS 平台。
