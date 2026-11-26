@@ -130,3 +130,22 @@
   - `./node_modules/.bin/vite build`: exit `0` (`13.02s`)
   - Immutable SHA-256 unchanged: `src/data/styleTestImageManifest.js` (`16c3701e...`), `local-api/points-ledger.mjs` (`67da4f1b...`)
 
+## Slice 4 Report (Safe Vite Build, CT100 `www` Cutover & Playwright Visual Verification, 2026-11-26)
+
+- **Pre-Cutover Local Verification (`Task 4.1`, `HEAD = 862ddbb`)**:
+  - `STYLEMATCH_FRONTEND_ARCH_STRICT=1 node --test scripts/test-frontend-architecture-boundaries.mjs`: `7/7` passing (`AdminOutputs.jsx=175`, `AdminPoints.jsx=243`, `AIGenerate.jsx=300`, all leaves `<= 450` LOC)
+  - Unit & UI suites (`test-frontend-api-layer` 5 + `test-admin-outputs-hooks` 3 + `test-admin-points-ui` 4 + `test-ai-generate-ui` 4 + `local-api/test-admin-outputs-ui` 11): `27/27` passing (`34/34` total)
+  - `./node_modules/.bin/eslint . --max-warnings 0`: `0` errors, `0` warnings
+  - `./node_modules/.bin/vite build` (never `npm run build`): exit `0` (`12.96s`)
+  - Immutable SHA-256 unchanged: `src/data/styleTestImageManifest.js` (`16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c`), `local-api/points-ledger.mjs` (`67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22`)
+- **CT100 `www` Static `dist/` Cutover**:
+  - Rollback backup: `/opt/stylematch-main/backups/pre-phase2-fe-862ddbb-20261126T041914Z`
+  - Synced via `rsync -a --delete dist/ root@192.168.100.67:/opt/stylematch-main/dist/`
+  - Verified SHA-256 parity (local `dist/` == CT100 `/opt/stylematch-main/dist/` == `https://www.stylematchai.com/`): `index.html` (`a2f9def9...`), `AIGenerate-BsjdMI5Y.js` (`1d2d2029...`), `AdminPoints-C2pkMdjk.js` (`5186234c...`), `AdminOutputs-CltzP4sl.js` (`447623e7...`)
+  - Service isolation: `stylematch-api.service` (`beta`) `MainPID=418015` untouched; `stylematch-main-api.service` (`www`) `MainPID=877036` active/running
+- **Playwright Live Visual & Functional Verification (`Task 4.2`, Desktop `1440x900` & Mobile `390x844`)**:
+  - All 6 route × viewport runs (`/#/AIGenerate`, `/#/AdminPoints`, `/#/AdminOutputs` on desktop & mobile): **`console_errors=0`, `page_errors=0`, `http_errors=0`, `broken_imgs=0`**, zero live GPU calls, zero DB mutations
+  - Verified `IconTooltipButton` portal tooltips with zero native `title` attributes, pure-text buttons intact (`客戶產出預覽區`, `返回點數後台`, `載入更多`), `AdminOutputs` desktop pinned-top stage + mobile inline accordion, `AdminPoints` `GrantExpiriesBanner` (`3` scheduled rows) + lazy `costs`/`ip-audit` tabs, and `AIGenerate` single-image + 360° tabs
+  - Visually inspected all 9 screenshots under `/home/pkcs12/.cache/scratch/stylematch-phase2-fe-visual-20261126/`
+
+

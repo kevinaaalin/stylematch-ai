@@ -25,5 +25,5 @@
 
 ## Slice 4: Full UI Verification, Safe Vite Build & CT100 `www` Cutover
 
-- [ ] 4.1 Run full frontend & UI verification (`STYLEMATCH_FRONTEND_ARCH_STRICT=1 node --test scripts/test-frontend-architecture-boundaries.mjs`, `node --test local-api/test-admin-outputs-ui.mjs`, `npm run lint` 0/0, `./node_modules/.bin/vite build` — NEVER `npm run build`) and confirm `src/data/styleTestImageManifest.js` SHA-256 unchanged — artifact: scripts/test-frontend-architecture-boundaries.mjs
-- [ ] 4.2 Execute Playwright visual verification on CT100 `www` across desktop and mobile viewports (`AIGenerate`, `AdminPoints`, `AdminOutputs`, `IconTooltipButton` hover/focus tooltips, pure text buttons intact) and complete cutover — artifact: none (live CT100 visual verification executed during Slice 4)
+- [x] 4.1 Run full frontend & UI verification (`STYLEMATCH_FRONTEND_ARCH_STRICT=1 node --test scripts/test-frontend-architecture-boundaries.mjs`, `node --test local-api/test-admin-outputs-ui.mjs`, `npm run lint` 0/0, `./node_modules/.bin/vite build` — NEVER `npm run build`) and confirm `src/data/styleTestImageManifest.js` SHA-256 unchanged — artifact: scripts/test-frontend-architecture-boundaries.mjs
+- [x] 4.2 Execute Playwright visual verification on CT100 `www` across desktop and mobile viewports (`AIGenerate`, `AdminPoints`, `AdminOutputs`, `IconTooltipButton` hover/focus tooltips, pure text buttons intact) and complete cutover — artifact: none (live CT100 visual verification executed during Slice 4)
