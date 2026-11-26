@@ -60,3 +60,25 @@
 - **Frozen Checksums Verified**:
   - `src/data/styleTestImageManifest.js`: `16c3701e3fe1375688ab11ba8a7bdd4a49c9809eec90c66ed7d64324d1c50e2c`
   - `local-api/points-ledger.mjs`: `67da4f1bd1b4fdad1fb8043c8a75950bcb8dedb1cf5288071d21428af57b6f22`
+
+## Slice 1 Report (`AdminOutputs.jsx` Decomposition, 2026-11-26)
+
+- **`src/pages/AdminOutputs.jsx`**: `926` -> `175` LOC (`<= 350` LOC thin shell, `migrated: true`, `0` direct `fetch()`, preserves all named re-exports including `OutputMessageBody`, `MessageBody`, `useIsDesktop`, `AdminOutputsBrowser`, `AdminOutputsFilterBar`, `InboxRow`, `DEFAULT_ADMIN_OUTPUTS_FILTERS`, `refundSummary`, `featureLabel`, `isPanorama360Item`, `formatGpuHardware`, `toDisplayText`).
+- **Extracted Hooks & Image Queue (`src/hooks/admin-outputs/**`, all `<= 450` LOC)**:
+  - `src/hooks/admin-outputs/useAdminOutputsInbox.js` (`188` LOC)
+  - `src/hooks/admin-outputs/adminOutputsImageQueue.js` (`71` LOC)
+  - `src/hooks/admin-outputs/useIsDesktop.js` (`45` LOC)
+- **Extracted Presentational Components & Formatters (`src/components/admin-outputs/**`, all `<= 450` LOC, pure props-driven with `IconTooltipButton` and pure-text `載入更多`/`返回點數後台` preserved)**:
+  - `src/components/admin-outputs/outputFormatters.js` (`146` LOC)
+  - `src/components/admin-outputs/OutputMessageBody.jsx` (`358` LOC)
+  - `src/components/admin-outputs/InboxRow.jsx` (`115` LOC)
+  - `src/components/admin-outputs/AdminOutputsFilterBar.jsx` (`111` LOC)
+  - `src/components/admin-outputs/AuthImagePanel.jsx` (`101` LOC)
+  - `src/components/admin-outputs/AdminOutputsBrowser.jsx` (`95` LOC)
+- **Verification**:
+  - `scripts/test-frontend-architecture-boundaries.mjs`: `7/7` passing (`scanned=192, edges=528`, `AdminOutputs.jsx` `migrated: true`)
+  - `scripts/test-frontend-api-layer.mjs`: `5/5` passing
+  - `scripts/test-admin-outputs-hooks.mjs`: `3/3` passing
+  - `local-api/test-admin-outputs-ui.mjs`: `11/11` passing
+  - `npm run lint`: `0` errors, `0` warnings
+  - `./node_modules/.bin/vite build`: exit `0`

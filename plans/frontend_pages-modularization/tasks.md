@@ -7,9 +7,9 @@
 
 ## Slice 1: Decompose `AdminOutputs.jsx` (926 LOC -> <= 350 LOC Shell)
 
-- [ ] 1.1 Extract `A21` hooks (`src/hooks/admin-outputs/useAdminOutputsInbox.js`, `src/hooks/admin-outputs/useIsDesktop.js`) and `A22` image queue (`src/hooks/admin-outputs/adminOutputsImageQueue.js`) — split: src/pages/AdminOutputs.jsx — artifact: src/hooks/admin-outputs/useAdminOutputsInbox.js
-- [ ] 1.2 Extract `A24` formatters & inspector (`src/components/admin-outputs/outputFormatters.js`, `src/components/admin-outputs/OutputMessageBody.jsx`) and `A22`/`A23` UI components (`AuthImagePanel.jsx`, `AdminOutputsFilterBar.jsx`, `InboxRow.jsx`, `AdminOutputsBrowser.jsx`) enforcing `IconTooltipButton` rules — artifact: src/components/admin-outputs/AdminOutputsBrowser.jsx
-- [ ] 1.3 Shrink `src/pages/AdminOutputs.jsx` to a `<= 350` LOC thin shell preserving all named re-exports for `local-api/test-admin-outputs-ui.mjs` and verify Slice 1 gate (`test-admin-outputs-ui.mjs` 11/11, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AdminOutputs.jsx
+- [x] 1.1 Extract `A21` hooks (`src/hooks/admin-outputs/useAdminOutputsInbox.js`, `src/hooks/admin-outputs/useIsDesktop.js`) and `A22` image queue (`src/hooks/admin-outputs/adminOutputsImageQueue.js`) — split: src/pages/AdminOutputs.jsx — artifact: src/hooks/admin-outputs/useAdminOutputsInbox.js
+- [x] 1.2 Extract `A24` formatters & inspector (`src/components/admin-outputs/outputFormatters.js`, `src/components/admin-outputs/OutputMessageBody.jsx`) and `A22`/`A23` UI components (`AuthImagePanel.jsx`, `AdminOutputsFilterBar.jsx`, `InboxRow.jsx`, `AdminOutputsBrowser.jsx`) enforcing `IconTooltipButton` rules — artifact: src/components/admin-outputs/AdminOutputsBrowser.jsx
+- [x] 1.3 Shrink `src/pages/AdminOutputs.jsx` to a `<= 350` LOC thin shell preserving all named re-exports for `local-api/test-admin-outputs-ui.mjs` and verify Slice 1 gate (`test-admin-outputs-ui.mjs` 11/11, `test-frontend-architecture-boundaries.mjs`, `npm run lint`) — artifact: src/pages/AdminOutputs.jsx
 
 ## Slice 2: Decompose `AdminPoints.jsx` (1,311 LOC -> <= 350 LOC Shell)
 
