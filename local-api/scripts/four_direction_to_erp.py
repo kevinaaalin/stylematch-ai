@@ -165,7 +165,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=int, default=1536)
     parser.add_argument("--height", type=int, default=768)
     parser.add_argument("--hfov", type=float, default=100.0)
-    parser.add_argument("--seam-degrees", type=float, default=8.0)
+    parser.add_argument("--seam-degrees", type=float, default=14.0)
     return parser.parse_args()
 
 

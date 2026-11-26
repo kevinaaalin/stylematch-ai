@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageDimensions, inspectGeneratedImage } from "../../ai-quality.mjs";
@@ -38,15 +38,44 @@ export function resolvePano360PoleStaggerMs(env = process.env) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6000;
 }
 
+const POLAR_TONE_KEYWORDS = new Set([
+  "warm", "cool", "light", "dark", "soft", "matte", "honed", "brushed", "smooth", "textured",
+  "beige", "cream", "ivory", "white", "off-white", "grey", "gray", "taupe", "sand", "honey", "golden", "natural",
+]);
+const ZENITH_MATERIAL_KEYWORDS = new Set([
+  "plaster", "stucco", "limewash", "gypsum", "drywall", "concrete", "wood", "oak", "walnut", "timber", "acoustic", "coffered",
+]);
+const NADIR_MATERIAL_KEYWORDS = new Set([
+  "terrazzo", "limestone", "travertine", "marble", "stone", "tile", "tiles", "hardwood", "parquet", "oak", "walnut", "wood", "plank", "planks", "concrete", "microcement", "slate", "linen", "wool", "jute",
+]);
+
+function extractSafePolarMaterialHints(userPrompt, materialAllowlist) {
+  const words = String(userPrompt || "").toLowerCase().match(/[a-z][a-z-]*/g) || [];
+  const picked = [];
+  const seen = new Set();
+  for (const w of words) {
+    if (seen.has(w)) continue;
+    if (POLAR_TONE_KEYWORDS.has(w) || materialAllowlist.has(w)) {
+      seen.add(w);
+      picked.push(w);
+      if (picked.length >= 6) break;
+    }
+  }
+  return picked.join(" ");
+}
+
 export function buildPano360PolePrompts({ userPrompt, baseNegativePrompt }) {
-  const styleContext = String(userPrompt || "").trim();
   const baseNeg = String(baseNegativePrompt || "").trim();
-  const prefix = styleContext ? `${styleContext}, ` : "";
+  const zenithHints = extractSafePolarMaterialHints(userPrompt, ZENITH_MATERIAL_KEYWORDS);
+  const nadirHints = extractSafePolarMaterialHints(userPrompt, NADIR_MATERIAL_KEYWORDS);
+  const polarExclusions = "walls, room interior, upright perspective, side view, horizon, furniture, kitchen, island, countertop, stove, sink, cabinets, dining table, oval table, chairs, stools, sofa, bed, desk, windows, doors, skylight, trees, garden, plants, sky, outdoor view, radial seams, visible square frame, distortion";
+  const zenithSuffix = zenithHints ? `, ${zenithHints} ceiling finish` : "";
+  const nadirSuffix = nadirHints ? `, ${nadirHints} floor surface` : "";
   return {
-    zenithPrompt: `${prefix}seamless flat architectural ceiling viewed from straight below, continuous plaster or wood ceiling matching surrounding perimeter walls, subtle recessed lighting, no walls, no furniture, no windows, no plants, no radial seams`,
-    zenithNegative: `${baseNeg ? `${baseNeg}, ` : ""}walls, furniture, windows, plants, radial seams, floor, sofa, bed, table, chair, distortion`,
-    nadirPrompt: `${prefix}seamless architectural floor viewed from straight above, continuous matching hardwood, stone tile or clean rug continuing from surrounding perimeter edges, no extra sofas, no beds, no tables, no chairs, no radial seams`,
-    nadirNegative: `${baseNeg ? `${baseNeg}, ` : ""}ceiling, chandelier, recessed lights, extra sofas, beds, tables, chairs, radial seams, walls, distortion`,
+    zenithPrompt: `pure orthogonal looking-straight-up zenith ceiling view, seamless flat architectural ceiling viewed from straight below, continuous uniform ceiling plane matching surrounding perimeter edge texture and color, subtle matte surface, no horizon, no walls, no room perspective${zenithSuffix}`,
+    zenithNegative: `${baseNeg ? `${baseNeg}, ` : ""}${polarExclusions}, floor, chandelier, pendant lamp`,
+    nadirPrompt: `pure orthogonal looking-straight-down nadir floor view, seamless architectural floor viewed from straight above, continuous uniform floor surface matching surrounding perimeter edge texture and tone, flat top-down nadir texture, no horizon, no walls, no room perspective${nadirSuffix}`,
+    nadirNegative: `${baseNeg ? `${baseNeg}, ` : ""}${polarExclusions}, ceiling, chandelier, recessed lights`,
   };
 }
 
@@ -260,28 +289,44 @@ export async function runPano360CubemapPolesPipeline({
   recordWarmSettlement = null,
 }) {
   const scriptPath = join(rootDir, "scripts", "pano360_polar_cubemap.py");
-  const runPano360Python = (args) => {
-    const res = spawnSync(pythonBin, [scriptPath, ...args], {
+  const runPano360Python = (args) => new Promise((resolve, reject) => {
+    const child = spawn(pythonBin, [scriptPath, ...args], {
       cwd: rootDir,
-      encoding: "utf8",
-      timeout: 120000,
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-    if (res.error || res.status !== 0) {
-      throw Object.assign(
-        new Error(`pano360_polar_cubemap failed: ${res.error?.message || res.stderr || "unknown error"}`),
-        { code: "PANO360_GEOMETRY_FAILED" },
-      );
-    }
-    const lines = String(res.stdout || "").trim().split("\n").filter(Boolean);
-    return lines.length ? JSON.parse(lines[lines.length - 1]) : {};
-  };
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(Object.assign(new Error("pano360_polar_cubemap timed out"), { code: "PANO360_GEOMETRY_FAILED" }));
+    }, 120000);
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error(`pano360_polar_cubemap failed: ${err?.message || "unknown error"}`), { code: "PANO360_GEOMETRY_FAILED" }));
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (status !== 0) {
+        reject(Object.assign(new Error(`pano360_polar_cubemap failed: ${stderr || `exit ${status}`}`), { code: "PANO360_GEOMETRY_FAILED" }));
+        return;
+      }
+      const lines = stdout.trim().split("\n").filter(Boolean);
+      try {
+        resolve(lines.length ? JSON.parse(lines[lines.length - 1]) : {});
+      } catch (parseErr) {
+        reject(Object.assign(new Error(`pano360_polar_cubemap invalid output: ${parseErr.message}`), { code: "PANO360_GEOMETRY_FAILED" }));
+      }
+    });
+  });
 
   const taskDir = panoPrep.taskDir;
   const rolledPath = join(taskDir, "erp-rolled.png");
   const rolledMaskPath = join(taskDir, "erp-rolled-mask.png");
   const rollManifestPath = join(taskDir, "roll-manifest.json");
-  const rollMeta = runPano360Python([
+  const rollMeta = await runPano360Python([
     "prepare-horizontal-roll",
     "--erp", panoPrep.erpDraftPath,
     "--seam-mask", panoPrep.maskPath,
@@ -348,7 +393,7 @@ export async function runPano360CubemapPolesPipeline({
   const nadirFacePath = join(taskDir, "nadir-face.png");
   const nadirMaskPath = join(taskDir, "nadir-mask.png");
   const polesManifestPath = join(taskDir, "poles-manifest.json");
-  const polesManifest = runPano360Python([
+  const polesManifest = await runPano360Python([
     "unroll-and-extract-poles",
     "--inpainted-erp", stage1OutPath,
     "--draft-erp", panoPrep.erpDraftPath,
@@ -363,7 +408,7 @@ export async function runPano360CubemapPolesPipeline({
     "--nadir-mask", nadirMaskPath,
     "--manifest-output", polesManifestPath,
     "--face-size", "1024",
-    "--face-fov", "124",
+    "--face-fov", "128",
   ]);
 
   const polePrompts = buildPano360PolePrompts({
@@ -462,7 +507,7 @@ export async function runPano360CubemapPolesPipeline({
 
   const finalPanoPath = join(taskDir, "final-erp.png");
   const metricsPath = join(taskDir, "compose-metrics.json");
-  const metrics = runPano360Python([
+  const metrics = await runPano360Python([
     "compose-poles",
     "--unrolled-erp", unrolledPath,
     "--zenith-after", zenithAfterPath,
@@ -473,7 +518,7 @@ export async function runPano360CubemapPolesPipeline({
     "--draft-erp", panoPrep.erpDraftPath,
     "--output", finalPanoPath,
     "--metrics-output", metricsPath,
-    "--face-fov", "124",
+    "--face-fov", "128",
   ]);
 
   return {

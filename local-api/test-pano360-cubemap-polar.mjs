@@ -7,6 +7,7 @@ import { createServer as createHttpServer } from "node:http";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildPano360PolePrompts } from "./modules/pipelines/pano360-cubemap-pipeline.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");
@@ -112,6 +113,17 @@ test("Option A geometric round-trip: 4dir -> roll -> unroll+poles -> compose pro
   assert.equal(rollRes.roll_shift_px, 768);
   // Horizontal-band-only mask must be strictly smaller than legacy 62.9% full-pole mask
   assert.ok(rollRes.mask_coverage_ratio >= 0.01 && rollRes.mask_coverage_ratio < 0.25, `unexpected stage1 mask coverage: ${rollRes.mask_coverage_ratio}`);
+  // Stage 1 rolled mask must keep x=0|W-1 (Front 0° center) unmasked when Front is valid to prevent non-circular edge cuts
+  runPy(
+    `
+import os, numpy as np
+from PIL import Image
+rm = np.asarray(Image.open(os.environ["RMASK"]).convert("L")) >= 128
+assert not rm[:, :16].any() and not rm[:, -16:].any(), "Stage 1 rolled mask must not cross Front (x=0|W-1) edge"
+assert not rm[:, 768].any(), "Stage 1 rolled mask must not slice valid Back (x=W//2) center"
+`,
+    { RMASK: rolledMask },
+  );
 
   // Stage 1b: simulate SDXL Stage 1 horizontal inpaint + unroll-and-extract-poles
   const stage1After = join(workDir, "erp-stage1-after.png");
@@ -183,7 +195,7 @@ for src_k, mask_k, dst_k, mode in [("ZF", "ZM", "ZA", "zenith"), ("NF", "NM", "N
     gx, gy = np.meshgrid(xs, xs)
     r2 = gx*gx + gy*gy
     if mode == "zenith":
-        # Continuous plaster ceiling with subtle centered warm gradient + gentle texture
+        # Continuous plaster ceiling with subtle centered warm gradient + gentle texture (+ VAE exposure bias test)
         paint = np.stack([232 - 14*r2 + 2*np.sin(gx*6), 226 - 14*r2 + 2*np.cos(gy*6), 218 - 12*r2], axis=-1)
     else:
         # Continuous oak floor planks running along one axis
@@ -218,7 +230,33 @@ for src_k, mask_k, dst_k, mode in [("ZF", "ZM", "ZA", "zenith"), ("NF", "NM", "N
   assert.ok(metrics.y_last_std < 2.0, `y=767 RGB std must be < 2.0, got ${metrics.y_last_std}`);
   assert.ok(metrics.wrap_seam_mae < 3.0, `wrap seam MAE must be < 3.0, got ${metrics.wrap_seam_mae}`);
   assert.ok(metrics.known_preserved_mae < 0.5, `known band must be preserved, got MAE=${metrics.known_preserved_mae}`);
+  // Verify Front (0°) center (x=767|768) has zero Stage-1 unroll vertical cut
+  runPy(
+    `
+import os, numpy as np
+from PIL import Image
+arr = np.asarray(Image.open(os.environ["FINAL"]).convert("RGB"), dtype=np.float32)
+front_center_mae = float(np.abs(arr[:, 767, :] - arr[:, 768, :]).mean())
+assert front_center_mae < 2.0, f"Front 0° center (x=767|768) seam MAE too high: {front_center_mae}"
+`,
+    { FINAL: finalErp },
+  );
   console.log("Option A geometric round-trip metrics:", JSON.stringify(metrics));
+});
+
+test("buildPano360PolePrompts isolates horizontal room/furniture/window/garden nouns from zenith & nadir prompts", () => {
+  const userPrompt = "FRESH-20261126-PANO360 — Modern Milanese Travertine Kitchen & Dining Atrium 360° panoramic interior, warm honed beige travertine island, fluted walnut cabinets, arched brass pendant over oval marble dining table, skylight oak beams, bronze-framed garden windows, seamless warm terrazzo floor, seamless continuous ceiling";
+  const built = buildPano360PolePrompts({ userPrompt, baseNegativePrompt: "low quality, watermark" });
+  for (const forbidden of ["island", "cabinets", "dining", "table", "pendant", "skylight", "garden", "windows", "kitchen", "atrium", "milanese"]) {
+    assert.equal(built.zenithPrompt.toLowerCase().includes(forbidden), false, `zenithPrompt leaked "${forbidden}": ${built.zenithPrompt}`);
+    assert.equal(built.nadirPrompt.toLowerCase().includes(forbidden), false, `nadirPrompt leaked "${forbidden}": ${built.nadirPrompt}`);
+  }
+  assert.ok(built.zenithPrompt.startsWith("pure orthogonal looking-straight-up zenith ceiling view, seamless flat architectural ceiling viewed from straight below"));
+  assert.ok(built.nadirPrompt.startsWith("pure orthogonal looking-straight-down nadir floor view, seamless architectural floor viewed from straight above"));
+  for (const negTerm of ["island", "cabinets", "windows", "trees", "garden", "horizon", "upright perspective", "walls"]) {
+    assert.ok(built.zenithNegative.includes(negTerm), `zenithNegative missing "${negTerm}"`);
+    assert.ok(built.nadirNegative.includes(negTerm), `nadirNegative missing "${negTerm}"`);
+  }
 });
 
 async function startMockVideoMcpEnv(dir) {
@@ -533,6 +571,7 @@ test("Route orchestration: 3-stage cubemap poles pipeline + AdminOutputs dedup +
     assert.ok(poleCalls.every((c) => c.backend === "sdxl-inpaint-colab" && !Object.hasOwn(c.render || {}, "width") && !Object.hasOwn(c.render || {}, "height") && c.render?.steps === 26 && c.render?.cfg === 6.5 && c.clips?.[0]?.denoise === 1.0));
     assert.ok(poleCalls.some((c) => String(c.clips?.[0]?.prompt || "").includes("seamless flat architectural ceiling viewed from straight below")));
     assert.ok(poleCalls.some((c) => String(c.clips?.[0]?.prompt || "").includes("seamless architectural floor viewed from straight above")));
+    assert.ok(poleCalls.every((c) => !String(c.clips?.[0]?.prompt || "").toLowerCase().includes("living room")), "pole prompts must not leak room-type nouns");
 
     // AdminOutputs must collapse the 3 underlying render jobs into 1 ai_image_tasks row
     const adminOut = await apiOn.call("/api/v1/admin/outputs?limit=20", { token: admin.token });

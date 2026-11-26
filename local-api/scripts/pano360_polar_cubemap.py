@@ -243,16 +243,32 @@ def prepare_horizontal_roll(
     wrap_strip = max(4, round(w * 0.004)) if wrap_strip_px is None else max(0, int(wrap_strip_px))
 
     ys = np.arange(h, dtype=np.int32)[:, None]
+    has_col = valid.any(axis=0)
+    # Columns near the 4 interior stitch seams (or missing partial-capture columns)
+    seam_in_valid = (seam & valid).any(axis=0)
+    seam_prox_radius = max(6, round(w * 0.008))
+    seam_prox_1d = _circular_dilate_bool(np.repeat(seam_in_valid[None, :], 3, axis=0), seam_prox_radius)[1]
+    # Keep Stage 1 mask strictly clear of x=0|W-1 in rolled coords (= Front 0° center) whenever Front is valid
+    edge_guard_px = max(32, w // 10)
+    xs = np.arange(w, dtype=np.int32)
+    dist_front_center = np.abs(xs - (w // 2))
+    front_edge_safe = (dist_front_center <= edge_guard_px) & has_col
 
     def build_horiz_mask(m_px: int) -> tuple[np.ndarray, np.ndarray]:
-        b_top = np.maximum(0, top_y - m_px)[None, :]
-        b_bot = np.minimum(h - 1, bot_y + m_px)[None, :]
+        notch_margin = min(m_px, max(8, round(h * 0.015)))
+        col_margin = np.where(~has_col, m_px, np.where(seam_prox_1d & (~front_edge_safe), notch_margin, 0))
+        b_top = np.maximum(0, top_y - col_margin)[None, :]
+        b_bot = np.minimum(h - 1, bot_y + col_margin)[None, :]
         band = (ys >= b_top) & (ys <= b_bot)
-        # Mask: (1) collar/missing inside band, (2) 4 vertical stitch seams inside band,
-        # (3) narrow strip around yaw=180° (x=0|W-1 in unrolled, x=W//2 after roll).
-        xs = np.arange(w, dtype=np.int32)
+        # Mask: (1) missing columns/seam notches inside band, (2) 4 vertical stitch seams inside band,
+        # (3) wrap strip around yaw=180° ONLY when Back (x=0|W-1 unrolled) has missing/invalid pixels.
         dist_180 = np.minimum(xs, w - 1 - xs)
-        strip_180 = (dist_180[None, :] < wrap_strip) & band if wrap_strip > 0 else np.zeros((h, w), dtype=bool)
+        back_needs_wrap = (~valid[:, 0].any()) or (~valid[:, w - 1].any())
+        strip_180 = (
+            (dist_180[None, :] < wrap_strip) & band
+            if (wrap_strip > 0 and back_needs_wrap)
+            else np.zeros((h, w), dtype=bool)
+        )
         h_mask = (band & (~valid)) | (band & seam) | strip_180
         return h_mask, band
 
@@ -354,29 +370,29 @@ def _radial_inward_fill(face_rgb: np.ndarray, face_known: np.ndarray) -> np.ndar
     rad = np.sqrt(dx * dx + dy * dy)
     ang = np.arctan2(dy, dx)
 
-    # Innermost known boundary ring around the masked pole region
+    # Innermost known boundary ring around the masked pole region (~8px clean rim)
     pil_known = Image.fromarray(np.where(face_known, 255, 0).astype(np.uint8), mode="L")
-    eroded = np.asarray(pil_known.filter(ImageFilter.MinFilter(9)), dtype=np.uint8) >= 128
+    eroded = np.asarray(pil_known.filter(ImageFilter.MinFilter(17)), dtype=np.uint8) >= 128
     rim = face_known & (~eroded)
     if not rim.any():
         rim = face_known
 
     n_bins = 360
     rim_bins = np.clip(np.floor(((ang[rim] + math.pi) / (2.0 * math.pi)) * n_bins).astype(np.int32), 0, n_bins - 1)
-    counts = np.bincount(rim_bins, minlength=n_bins).astype(np.float32)
     rim_rgb = np.zeros((n_bins, 3), dtype=np.float32)
     rim_rad = np.zeros(n_bins, dtype=np.float32)
     rim_pixels = face_rgb[rim]
     rim_r_vals = rad[rim]
-    for c in range(3):
-        rim_rgb[:, c] = np.bincount(rim_bins, weights=rim_pixels[:, c], minlength=n_bins)
-    rim_rad[:] = np.bincount(rim_bins, weights=rim_r_vals, minlength=n_bins)
+    has_bin = np.zeros(n_bins, dtype=bool)
+    for b in range(n_bins):
+        sel = rim_bins == b
+        if sel.any():
+            has_bin[b] = True
+            rim_rgb[b] = np.median(rim_pixels[sel], axis=0)
+            rim_rad[b] = float(np.median(rim_r_vals[sel]))
 
-    has_bin = counts > 0
     if has_bin.any():
         valid_b = np.flatnonzero(has_bin)
-        rim_rgb[has_bin] /= counts[has_bin, None]
-        rim_rad[has_bin] /= counts[has_bin]
         if not has_bin.all():
             all_b = np.arange(n_bins, dtype=np.float32)
             xp = np.concatenate([valid_b - n_bins, valid_b, valid_b + n_bins]).astype(np.float32)
@@ -386,8 +402,8 @@ def _radial_inward_fill(face_rgb: np.ndarray, face_known: np.ndarray) -> np.ndar
             fp_r = np.concatenate([rim_rad[valid_b], rim_rad[valid_b], rim_rad[valid_b]])
             rim_rad = np.interp(all_b, xp, fp_r)
 
-    # Circularly smooth the 360-bin ring colors & radii (box kernel width ~15 deg)
-    k_half = 7
+    # Circularly smooth the 360-bin ring colors & radii (box kernel width ~31 deg)
+    k_half = 15
     smoothed_rgb = np.zeros_like(rim_rgb)
     smoothed_rad = np.zeros_like(rim_rad)
     for shift in range(-k_half, k_half + 1):
@@ -396,23 +412,49 @@ def _radial_inward_fill(face_rgb: np.ndarray, face_known: np.ndarray) -> np.ndar
     smoothed_rgb /= float(2 * k_half + 1)
     smoothed_rad /= float(2 * k_half + 1)
 
-    mean_rim_rgb = rim_pixels.mean(axis=0)
+    mean_rim_rgb = np.median(rim_pixels, axis=0)
     px_bins = np.clip(np.floor(((ang + math.pi) / (2.0 * math.pi)) * n_bins).astype(np.int32), 0, n_bins - 1)
     target_rim_rgb = smoothed_rgb[px_bins]
     target_rim_rad = np.maximum(smoothed_rad[px_bins], 1.0)
-    t_rad = np.clip(rad / target_rim_rad, 0.0, 1.0) ** 2.0
+    t_lin = np.clip(rad / target_rim_rad, 0.0, 1.0)
+    t_rad = t_lin * t_lin * (3.0 - 2.0 * t_lin)
     radial_fill = mean_rim_rgb[None, None, :] * (1.0 - t_rad[..., None]) + target_rim_rgb * t_rad[..., None]
 
     out = face_rgb.copy()
     masked = ~face_known
     out[masked] = radial_fill[masked]
 
-    # Multi-scale harmonic smoothing with known perimeter pinned for C1 continuity across mask edge
-    for blur_r in (16.0, 8.0, 4.0):
-        pil_cur = Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), mode="RGB")
-        blurred = np.asarray(pil_cur.filter(ImageFilter.GaussianBlur(radius=blur_r)), dtype=np.float32)
-        out[masked] = blurred[masked]
+    # Multi-scale harmonic diffusion on a 1/4-scale proxy (equivalent to radii 48, 24, 12, 6)
+    # with known perimeter pinned at each scale, then one fine radius=3 pass at full resolution.
+    small_sz = max(64, size // 4)
+    if small_sz < size:
+        scale = small_sz / float(size)
+        cur_small = np.asarray(
+            Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), mode="RGB").resize((small_sz, small_sz), Image.BILINEAR),
+            dtype=np.float32,
+        )
+        known_small = np.asarray(
+            Image.fromarray(np.where(face_known, 255, 0).astype(np.uint8), mode="L").resize((small_sz, small_sz), _RESAMPLE_NEAREST),
+            dtype=np.uint8,
+        ) >= 128
+        ref_small = cur_small.copy()
+        masked_small = ~known_small
+        for blur_r in (48.0 * scale, 24.0 * scale, 12.0 * scale, 6.0 * scale):
+            pil_s = Image.fromarray(np.clip(np.rint(cur_small), 0, 255).astype(np.uint8), mode="RGB")
+            blurred_s = np.asarray(pil_s.filter(ImageFilter.GaussianBlur(radius=max(1.0, blur_r))), dtype=np.float32)
+            cur_small[masked_small] = blurred_s[masked_small]
+            cur_small[known_small] = ref_small[known_small]
+        upsampled = np.asarray(
+            Image.fromarray(np.clip(np.rint(cur_small), 0, 255).astype(np.uint8), mode="RGB").resize((size, size), Image.BILINEAR),
+            dtype=np.float32,
+        )
+        out[masked] = upsampled[masked]
         out[face_known] = face_rgb[face_known]
+
+    pil_cur = Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), mode="RGB")
+    blurred = np.asarray(pil_cur.filter(ImageFilter.GaussianBlur(radius=3.0)), dtype=np.float32)
+    out[masked] = blurred[masked]
+    out[face_known] = face_rgb[face_known]
 
     return out
 
@@ -457,17 +499,41 @@ def unroll_and_extract_poles(
     stage1_unrolled = np.roll(inpainted_rgb, shift=-shift, axis=1)
     stage1_mask_unrolled = np.roll(rolled_mask, shift=-shift, axis=1)
 
-    # Composite known room pixels (valid & ~seam) with smooth circular feathering along seams & top/bottom edges
+    # Composite known room pixels (valid & ~seam) with wide smooth circular feathering across Stage 1 seam halos
     hard_keep = valid & (~seam)
-    eroded_keep = _circular_erode_bool(hard_keep, radius_px=max(3, round(w * 0.003)))
-    keep_weight = _circular_gaussian_blur_2d(eroded_keep.astype(np.float32), radius=max(3.0, w * 0.0025))
+    eroded_keep = _circular_erode_bool(hard_keep, radius_px=max(8, round(w * 0.006)))
+    keep_weight = _circular_gaussian_blur_2d(eroded_keep.astype(np.float32), radius=max(8.0, w * 0.006))
     keep_weight = np.where(hard_keep, np.clip(keep_weight, 0.0, 1.0), 0.0)
 
     unrolled_rgb = stage1_unrolled * (1.0 - keep_weight[..., None]) + draft_rgb * keep_weight[..., None]
-    horizontal_known = valid | stage1_mask_unrolled
 
-    # Slightly erode known mask by 2px for pole extraction so pole inpaint overlaps known collar cleanly
-    pole_known_src = _circular_erode_bool(horizontal_known, radius_px=2)
+    # Polish across x=W//2 (Stage 1 rolled seam) ONLY in ~valid pixels (e.g. partial capture)
+    polish_half = min(6, w // 16)
+    if polish_half > 0:
+        cx_l = shift - polish_half
+        cx_r = shift + polish_half
+        left_band = unrolled_rgb[:, cx_l:shift, :].copy()
+        right_band = unrolled_rgb[:, shift:cx_r, :].copy()
+        for k in range(polish_half):
+            t_p = (k + 0.5) / float(polish_half)
+            alpha = 0.5 + 0.5 * math.sin((t_p - 0.5) * math.pi)
+            l_col = cx_l + k
+            r_col = cx_r - 1 - k
+            can_p = (~valid[:, l_col]) & (~valid[:, r_col])
+            if can_p.any():
+                avg = 0.5 * (left_band[:, k, :] + right_band[:, polish_half - 1 - k, :])
+                unrolled_rgb[can_p, l_col, :] = avg[can_p] * (1.0 - alpha) + left_band[can_p, k, :] * alpha
+                unrolled_rgb[can_p, r_col, :] = avg[can_p] * (1.0 - alpha) + right_band[can_p, polish_half - 1 - k, :] * alpha
+
+    # Anchor horizontal_known strictly inside the true photo band envelope [top_v, bot_v]
+    # so Stage 1 polar margins never leak into zenith/nadir masks or lock out pole feathering.
+    top_v, bot_v = _extract_valid_bounds(valid)
+    ys_env = np.arange(h, dtype=np.int32)[:, None]
+    band_env = (ys_env >= top_v[None, :]) & (ys_env <= bot_v[None, :])
+    horizontal_known = valid | (stage1_mask_unrolled & band_env)
+
+    # Slightly erode known mask by 3px for pole extraction so pole inpaint overlaps known collar cleanly
+    pole_known_src = _circular_erode_bool(horizontal_known, radius_px=3)
 
     zenith_rgb, zenith_known = project_erp_to_pole_face(unrolled_rgb, pole_known_src, "zenith", face_size=face_size, fov_deg=face_fov)
     nadir_rgb, nadir_known = project_erp_to_pole_face(unrolled_rgb, pole_known_src, "nadir", face_size=face_size, fov_deg=face_fov)
@@ -603,8 +669,41 @@ def compose_poles(
     top_known, bot_known = _extract_valid_bounds(known_mask)
     y_idx = np.arange(h, dtype=np.float32)[:, None]
 
+    # Azimuthal perimeter color/luminance bias matching over overlap collar
+    def _apply_perimeter_color_match(pole_proj: np.ndarray, inside_mask: np.ndarray, is_zenith: bool) -> np.ndarray:
+        overlap = inside_mask & known_mask
+        has_x = overlap.any(axis=0)
+        if not has_x.any():
+            return pole_proj
+        col_bias = np.zeros((w, 3), dtype=np.float32)
+        valid_xs = np.flatnonzero(has_x)
+        for x in valid_xs:
+            sel = overlap[:, x]
+            col_bias[x] = unrolled_rgb[sel, x].mean(axis=0) - pole_proj[sel, x].mean(axis=0)
+        if not has_x.all():
+            xs_all = np.arange(w, dtype=np.float32)
+            xp = np.concatenate([valid_xs - w, valid_xs, valid_xs + w]).astype(np.float32)
+            for c in range(3):
+                fp = np.concatenate([col_bias[valid_xs, c], col_bias[valid_xs, c], col_bias[valid_xs, c]])
+                col_bias[:, c] = np.interp(xs_all, xp, fp)
+        bias_2d = np.repeat(col_bias[None, :, :], 3, axis=0)
+        # Shift by +128 before uint8 Gaussian blur, then subtract 128
+        bias_shifted = np.clip(bias_2d + 128.0, 0.0, 255.0)
+        bias_smooth = _circular_gaussian_blur_2d(bias_shifted, radius=max(16.0, w / 24.0))[1] - 128.0
+        bias_smooth = np.clip(bias_smooth, -32.0, 32.0)
+        if is_zenith:
+            decay = np.clip(y_idx / np.maximum(top_known[None, :].astype(np.float32), 1.0), 0.0, 1.0)
+        else:
+            bot_f = bot_known[None, :].astype(np.float32)
+            decay = np.clip(((h - 1.0) - y_idx) / np.maximum((h - 1.0) - bot_f, 1.0), 0.0, 1.0)
+        strength = (0.35 + 0.65 * decay)[..., None]
+        return np.clip(pole_proj + bias_smooth[None, :, :] * strength, 0.0, 255.0)
+
+    zenith_proj = _apply_perimeter_color_match(zenith_proj, inside_zenith, True)
+    nadir_proj = _apply_perimeter_color_match(nadir_proj, inside_nadir, False)
+
     # Maximum row per column where inside_zenith / minimum row where inside_nadir
-    default_feather = float(max(12, round(h * 0.032)))
+    default_feather = float(max(24, round(h * 0.06)))
     max_z_row = np.zeros(w, dtype=np.float32)
     min_n_row = np.full(w, float(h - 1), dtype=np.float32)
     for x in range(w):
@@ -621,7 +720,7 @@ def compose_poles(
     w_zenith = np.where((y_idx < top_known[None, :].astype(np.float32)) & inside_zenith, 1.0, w_zenith)
     # Softly taper near the cube face edge only inside known_mask
     z_edge_margin = 1.0 - np.maximum(np.abs(z_ndc_x), np.abs(z_ndc_y))
-    z_edge_taper = np.clip(z_edge_margin / 0.04, 0.0, 1.0)
+    z_edge_taper = np.clip(z_edge_margin / 0.08, 0.0, 1.0)
     w_zenith = np.where(known_mask, w_zenith * z_edge_taper, w_zenith)
 
     avail_n = np.maximum(0.0, bot_known.astype(np.float32) - min_n_row)
@@ -630,7 +729,7 @@ def compose_poles(
     w_nadir = np.where(inside_nadir, 0.5 * (1.0 + np.cos(math.pi * t_n)), 0.0)
     w_nadir = np.where((y_idx > bot_known[None, :].astype(np.float32)) & inside_nadir, 1.0, w_nadir)
     n_edge_margin = 1.0 - np.maximum(np.abs(n_ndc_x), np.abs(n_ndc_y))
-    n_edge_taper = np.clip(n_edge_margin / 0.04, 0.0, 1.0)
+    n_edge_taper = np.clip(n_edge_margin / 0.08, 0.0, 1.0)
     w_nadir = np.where(known_mask, w_nadir * n_edge_taper, w_nadir)
 
     w_pole = np.where(wy >= 0.0, w_zenith, w_nadir)[..., None]

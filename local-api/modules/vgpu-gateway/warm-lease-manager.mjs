@@ -546,7 +546,14 @@ export function createWarmManager({
         activeLeases.delete(item.lease_id);
       }
     }
-    if (leaseId && (res?.status === "empty" || stoppedList.some((s) => s?.lease_id === leaseId && s.teardown_status !== "stop_after_current_scheduled"))) {
+    if (
+      leaseId
+      && (
+        res?.status === "empty"
+        || res?.code === "VMCP_WARM_NOT_FOUND"
+        || stoppedList.some((s) => s?.lease_id === leaseId && s.teardown_status !== "stop_after_current_scheduled")
+      )
+    ) {
       activeLeases.delete(leaseId);
     }
     return res;
@@ -709,19 +716,101 @@ export function createWarmManager({
     };
   }
 
-  async function manualStop({ leaseId, stopAfterCurrent } = {}) {
-    const res = await stopLease(leaseId, stopAfterCurrent);
-    const stoppedList = Array.isArray(res?.stopped) ? res.stopped.map(sanitizeLeaseSummary).filter(Boolean) : [];
-    if (res?.status === "empty" && !leaseId) activeLeases.clear();
-    lastStoppedCount = stoppedList.length;
-    return {
-      status: res?.status || "error",
-      code: res?.code || null,
-      ...(res?.message ? { message: res.message } : {}),
-      stopped: Array.isArray(res?.stopped) ? res.stopped.map((s) => ({
+  function formatStoppedItems(list) {
+    return Array.isArray(list)
+      ? list.map((s) => ({
         ...sanitizeLeaseSummary(s),
         ...(s?.teardown_status ? { teardown_status: s.teardown_status } : {}),
-      })).filter(Boolean) : [],
+      })).filter(Boolean)
+      : [];
+  }
+
+  async function manualStop({ leaseId, stopAfterCurrent } = {}) {
+    const cleanLeaseId = typeof leaseId === "string" && leaseId.trim() ? leaseId.trim() : undefined;
+    if (cleanLeaseId) {
+      const res = await stopLease(cleanLeaseId, stopAfterCurrent);
+      const stoppedList = formatStoppedItems(res?.stopped);
+      lastStoppedCount = stoppedList.length;
+      return {
+        status: res?.status || "error",
+        code: res?.code || null,
+        ...(res?.message ? { message: res.message } : {}),
+        stopped: stoppedList,
+      };
+    }
+
+    if (!warmProvider || typeof warmProvider.warmStop !== "function") {
+      return { status: "unsupported", code: "VGPUMCP_WARM_UNSUPPORTED", stopped: [] };
+    }
+
+    const trackedIds = Array.from(activeLeases.keys());
+    const stoppedById = new Map();
+    const unkeyedStopped = [];
+    let firstFatalError = null;
+    let sawNotFound = false;
+
+    const collectStopped = (res) => {
+      for (const item of formatStoppedItems(res?.stopped)) {
+        if (item.lease_id) {
+          stoppedById.set(item.lease_id, item);
+        } else {
+          unkeyedStopped.push(item);
+        }
+      }
+    };
+
+    for (const id of trackedIds) {
+      if (!activeLeases.has(id)) continue;
+      const res = await stopLease(id, stopAfterCurrent);
+      if (res?.status === "unsupported") {
+        return { status: "unsupported", code: res?.code || "VGPUMCP_WARM_UNSUPPORTED", ...(res?.message ? { message: res.message } : {}), stopped: [] };
+      }
+      collectStopped(res);
+      if (res?.code === "VMCP_WARM_NOT_FOUND") {
+        sawNotFound = true;
+      } else if (res?.status === "error" && !firstFatalError) {
+        firstFatalError = res;
+      }
+    }
+
+    // Also invoke wildcard stop to tear down any untracked/cross-account leases on vgpumcp
+    const wildRes = await stopLease(undefined, stopAfterCurrent);
+    if (wildRes?.status === "unsupported" && trackedIds.length === 0) {
+      return { status: "unsupported", code: wildRes?.code || "VGPUMCP_WARM_UNSUPPORTED", ...(wildRes?.message ? { message: wildRes.message } : {}), stopped: [] };
+    }
+    collectStopped(wildRes);
+    if (wildRes?.status === "empty") {
+      activeLeases.clear();
+    } else if (wildRes?.code === "VMCP_WARM_NOT_FOUND") {
+      sawNotFound = true;
+    } else if (wildRes?.status === "error" && !firstFatalError) {
+      firstFatalError = wildRes;
+    }
+
+    const stopped = [...stoppedById.values(), ...unkeyedStopped];
+    lastStoppedCount = stopped.length;
+    if (stopped.length > 0) {
+      return {
+        status: "ok",
+        code: "VMCP_OK",
+        stopped,
+      };
+    }
+    if (firstFatalError) {
+      return {
+        status: "error",
+        code: firstFatalError.code || null,
+        ...(firstFatalError.message ? { message: firstFatalError.message } : {}),
+        stopped: [],
+      };
+    }
+    if (sawNotFound) {
+      activeLeases.clear();
+    }
+    return {
+      status: "empty",
+      code: wildRes?.code && wildRes.code !== "VMCP_WARM_NOT_FOUND" ? wildRes.code : "VMCP_OK",
+      stopped: [],
     };
   }
 

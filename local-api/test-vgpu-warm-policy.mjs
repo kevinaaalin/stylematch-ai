@@ -346,3 +346,70 @@ test("createWarmManager: freshly completed/retained job resets vgpu_idle so low 
   assert.deepEqual(stopCalls, ["wl-4a9b0235-130"]);
   assert.equal(manager.getActiveLeasesSummary().length, 0);
 });
+
+test("createWarmManager.manualStop: tears down all multi-account active leases + wildcard and evicts VMCP_WARM_NOT_FOUND ghost leases", async () => {
+  const fakeNow = taipeiMs(14);
+  const stopCalls = [];
+  const serverLeases = new Map([
+    ["wl-370bc61e-c53", { lease_id: "wl-370bc61e-c53", account_id: "acct_yeats", account_label: "yeatsluo" }],
+    ["wl-f65dfeee-983", { lease_id: "wl-f65dfeee-983", account_id: "acct_kinmen", account_label: "kinmencabin" }],
+    ["wl-untracked-999", { lease_id: "wl-untracked-999", account_id: "acct_extra", account_label: "braworm" }],
+  ]);
+
+  const manager = createWarmManager({
+    enabled: true,
+    nowMs: () => fakeNow,
+    log: () => {},
+    provider: {
+      async warmStop({ leaseId, stopAfterCurrent } = {}) {
+        stopCalls.push({ leaseId: leaseId || null, stopAfterCurrent: stopAfterCurrent ?? null });
+        if (leaseId) {
+          const hit = serverLeases.get(leaseId);
+          if (!hit) {
+            return { status: "error", code: "VMCP_WARM_NOT_FOUND", message: "warm lease not found", stopped: [] };
+          }
+          serverLeases.delete(leaseId);
+          return { status: "ok", code: "VMCP_OK", stopped: [{ ...hit, teardown_status: "ok" }] };
+        }
+        // Simulate server wildcard stop only tearing down 1 lease per wildcard call
+        const first = serverLeases.entries().next();
+        if (first.done) {
+          return { status: "empty", code: "VMCP_OK", stopped: [] };
+        }
+        const [onlyId, onlyItem] = first.value;
+        serverLeases.delete(onlyId);
+        return { status: "ok", code: "VMCP_OK", stopped: [{ ...onlyItem, teardown_status: "ok" }] };
+      },
+    },
+  });
+
+  manager.recordJobWarmReceipt({ warm_lease_id: "wl-370bc61e-c53", warm_retained: true, account_id: "acct_yeats", account_label: "yeatsluo" }, fakeNow);
+  manager.recordJobWarmReceipt({ warm_lease_id: "wl-f65dfeee-983", warm_retained: true, account_id: "acct_kinmen", account_label: "kinmencabin" }, fakeNow);
+  manager.recordJobWarmReceipt({ warm_lease_id: "wl-ghost-404", warm_retained: true, account_id: "acct_ghost", account_label: "fraworm" }, fakeNow);
+  assert.equal(manager.getActiveLeasesSummary().length, 3);
+
+  // 1. Explicit stop of ghost lease evicts it from activeLeases on VMCP_WARM_NOT_FOUND
+  const ghostStop = await manager.manualStop({ leaseId: "wl-ghost-404" });
+  assert.equal(ghostStop.status, "error");
+  assert.equal(ghostStop.code, "VMCP_WARM_NOT_FOUND");
+  assert.deepEqual(manager.getActiveLeasesSummary().map((l) => l.lease_id), ["wl-370bc61e-c53", "wl-f65dfeee-983"]);
+
+  // 2. Wildcard manualStop({}) stops ALL tracked cross-account leases + any untracked server lease in one call
+  stopCalls.length = 0;
+  const allStop = await manager.manualStop({});
+  assert.equal(allStop.status, "ok");
+  assert.equal(allStop.code, "VMCP_OK");
+  assert.deepEqual(allStop.stopped.map((s) => s.lease_id), ["wl-370bc61e-c53", "wl-f65dfeee-983", "wl-untracked-999"]);
+  assert.deepEqual(stopCalls, [
+    { leaseId: "wl-370bc61e-c53", stopAfterCurrent: null },
+    { leaseId: "wl-f65dfeee-983", stopAfterCurrent: null },
+    { leaseId: null, stopAfterCurrent: null },
+  ]);
+  assert.equal(manager.getActiveLeasesSummary().length, 0);
+  assert.equal(serverLeases.size, 0);
+
+  // 3. Subsequent manualStop({}) returns clean empty
+  const emptyStop = await manager.manualStop({});
+  assert.equal(emptyStop.status, "empty");
+  assert.deepEqual(emptyStop.stopped, []);
+});
