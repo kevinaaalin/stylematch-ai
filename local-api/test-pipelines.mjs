@@ -267,11 +267,15 @@ test("A55 pano360-cubemap buildComputeSpec: stage1/zenith/nadir forbid render.wi
   assert.equal(cubemapSpec.zenithSpec.render.steps, 26);
   assert.equal(cubemapSpec.nadirSpec.render.steps, 26);
 
-  for (const stage of [cubemapSpec.stage1Spec, cubemapSpec.zenithSpec, cubemapSpec.nadirSpec]) {
+  for (const stage of [cubemapSpec.stage1Spec, cubemapSpec.zenithSpec, cubemapSpec.nadirSpec, cubemapSpec.pitchedCeilingSpec, cubemapSpec.pitchedFloorSpec]) {
     assert.equal(Object.hasOwn(stage.render, "width"), false, "pano360 inpaint stage MUST forbid render.width");
     assert.equal(Object.hasOwn(stage.render, "height"), false, "pano360 inpaint stage MUST forbid render.height");
     assert.equal(Object.hasOwn(stage.render, "denoise"), false, "pano360 inpaint stage MUST forbid render.denoise");
   }
+  assert.equal(cubemapSpec.pitchedCeilingSpec.render.inpaint_mode, "latent_noise_mask");
+  assert.equal(cubemapSpec.pitchedFloorSpec.render.inpaint_mode, "latent_noise_mask");
+  assert.equal(cubemapSpec.pitchedCeilingSpec.denoise, 0.9);
+  assert.equal(cubemapSpec.pitchedFloorSpec.denoise, 0.9);
 
   const legacySpec = buildPano360Spec({
     payload,

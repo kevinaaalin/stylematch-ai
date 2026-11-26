@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageDimensions, inspectGeneratedImage } from "../../ai-quality.mjs";
 import {
@@ -28,6 +27,20 @@ import {
   runVideoMcpImageRender,
 } from "./img2img-pipeline.mjs";
 import { assertInpaintRenderSpec } from "./inpaint-pipeline.mjs";
+import {
+  PITCHED_RING_SEQUENCE,
+  PITCHED_VIEW_CFG,
+  PITCHED_VIEW_DENOISE,
+  PITCHED_VIEW_FOV,
+  PITCHED_VIEW_SIZE,
+  PITCHED_VIEW_STEPS,
+  buildPano360PitchedPrompts,
+  buildPano360PolePrompts,
+  buildStageWarmEntry,
+  runPano360Python,
+} from "./pano360-v2-helpers.mjs";
+
+export { buildPano360PitchedPrompts, buildPano360PolePrompts };
 
 export function isPano360CubemapPolesEnabled(env = process.env) {
   return !["0", "false", "off", "no"].includes(String(env.PANO360_CUBEMAP_POLES ?? "true").trim().toLowerCase());
@@ -38,50 +51,9 @@ export function resolvePano360PoleStaggerMs(env = process.env) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 6000;
 }
 
-const POLAR_TONE_KEYWORDS = new Set([
-  "warm", "cool", "light", "dark", "soft", "matte", "honed", "brushed", "smooth", "textured",
-  "beige", "cream", "ivory", "white", "off-white", "grey", "gray", "taupe", "sand", "honey", "golden", "natural",
-]);
-const ZENITH_MATERIAL_KEYWORDS = new Set([
-  "plaster", "stucco", "limewash", "gypsum", "drywall", "concrete", "wood", "oak", "walnut", "timber", "acoustic", "coffered",
-]);
-const NADIR_MATERIAL_KEYWORDS = new Set([
-  "terrazzo", "limestone", "travertine", "marble", "stone", "tile", "tiles", "hardwood", "parquet", "oak", "walnut", "wood", "plank", "planks", "concrete", "microcement", "slate", "linen", "wool", "jute",
-]);
-
-function extractSafePolarMaterialHints(userPrompt, materialAllowlist) {
-  const words = String(userPrompt || "").toLowerCase().match(/[a-z][a-z-]*/g) || [];
-  const picked = [];
-  const seen = new Set();
-  for (const w of words) {
-    if (seen.has(w)) continue;
-    if (POLAR_TONE_KEYWORDS.has(w) || materialAllowlist.has(w)) {
-      seen.add(w);
-      picked.push(w);
-      if (picked.length >= 6) break;
-    }
-  }
-  return picked.join(" ");
-}
-
-export function buildPano360PolePrompts({ userPrompt, baseNegativePrompt }) {
-  const baseNeg = String(baseNegativePrompt || "").trim();
-  const zenithHints = extractSafePolarMaterialHints(userPrompt, ZENITH_MATERIAL_KEYWORDS);
-  const nadirHints = extractSafePolarMaterialHints(userPrompt, NADIR_MATERIAL_KEYWORDS);
-  const polarExclusions = "walls, room interior, upright perspective, side view, horizon, furniture, kitchen, island, countertop, stove, sink, cabinets, dining table, oval table, chairs, stools, sofa, bed, desk, windows, doors, skylight, trees, garden, plants, sky, outdoor view, radial seams, visible square frame, distortion";
-  const zenithSuffix = zenithHints ? `, ${zenithHints} ceiling finish` : "";
-  const nadirSuffix = nadirHints ? `, ${nadirHints} floor surface` : "";
-  return {
-    zenithPrompt: `pure orthogonal looking-straight-up zenith ceiling view, seamless flat architectural ceiling viewed from straight below, continuous uniform ceiling plane matching surrounding perimeter edge texture and color, subtle matte surface, no horizon, no walls, no room perspective${zenithSuffix}`,
-    zenithNegative: `${baseNeg ? `${baseNeg}, ` : ""}${polarExclusions}, floor, chandelier, pendant lamp`,
-    nadirPrompt: `pure orthogonal looking-straight-down nadir floor view, seamless architectural floor viewed from straight above, continuous uniform floor surface matching surrounding perimeter edge texture and tone, flat top-down nadir texture, no horizon, no walls, no room perspective${nadirSuffix}`,
-    nadirNegative: `${baseNeg ? `${baseNeg}, ` : ""}${polarExclusions}, ceiling, chandelier, recessed lights`,
-  };
-}
-
 /**
- * Pure A55 compute spec builder for Option A 3-stage cubemap poles & legacy ERP / txt2img fallback.
- * Strictly forbids `render.width` / `render.height` on all `sdxl_inpaint` stage specs (stage 1, zenith, nadir).
+ * Pure A55 compute spec builder for V2 Human-Eye 3D Continuous 360° & legacy ERP / txt2img fallback.
+ * Strictly forbids `render.width`, `render.height`, and `render.denoise` on all `sdxl_inpaint` stage specs.
  */
 export function buildComputeSpec({
   payload = {},
@@ -121,6 +93,14 @@ export function buildComputeSpec({
     : Boolean(videoRunReady && !panoPrep?.manifest?.concept_only && hasPanoDraft && Number.isFinite(maskRatio) && maskRatio < 0.01);
 
   const panoUseCubemapPoles = Boolean(cubemapEnabled && panoUseInpaint);
+  const horizontalGapRatioRaw = Number(panoPrep?.manifest?.horizontal_stitch?.horizontal_gap_ratio);
+  const horizontalGapRatio = Number.isFinite(horizontalGapRatioRaw) ? horizontalGapRatioRaw : null;
+  const skipStage1 = Boolean(
+    panoUseCubemapPoles
+    && horizontalGapRatio !== null
+    && horizontalGapRatio === 0
+    && !isConceptOnly,
+  );
   const initialPanoBackend = panoUseInpaint
     ? SDXL_INPAINT_BACKEND
     : panoUseImg2Img
@@ -147,9 +127,9 @@ export function buildComputeSpec({
   const panoSampler = (panoUseCubemapPoles || origComfyParity) ? ORIG_COMFY_PANORAMA_RENDER.sampler_name : undefined;
   const panoScheduler = (panoUseCubemapPoles || origComfyParity) ? ORIG_COMFY_PANORAMA_RENDER.scheduler : undefined;
   const panoGrowMaskBy = panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.grow_mask_by : null;
-  const panoInpaintMode = panoUseInpaint ? "vae_encode_for_inpaint" : null;
+  const panoInpaintMode = panoUseInpaint ? (panoUseCubemapPoles ? "latent_noise_mask" : "vae_encode_for_inpaint") : null;
   const panoDenoise = panoUseCubemapPoles
-    ? 1.0
+    ? (skipStage1 ? PITCHED_VIEW_DENOISE : 1.0)
     : origComfyParity
       ? (panoUseInpaint ? ORIG_COMFY_PANORAMA_RENDER.denoise : panoUseImg2Img ? 0.72 : 1.0)
       : (panoUseInpaint ? 0.72 : 0.35);
@@ -164,20 +144,39 @@ export function buildComputeSpec({
   };
   assertInpaintRenderSpec(stage1Render);
 
-  const poleSteps = 26;
-  const poleCfg = 6.5;
   const polePrompts = buildPano360PolePrompts({
     userPrompt: payload.prompt,
     baseNegativePrompt: panoPrompts.negativePrompt,
   });
+  const pitchedCeilingPrompts = buildPano360PitchedPrompts({
+    userPrompt: payload.prompt,
+    baseNegativePrompt: panoPrompts.negativePrompt,
+    ring: "ceiling",
+  });
+  const pitchedFloorPrompts = buildPano360PitchedPrompts({
+    userPrompt: payload.prompt,
+    baseNegativePrompt: panoPrompts.negativePrompt,
+    ring: "floor",
+  });
+
   const poleRender = {
-    steps: poleSteps,
-    cfg: poleCfg,
+    steps: 26,
+    cfg: 6.5,
     sampler_name: panoSampler || ORIG_COMFY_PANORAMA_RENDER.sampler_name,
     scheduler: panoScheduler || ORIG_COMFY_PANORAMA_RENDER.scheduler,
     grow_mask_by: stage1Grow,
   };
   assertInpaintRenderSpec(poleRender);
+
+  const pitchedRender = {
+    steps: PITCHED_VIEW_STEPS,
+    cfg: PITCHED_VIEW_CFG,
+    sampler_name: panoSampler || ORIG_COMFY_PANORAMA_RENDER.sampler_name,
+    scheduler: panoScheduler || ORIG_COMFY_PANORAMA_RENDER.scheduler,
+    grow_mask_by: stage1Grow,
+    inpaint_mode: "latent_noise_mask",
+  };
+  assertInpaintRenderSpec(pitchedRender);
 
   const legacyErpRender = origComfyParity
     ? {
@@ -202,6 +201,8 @@ export function buildComputeSpec({
     panoUseInpaint,
     panoUseImg2Img,
     panoUseCubemapPoles,
+    horizontalGapRatio,
+    skipStage1,
     initialPanoBackend,
     panoPrompts,
     panoSteps,
@@ -218,6 +219,27 @@ export function buildComputeSpec({
       denoise: 1.0,
       target_width: w,
       target_height: h,
+      skipped: skipStage1,
+    },
+    pitchedCeilingSpec: {
+      mode: "sdxl_inpaint",
+      backend: SDXL_INPAINT_BACKEND,
+      render: { ...pitchedRender },
+      denoise: PITCHED_VIEW_DENOISE,
+      target_width: PITCHED_VIEW_SIZE,
+      target_height: PITCHED_VIEW_SIZE,
+      prompt: pitchedCeilingPrompts.prompt,
+      negative_prompt: pitchedCeilingPrompts.negativePrompt,
+    },
+    pitchedFloorSpec: {
+      mode: "sdxl_inpaint",
+      backend: SDXL_INPAINT_BACKEND,
+      render: { ...pitchedRender },
+      denoise: PITCHED_VIEW_DENOISE,
+      target_width: PITCHED_VIEW_SIZE,
+      target_height: PITCHED_VIEW_SIZE,
+      prompt: pitchedFloorPrompts.prompt,
+      negative_prompt: pitchedFloorPrompts.negativePrompt,
     },
     zenithSpec: {
       mode: "sdxl_inpaint",
@@ -278,188 +300,201 @@ export async function runPano360CubemapPolesPipeline({
   samplerName,
   scheduler,
   growMaskBy,
+  skipStage1 = false,
   videoCtx,
   videoAuth,
   aiTaskId,
   videoMcp,
   rootDir,
   pythonBin = "python3",
-  poleStaggerMs = 6000,
   taskStore = null,
   recordWarmSettlement = null,
 }) {
   const scriptPath = join(rootDir, "scripts", "pano360_polar_cubemap.py");
-  const runPano360Python = (args) => new Promise((resolve, reject) => {
-    const child = spawn(pythonBin, [scriptPath, ...args], {
-      cwd: rootDir,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(Object.assign(new Error("pano360_polar_cubemap timed out"), { code: "PANO360_GEOMETRY_FAILED" }));
-    }, 120000);
-    child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(Object.assign(new Error(`pano360_polar_cubemap failed: ${err?.message || "unknown error"}`), { code: "PANO360_GEOMETRY_FAILED" }));
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      if (status !== 0) {
-        reject(Object.assign(new Error(`pano360_polar_cubemap failed: ${stderr || `exit ${status}`}`), { code: "PANO360_GEOMETRY_FAILED" }));
-        return;
-      }
-      const lines = stdout.trim().split("\n").filter(Boolean);
-      try {
-        resolve(lines.length ? JSON.parse(lines[lines.length - 1]) : {});
-      } catch (parseErr) {
-        reject(Object.assign(new Error(`pano360_polar_cubemap invalid output: ${parseErr.message}`), { code: "PANO360_GEOMETRY_FAILED" }));
-      }
-    });
-  });
+  const runPy = (args) => runPano360Python({ scriptPath, args, rootDir, pythonBin });
 
   const taskDir = panoPrep.taskDir;
-  const rolledPath = join(taskDir, "erp-rolled.png");
-  const rolledMaskPath = join(taskDir, "erp-rolled-mask.png");
-  const rollManifestPath = join(taskDir, "roll-manifest.json");
-  const rollMeta = await runPano360Python([
-    "prepare-horizontal-roll",
-    "--erp", panoPrep.erpDraftPath,
-    "--seam-mask", panoPrep.maskPath,
-    ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
-    "--output", rolledPath,
-    "--mask-output", rolledMaskPath,
-    "--manifest-output", rollManifestPath,
-  ]);
-
   const baseSeed = Number.isSafeInteger(payload.seed) ? payload.seed : undefined;
-  const stage1Steps = 28;
-  const stage1Cfg = 6.5;
   const stage1Grow = Number.isInteger(Number(growMaskBy)) ? Number(growMaskBy) : 12;
-  const stage1Render = { steps: stage1Steps, cfg: stage1Cfg, sampler_name: samplerName, scheduler, grow_mask_by: stage1Grow };
-  assertInpaintRenderSpec(stage1Render);
+  const perStageTimeout = Math.max(Number(payload.exec_timeout_seconds) || 0, 900);
 
-  const stage1Rendered = await runVideoMcpImageRender({
-    videoMcp,
-    createPayload: {
-      mode: "sdxl_inpaint",
-      raw_prompt: true,
-      reference_image: `data:image/png;base64,${readFileSync(rolledPath).toString("base64")}`,
-      mask_image: `data:image/png;base64,${readFileSync(rolledMaskPath).toString("base64")}`,
-      allow_mask_resize: false,
-      grow_mask_by: stage1Grow,
-      target_width: targetWidth,
-      target_height: targetHeight,
-      free_text: panoPrompts.prompt,
-      negative_prompt: panoPrompts.negativePrompt,
-      denoise: 1.0,
-      steps: stage1Steps,
-      cfg: stage1Cfg,
-      sampler_name: samplerName,
-      scheduler,
-      render: stage1Render,
-      seed: baseSeed,
-      project_id: payload.stylematch_project_id || null,
-    },
-    videoCtx,
-    videoAuth,
-    aiTaskId,
-    execTimeoutSeconds: payload.exec_timeout_seconds,
-    taskStore,
-    recordWarmSettlement,
-  });
-  if (!stage1Rendered.ok) {
-    throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} stage 1 returned low_change`), {
-      code: "VGPUMCP_PANORAMA_LOW_CHANGE",
-      details: {
-        job_id: stage1Rendered.createdRender?.videomcp_job_id || null,
-        render_id: stage1Rendered.createdRender?.render_id || null,
-        createdRender: stage1Rendered.createdRender || null,
-      },
-    });
-  }
+  const workingErpPath = join(taskDir, "v2-working-erp.png");
+  const workingKnownMaskPath = join(taskDir, "v2-working-known.png");
+  let stage1Rendered = null;
+  let rollMeta = null;
 
-  const stage1OutPath = join(taskDir, "erp-stage1-inpainted.png");
-  writeFileSync(stage1OutPath, stage1Rendered.imgOut.bytes);
+  if (!skipStage1) {
+    const rolledPath = join(taskDir, "erp-rolled.png");
+    const rolledMaskPath = join(taskDir, "erp-rolled-mask.png");
+    const rollManifestPath = join(taskDir, "roll-manifest.json");
+    rollMeta = await runPy([
+      "prepare-horizontal-roll",
+      "--erp", panoPrep.erpDraftPath,
+      "--seam-mask", panoPrep.maskPath,
+      ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
+      "--output", rolledPath,
+      "--mask-output", rolledMaskPath,
+      "--manifest-output", rollManifestPath,
+    ]);
 
-  const unrolledPath = join(taskDir, "erp-unrolled.png");
-  const knownMaskPath = join(taskDir, "erp-known-mask.png");
-  const zenithFacePath = join(taskDir, "zenith-face.png");
-  const zenithMaskPath = join(taskDir, "zenith-mask.png");
-  const nadirFacePath = join(taskDir, "nadir-face.png");
-  const nadirMaskPath = join(taskDir, "nadir-mask.png");
-  const polesManifestPath = join(taskDir, "poles-manifest.json");
-  const polesManifest = await runPano360Python([
-    "unroll-and-extract-poles",
-    "--inpainted-erp", stage1OutPath,
-    "--draft-erp", panoPrep.erpDraftPath,
-    "--seam-mask", panoPrep.maskPath,
-    ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
-    "--rolled-mask", rolledMaskPath,
-    "--unrolled-output", unrolledPath,
-    "--known-mask-output", knownMaskPath,
-    "--zenith-face", zenithFacePath,
-    "--zenith-mask", zenithMaskPath,
-    "--nadir-face", nadirFacePath,
-    "--nadir-mask", nadirMaskPath,
-    "--manifest-output", polesManifestPath,
-    "--face-size", "1024",
-    "--face-fov", "128",
-  ]);
+    const stage1Steps = 28;
+    const stage1Cfg = 6.5;
+    const stage1Render = { steps: stage1Steps, cfg: stage1Cfg, sampler_name: samplerName, scheduler, grow_mask_by: stage1Grow };
+    assertInpaintRenderSpec(stage1Render);
 
-  const polePrompts = buildPano360PolePrompts({
-    userPrompt: payload.prompt,
-    baseNegativePrompt: panoPrompts.negativePrompt,
-  });
-  const poleSteps = 26;
-  const poleCfg = 6.5;
-  const poleSize = 1024;
-  const canInpaintZenith = Number(polesManifest.zenith_mask_coverage_ratio) >= 0.01 && Number(polesManifest.zenith_mask_coverage_ratio) <= 0.99;
-  const canInpaintNadir = Number(polesManifest.nadir_mask_coverage_ratio) >= 0.01 && Number(polesManifest.nadir_mask_coverage_ratio) <= 0.99;
-
-  let poleAborted = false;
-  const runPoleRender = async ({ facePath, maskPath, prompt, negPrompt, seedOffset, delayMs }) => {
-    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    if (poleAborted) {
-      throw Object.assign(new Error("Parallel pole render aborted after sibling failure."), { code: "PANO360_POLE_ABORTED" });
-    }
-    const poleRender = { steps: poleSteps, cfg: poleCfg, sampler_name: samplerName, scheduler, grow_mask_by: stage1Grow };
-    assertInpaintRenderSpec(poleRender);
-    const rendered = await runVideoMcpImageRender({
+    stage1Rendered = await runVideoMcpImageRender({
       videoMcp,
       createPayload: {
         mode: "sdxl_inpaint",
         raw_prompt: true,
-        reference_image: `data:image/png;base64,${readFileSync(facePath).toString("base64")}`,
-        mask_image: `data:image/png;base64,${readFileSync(maskPath).toString("base64")}`,
+        reference_image: `data:image/png;base64,${readFileSync(rolledPath).toString("base64")}`,
+        mask_image: `data:image/png;base64,${readFileSync(rolledMaskPath).toString("base64")}`,
         allow_mask_resize: false,
         grow_mask_by: stage1Grow,
-        target_width: poleSize,
-        target_height: poleSize,
-        free_text: prompt,
-        negative_prompt: negPrompt,
+        target_width: targetWidth,
+        target_height: targetHeight,
+        free_text: panoPrompts.prompt,
+        negative_prompt: panoPrompts.negativePrompt,
         denoise: 1.0,
-        steps: poleSteps,
-        cfg: poleCfg,
+        steps: stage1Steps,
+        cfg: stage1Cfg,
         sampler_name: samplerName,
         scheduler,
-        render: poleRender,
-        seed: baseSeed !== undefined ? baseSeed + seedOffset : undefined,
+        render: stage1Render,
+        seed: baseSeed,
         project_id: payload.stylematch_project_id || null,
       },
       videoCtx,
       videoAuth,
       aiTaskId,
-      execTimeoutSeconds: payload.exec_timeout_seconds,
+      execTimeoutSeconds: perStageTimeout,
       taskStore,
       recordWarmSettlement,
     });
-    if (!rendered.ok) {
-      throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} pole pass returned low_change`), {
+    if (!stage1Rendered.ok) {
+      throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} stage 1 returned low_change`), {
+        code: "VGPUMCP_PANORAMA_LOW_CHANGE",
+        details: {
+          job_id: stage1Rendered.createdRender?.videomcp_job_id || null,
+          render_id: stage1Rendered.createdRender?.render_id || null,
+          createdRender: stage1Rendered.createdRender || null,
+        },
+      });
+    }
+
+    const stage1OutPath = join(taskDir, "erp-stage1-inpainted.png");
+    writeFileSync(stage1OutPath, stage1Rendered.imgOut.bytes);
+    await runPy([
+      "unroll-and-extract-poles",
+      "--inpainted-erp", stage1OutPath,
+      "--draft-erp", panoPrep.erpDraftPath,
+      "--seam-mask", panoPrep.maskPath,
+      ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
+      "--rolled-mask", rolledMaskPath,
+      "--unrolled-output", workingErpPath,
+      "--known-mask-output", workingKnownMaskPath,
+      "--zenith-face", join(taskDir, "stage1-zenith-tmp.png"),
+      "--zenith-mask", join(taskDir, "stage1-zenith-mask-tmp.png"),
+      "--nadir-face", join(taskDir, "stage1-nadir-tmp.png"),
+      "--nadir-mask", join(taskDir, "stage1-nadir-mask-tmp.png"),
+      "--face-size", "256",
+      "--face-fov", "124",
+    ]);
+  } else {
+    copyFileSync(panoPrep.erpDraftPath, workingErpPath);
+    if (panoPrep.validMaskPath && existsSync(panoPrep.validMaskPath)) {
+      copyFileSync(panoPrep.validMaskPath, workingKnownMaskPath);
+    } else {
+      await runPy([
+        "prepare-horizontal-roll",
+        "--erp", panoPrep.erpDraftPath,
+        "--seam-mask", panoPrep.maskPath,
+        "--output", join(taskDir, "tmp-roll.png"),
+        "--mask-output", workingKnownMaskPath,
+      ]);
+      copyFileSync(panoPrep.erpDraftPath, workingErpPath);
+    }
+  }
+
+  const pitchedPrompts = {
+    ceiling: buildPano360PitchedPrompts({ userPrompt: payload.prompt, baseNegativePrompt: panoPrompts.negativePrompt, ring: "ceiling" }),
+    floor: buildPano360PitchedPrompts({ userPrompt: payload.prompt, baseNegativePrompt: panoPrompts.negativePrompt, ring: "floor" }),
+  };
+
+  const pitchedStages = [];
+  const pitchedRender = {
+    steps: PITCHED_VIEW_STEPS,
+    cfg: PITCHED_VIEW_CFG,
+    sampler_name: samplerName,
+    scheduler,
+    grow_mask_by: stage1Grow,
+    inpaint_mode: "latent_noise_mask",
+  };
+  assertInpaintRenderSpec(pitchedRender);
+
+  for (let idx = 0; idx < PITCHED_RING_SEQUENCE.length; idx += 1) {
+    const { ring, yaw, pitch, stage } = PITCHED_RING_SEQUENCE[idx];
+    const viewInPath = join(taskDir, `${stage}-in.png`);
+    const viewMaskPath = join(taskDir, `${stage}-mask.png`);
+    const viewAfterPath = join(taskDir, `${stage}-after.png`);
+    const prepView = await runPy([
+      "prepare-pitched-view",
+      "--erp", workingErpPath,
+      "--known-mask", workingKnownMaskPath,
+      "--yaw", String(yaw),
+      "--pitch", String(pitch),
+      "--fov", String(PITCHED_VIEW_FOV),
+      "--size", String(PITCHED_VIEW_SIZE),
+      "--output", viewInPath,
+      "--mask-output", viewMaskPath,
+    ]);
+
+    const cov = Number(prepView.mask_coverage_ratio);
+    if (!Number.isFinite(cov) || cov < 0.01 || cov > 0.99) {
+      pitchedStages.push({ stage, rendered: null, skipped: true, mask_coverage_ratio: cov });
+      continue;
+    }
+
+    const activePrompt = pitchedPrompts[ring];
+    const rendered = await runVideoMcpImageRender({
+      videoMcp,
+      createPayload: {
+        mode: "sdxl_inpaint",
+        raw_prompt: true,
+        reference_image: `data:image/png;base64,${readFileSync(viewInPath).toString("base64")}`,
+        mask_image: `data:image/png;base64,${readFileSync(viewMaskPath).toString("base64")}`,
+        allow_mask_resize: false,
+        grow_mask_by: stage1Grow,
+        inpaint_mode: "latent_noise_mask",
+        target_width: PITCHED_VIEW_SIZE,
+        target_height: PITCHED_VIEW_SIZE,
+        free_text: activePrompt.prompt,
+        negative_prompt: activePrompt.negativePrompt,
+        denoise: PITCHED_VIEW_DENOISE,
+        steps: PITCHED_VIEW_STEPS,
+        cfg: PITCHED_VIEW_CFG,
+        sampler_name: samplerName,
+        scheduler,
+        render: { ...pitchedRender },
+        seed: baseSeed !== undefined ? baseSeed + idx + 1 : undefined,
+        project_id: payload.stylematch_project_id || null,
+      },
+      videoCtx,
+      videoAuth,
+      aiTaskId,
+      execTimeoutSeconds: perStageTimeout,
+      taskStore,
+      recordWarmSettlement,
+    });
+
+    if (rendered.ok) {
+      writeFileSync(viewAfterPath, rendered.imgOut.bytes);
+      pitchedStages.push({ stage, rendered, skipped: false, mask_coverage_ratio: cov });
+    } else if (rendered.lowChange && idx > 0) {
+      copyFileSync(viewInPath, viewAfterPath);
+      pitchedStages.push({ stage, rendered: null, skipped: false, low_change_harmonic_kept: true, mask_coverage_ratio: cov });
+    } else {
+      throw Object.assign(new Error(`${SDXL_INPAINT_BACKEND} ${stage} returned low_change`), {
         code: "VGPUMCP_PANORAMA_LOW_CHANGE",
         details: {
           job_id: rendered.createdRender?.videomcp_job_id || null,
@@ -468,67 +503,42 @@ export async function runPano360CubemapPolesPipeline({
         },
       });
     }
-    return rendered;
-  };
 
-  const zenithPromise = canInpaintZenith
-    ? runPoleRender({
-        facePath: zenithFacePath,
-        maskPath: zenithMaskPath,
-        prompt: polePrompts.zenithPrompt,
-        negPrompt: polePrompts.zenithNegative,
-        seedOffset: 1,
-        delayMs: 0,
-      }).catch((err) => {
-        poleAborted = true;
-        throw err;
-      })
-    : Promise.resolve(null);
-  const nadirPromise = canInpaintNadir
-    ? runPoleRender({
-        facePath: nadirFacePath,
-        maskPath: nadirMaskPath,
-        prompt: polePrompts.nadirPrompt,
-        negPrompt: polePrompts.nadirNegative,
-        seedOffset: 2,
-        delayMs: canInpaintZenith ? poleStaggerMs : 0,
-      }).catch((err) => {
-        poleAborted = true;
-        throw err;
-      })
-    : Promise.resolve(null);
-
-  const [zenithRendered, nadirRendered] = await Promise.all([zenithPromise, nadirPromise]);
-
-  const zenithAfterPath = join(taskDir, "zenith-after.png");
-  const nadirAfterPath = join(taskDir, "nadir-after.png");
-  writeFileSync(zenithAfterPath, zenithRendered ? zenithRendered.imgOut.bytes : readFileSync(zenithFacePath));
-  writeFileSync(nadirAfterPath, nadirRendered ? nadirRendered.imgOut.bytes : readFileSync(nadirFacePath));
+    await runPy([
+      "merge-pitched-view",
+      "--erp", workingErpPath,
+      "--known-mask", workingKnownMaskPath,
+      "--view-after", viewAfterPath,
+      "--view-mask", viewMaskPath,
+      "--yaw", String(yaw),
+      "--pitch", String(pitch),
+      "--fov", String(PITCHED_VIEW_FOV),
+      ...(panoPrep.validMaskPath ? ["--strict-photo-mask", panoPrep.validMaskPath] : []),
+      "--output-erp", workingErpPath,
+      "--output-known-mask", workingKnownMaskPath,
+    ]);
+  }
 
   const finalPanoPath = join(taskDir, "final-erp.png");
   const metricsPath = join(taskDir, "compose-metrics.json");
-  const metrics = await runPano360Python([
-    "compose-poles",
-    "--unrolled-erp", unrolledPath,
-    "--zenith-after", zenithAfterPath,
-    "--nadir-after", nadirAfterPath,
-    "--known-mask", knownMaskPath,
+  const metrics = await runPy([
+    "close-polar-caps",
+    "--erp", workingErpPath,
+    "--known-mask", workingKnownMaskPath,
     ...(panoPrep.validMaskPath ? ["--valid-mask", panoPrep.validMaskPath] : []),
     "--seam-mask", panoPrep.maskPath,
     "--draft-erp", panoPrep.erpDraftPath,
     "--output", finalPanoPath,
     "--metrics-output", metricsPath,
-    "--face-fov", "128",
   ]);
 
   return {
     bytes: readFileSync(finalPanoPath),
     metrics,
     rollMeta,
-    polesManifest,
+    skipStage1,
     stage1Rendered,
-    zenithRendered,
-    nadirRendered,
+    pitchedStages,
   };
 }
 
@@ -585,33 +595,37 @@ export function createPano360CubemapPipeline({
             samplerName: spec.panoSampler,
             scheduler: spec.panoScheduler,
             growMaskBy: spec.panoGrowMaskBy,
+            skipStage1: spec.skipStage1,
             videoCtx,
             videoAuth,
             aiTaskId,
             videoMcp,
             rootDir,
             pythonBin,
-            poleStaggerMs,
             taskStore,
             recordWarmSettlement,
           });
-          const primaryStage = cubemapResult.stage1Rendered;
+          const allRendered = [
+            cubemapResult.stage1Rendered,
+            ...cubemapResult.pitchedStages.map((s) => s.rendered),
+          ].filter(Boolean);
+          const primaryStage = allRendered[0] || null;
           rawGeneratedBytes = cubemapResult.bytes;
           usedBackend = spec.initialPanoBackend;
-          jobId = primaryStage.createdRender.videomcp_job_id || primaryStage.createdRender.render_id;
-          renderJobId = primaryStage.createdRender.render_id || null;
-          const extracted = extractVideoRenderMeta(primaryStage.renderStat, primaryStage.createdRender);
-          colabAccount = extracted.account_label;
-          accountLabel = extracted.account_label;
-          accountId = extracted.account;
-          suppliedAccounts = extracted.supplied_accounts;
-          rotation = extracted.rotation;
-          gpuHardware = extracted.gpu_hardware;
-          warmMeta = extracted.warm || {};
-          const stageUnits = [cubemapResult.stage1Rendered, cubemapResult.zenithRendered, cubemapResult.nadirRendered]
-            .filter(Boolean)
-            .reduce((sum, r) => sum + (Number(r.renderStat?.actual_cost_units) || 0), 0);
-          receipt = { compute_units: stageUnits, ...(primaryStage.renderStat.backend?.data?.result || {}) };
+          if (primaryStage) {
+            jobId = primaryStage.createdRender.videomcp_job_id || primaryStage.createdRender.render_id;
+            renderJobId = primaryStage.createdRender.render_id || null;
+            const extracted = extractVideoRenderMeta(primaryStage.renderStat, primaryStage.createdRender);
+            colabAccount = extracted.account_label;
+            accountLabel = extracted.account_label;
+            accountId = extracted.account;
+            suppliedAccounts = extracted.supplied_accounts;
+            rotation = extracted.rotation;
+            gpuHardware = extracted.gpu_hardware;
+            warmMeta = extracted.warm || {};
+            const stageUnits = allRendered.reduce((sum, r) => sum + (Number(r.renderStat?.actual_cost_units) || 0), 0);
+            receipt = { compute_units: stageUnits, ...(primaryStage.renderStat.backend?.data?.result || {}) };
+          }
         } catch (panoCubemapErr) {
           if (
             !origComfyParity &&
@@ -753,13 +767,11 @@ export function createPano360CubemapPipeline({
         expectedHeight: spec.targetHeight,
         outputType: "equirectangular_2_1",
       });
-      const stageWarmEntry = (stageRendered) => {
-        if (!stageRendered) return {};
-        return extractVideoRenderMeta(stageRendered.renderStat, stageRendered.createdRender).warm || {};
-      };
       const cubemapMeta = cubemapResult
         ? {
-            pano360_mode: "cubemap_poles_v1",
+            pano360_mode: "human_eye_pitched_v2",
+            stage1_skipped: Boolean(cubemapResult.skipStage1),
+            horizontal_gap_ratio: spec.horizontalGapRatio,
             y0_std: cubemapResult.metrics.y0_std,
             y_last_std: cubemapResult.metrics.y_last_std,
             wrap_seam_mae: cubemapResult.metrics.wrap_seam_mae,
@@ -768,28 +780,16 @@ export function createPano360CubemapPipeline({
             wrap_ratio: cubemapResult.metrics.wrap_ratio,
             pano360_metrics: cubemapResult.metrics,
             stage_renders: [
-              {
-                stage: "horizontal_roll",
-                render_id: cubemapResult.stage1Rendered?.createdRender?.render_id || null,
-                job_id: cubemapResult.stage1Rendered?.createdRender?.videomcp_job_id || null,
-                ...stageWarmEntry(cubemapResult.stage1Rendered),
-              },
-              ...(cubemapResult.zenithRendered
-                ? [{
-                    stage: "zenith_pole",
-                    render_id: cubemapResult.zenithRendered.createdRender?.render_id || null,
-                    job_id: cubemapResult.zenithRendered.createdRender?.videomcp_job_id || null,
-                    ...stageWarmEntry(cubemapResult.zenithRendered),
-                  }]
-                : []),
-              ...(cubemapResult.nadirRendered
-                ? [{
-                    stage: "nadir_pole",
-                    render_id: cubemapResult.nadirRendered.createdRender?.render_id || null,
-                    job_id: cubemapResult.nadirRendered.createdRender?.videomcp_job_id || null,
-                    ...stageWarmEntry(cubemapResult.nadirRendered),
-                  }]
-                : []),
+              ...(cubemapResult.stage1Rendered
+                ? [buildStageWarmEntry("horizontal_roll", cubemapResult.stage1Rendered)]
+                : [{ stage: "horizontal_roll", skipped: true }]),
+              ...cubemapResult.pitchedStages.map((s) =>
+                buildStageWarmEntry(s.stage, s.rendered, {
+                  ...(s.skipped ? { skipped: true } : {}),
+                  ...(s.low_change_harmonic_kept ? { low_change_harmonic_kept: true } : {}),
+                  mask_coverage_ratio: s.mask_coverage_ratio,
+                }),
+              ),
             ],
           }
         : { pano360_mode: "legacy_erp_v1" };

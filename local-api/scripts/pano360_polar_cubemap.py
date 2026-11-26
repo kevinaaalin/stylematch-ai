@@ -13,10 +13,21 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pano360_v2_helpers import (  # noqa: E402
+    circular_gaussian_float32,
+    extend_projection_outside_mask,
+    fast_circular_dilate_bool,
+    harmonic_inpaint_init,
+    laplacian_multiband_blend,
+    unclamped_color_match_erp,
+)
 
 _RESAMPLING = getattr(Image, "Resampling", Image)
 _RESAMPLE_LANCZOS = _RESAMPLING.LANCZOS
@@ -62,25 +73,15 @@ def _circular_gaussian_blur_2d(arr: np.ndarray, radius: float) -> np.ndarray:
 
 
 def _circular_erode_bool(mask: np.ndarray, radius_px: int) -> np.ndarray:
-    """Binary erosion with circular horizontal wrap using PIL MinFilter."""
+    """Binary erosion with circular horizontal wrap."""
     if radius_px <= 0:
         return mask.copy()
-    h, w = mask.shape
-    tiled = np.concatenate([mask, mask, mask], axis=1)
-    pil_img = Image.fromarray(np.where(tiled, 255, 0).astype(np.uint8), mode="L")
-    eroded = pil_img.filter(ImageFilter.MinFilter(size=2 * radius_px + 1))
-    return (np.asarray(eroded, dtype=np.uint8)[:, w : 2 * w] >= 128)
+    return ~fast_circular_dilate_bool(~mask, radius_px)
 
 
 def _circular_dilate_bool(mask: np.ndarray, radius_px: int) -> np.ndarray:
-    """Binary dilation with circular horizontal wrap using PIL MaxFilter."""
-    if radius_px <= 0:
-        return mask.copy()
-    h, w = mask.shape
-    tiled = np.concatenate([mask, mask, mask], axis=1)
-    pil_img = Image.fromarray(np.where(tiled, 255, 0).astype(np.uint8), mode="L")
-    dilated = pil_img.filter(ImageFilter.MaxFilter(size=2 * radius_px + 1))
-    return (np.asarray(dilated, dtype=np.uint8)[:, w : 2 * w] >= 128)
+    """Binary dilation with circular horizontal wrap."""
+    return fast_circular_dilate_bool(mask, radius_px)
 
 
 def _bilinear_sample_periodic_x(image: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -690,7 +691,7 @@ def compose_poles(
         # Shift by +128 before uint8 Gaussian blur, then subtract 128
         bias_shifted = np.clip(bias_2d + 128.0, 0.0, 255.0)
         bias_smooth = _circular_gaussian_blur_2d(bias_shifted, radius=max(16.0, w / 24.0))[1] - 128.0
-        bias_smooth = np.clip(bias_smooth, -32.0, 32.0)
+        # Allow full unclamped smooth color alignment across overlap collar
         if is_zenith:
             decay = np.clip(y_idx / np.maximum(top_known[None, :].astype(np.float32), 1.0), 0.0, 1.0)
         else:
@@ -779,8 +780,305 @@ def compose_poles(
     return metrics
 
 
+def project_erp_to_pitched_view(
+    erp_rgb: np.ndarray,
+    known_mask: np.ndarray,
+    yaw_deg: float,
+    pitch_deg: float,
+    fov_deg: float = 92.0,
+    face_size: int = 1024,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project ERP + known_mask onto a pitched human-eye rectilinear camera frame."""
+    h, w = erp_rgb.shape[:2]
+    px = np.arange(face_size, dtype=np.float32)
+    gx, gy = np.meshgrid(px, px)
+    ndc_x = ((gx + 0.5) / face_size) * 2.0 - 1.0
+    ndc_y = 1.0 - ((gy + 0.5) / face_size) * 2.0
+    tan_half = math.tan(math.radians(fov_deg) * 0.5)
+
+    cx = ndc_x * tan_half
+    cy = ndc_y * tan_half
+    cz = np.ones_like(cx)
+    norm = np.sqrt(cx * cx + cy * cy + cz * cz)
+    cx /= norm
+    cy /= norm
+    cz /= norm
+
+    pr = math.radians(pitch_deg)
+    cp, sp = math.cos(pr), math.sin(pr)
+    x1 = cx
+    y1 = cy * cp + cz * sp
+    z1 = -cy * sp + cz * cp
+
+    yr = math.radians(yaw_deg)
+    cyw, syw = math.cos(yr), math.sin(yr)
+    wx = x1 * cyw + z1 * syw
+    wy = y1
+    wz = -x1 * syw + z1 * cyw
+
+    lon = np.arctan2(wx, wz)
+    lat = np.arcsin(np.clip(wy, -1.0, 1.0))
+    u = ((0.5 + lon / (2.0 * math.pi)) * w - 0.5) % w
+    v = np.clip((0.5 - lat / math.pi) * h - 0.5, 0.0, float(h - 1))
+
+    face_rgb = _bilinear_sample_periodic_x(erp_rgb, u, v)
+    face_known = _bilinear_sample_periodic_x(known_mask.astype(np.float32), u, v) >= 0.5
+    return face_rgb, face_known
+
+
+def _inverse_project_pitched_view(
+    erp_hw: tuple[int, int],
+    view_rgb: np.ndarray,
+    yaw_deg: float,
+    pitch_deg: float,
+    fov_deg: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Inverse-project a square rectilinear view onto 2:1 ERP coordinates."""
+    h, w = erp_hw
+    s = view_rgb.shape[0]
+    xs = (np.arange(w, dtype=np.float32) + 0.5) / w
+    ys = (np.arange(h, dtype=np.float32) + 0.5) / h
+    lon, lat = np.meshgrid((xs - 0.5) * (2.0 * math.pi), (0.5 - ys) * math.pi)
+    cos_lat = np.cos(lat)
+    wx = cos_lat * np.sin(lon)
+    wy = np.sin(lat)
+    wz = cos_lat * np.cos(lon)
+
+    yr = math.radians(yaw_deg)
+    cyw, syw = math.cos(yr), math.sin(yr)
+    x1 = wx * cyw - wz * syw
+    y1 = wy
+    z1 = wx * syw + wz * cyw
+
+    pr = math.radians(pitch_deg)
+    cp, sp = math.cos(pr), math.sin(pr)
+    cx = x1
+    cy = y1 * cp - z1 * sp
+    cz = y1 * sp + z1 * cp
+
+    tan_half = math.tan(math.radians(fov_deg) * 0.5)
+    safe_cz = np.maximum(cz, 1e-6)
+    ndc_x = (cx / safe_cz) / tan_half
+    ndc_y = (cy / safe_cz) / tan_half
+    inside = (cz > 0.0) & (np.abs(ndc_x) <= 1.0) & (np.abs(ndc_y) <= 1.0)
+
+    fx = (ndc_x + 1.0) * 0.5 * s - 0.5
+    fy = (1.0 - ndc_y) * 0.5 * s - 0.5
+    proj_rgb = _bilinear_sample_clamped(view_rgb, fx, fy)
+    return proj_rgb, inside, ndc_x, ndc_y
+
+
+def prepare_pitched_view(
+    erp_path: Path,
+    known_mask_path: Path,
+    yaw_deg: float,
+    pitch_deg: float,
+    output_path: Path,
+    mask_output_path: Path,
+    manifest_output_path: Path | None = None,
+    fov_deg: float = 92.0,
+    face_size: int = 1024,
+    erode_px: int = 3,
+) -> dict:
+    """V2: Project a progressive human-eye pitched view and fill masked pixels harmonically."""
+    erp_rgb = _load_rgb(erp_path)
+    h, w = erp_rgb.shape[:2]
+    known_mask = _load_mask(known_mask_path, (h, w))
+
+    face_rgb, face_known = project_erp_to_pitched_view(
+        erp_rgb, known_mask, yaw_deg=yaw_deg, pitch_deg=pitch_deg, fov_deg=fov_deg, face_size=face_size,
+    )
+    if erode_px > 0 and face_known.any() and (~face_known).any():
+        pil_k = Image.fromarray(np.where(face_known, 255, 0).astype(np.uint8), mode="L")
+        face_known_eroded = np.asarray(pil_k.filter(ImageFilter.MinFilter(2 * erode_px + 1)), dtype=np.uint8) >= 128
+        if face_known_eroded.any():
+            face_known = face_known_eroded
+
+    face_init = harmonic_inpaint_init(face_rgb, face_known)
+    inpaint_mask = ~face_known
+
+    _save_rgb(output_path, face_init)
+    _save_mask(mask_output_path, inpaint_mask)
+
+    info = {
+        "stage": "prepare_pitched_view",
+        "yaw_deg": yaw_deg,
+        "pitch_deg": pitch_deg,
+        "fov_deg": fov_deg,
+        "face_size": face_size,
+        "mask_coverage_ratio": round(float(inpaint_mask.mean()), 6),
+        "output_path": str(output_path),
+        "mask_output_path": str(mask_output_path),
+    }
+    if manifest_output_path is not None:
+        manifest_output_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_output_path.write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
+    return info
+
+
+def merge_pitched_view(
+    erp_path: Path,
+    known_mask_path: Path,
+    view_after_path: Path,
+    yaw_deg: float,
+    pitch_deg: float,
+    output_erp_path: Path,
+    output_known_mask_path: Path,
+    view_mask_path: Path | None = None,
+    strict_photo_mask_path: Path | None = None,
+    manifest_output_path: Path | None = None,
+    fov_deg: float = 92.0,
+) -> dict:
+    """V2: Unclamped color alignment + 5-level Laplacian multiband merge for one pitched view."""
+    erp_rgb = _load_rgb(erp_path)
+    h, w = erp_rgb.shape[:2]
+    known_mask = _load_mask(known_mask_path, (h, w))
+    view_rgb = _load_rgb(view_after_path)
+    if view_rgb.shape[0] != view_rgb.shape[1]:
+        sz = min(view_rgb.shape[0], view_rgb.shape[1])
+        view_rgb = np.asarray(Image.fromarray(view_rgb.astype(np.uint8)).resize((sz, sz), _RESAMPLE_LANCZOS), dtype=np.float32)
+
+    proj_rgb, inside, ndc_x, ndc_y = _inverse_project_pitched_view((h, w), view_rgb, yaw_deg, pitch_deg, fov_deg)
+    inpaint_mask_erp = None
+    if view_mask_path is not None and view_mask_path.is_file():
+        vm_arr = _load_mask(view_mask_path, (view_rgb.shape[0], view_rgb.shape[1])).astype(np.float32)
+        vm_proj, _, _, _ = _inverse_project_pitched_view((h, w), vm_arr[..., None].repeat(3, axis=2), yaw_deg, pitch_deg, fov_deg)
+        inpaint_mask_erp = inside & (vm_proj[..., 0] >= 0.5)
+
+    proj_aligned = unclamped_color_match_erp(erp_rgb, proj_rgb, inside, known_mask, inpaint_mask_erp=inpaint_mask_erp)
+    proj_ext = extend_projection_outside_mask(proj_aligned, inside)
+
+    edge_margin = 1.0 - np.maximum(np.abs(ndc_x), np.abs(ndc_y))
+    frame_taper = np.clip(edge_margin / 0.16, 0.0, 1.0)
+    frame_taper = 0.5 * (1.0 - np.cos(math.pi * frame_taper))
+
+    unknown = ~known_mask
+    unknown_dilated = _circular_dilate_bool(unknown, radius_px=max(12, round(w * 0.012)))
+    collar_weight = circular_gaussian_float32(unknown_dilated.astype(np.float32), sigma=max(10.0, w * 0.009))
+    collar_weight = np.clip(collar_weight * 1.45, 0.0, 1.0)
+
+    # Inside ~known_mask, fill 100% cleanly (never blend against un-inpainted void/streaks);
+    # across known_mask, feather smoothly over collar_weight * frame_taper.
+    alpha = np.where(inside, np.where(unknown, 1.0, collar_weight * frame_taper), 0.0).astype(np.float32)
+
+    strict_deep = None
+    if strict_photo_mask_path is not None and strict_photo_mask_path.is_file():
+        strict_photo = _load_mask(strict_photo_mask_path, (h, w))
+        strict_core = _circular_erode_bool(strict_photo, radius_px=max(8, round(w * 0.008)))
+        strict_deep = _circular_erode_bool(strict_photo, radius_px=max(14, round(w * 0.012)))
+        alpha = np.where(strict_core, 0.0, alpha)
+
+    blended = laplacian_multiband_blend(erp_rgb, proj_ext, alpha, levels=5)
+    if strict_deep is not None and strict_deep.any():
+        blended[strict_deep] = erp_rgb[strict_deep]
+
+    new_known = known_mask | (inside & (edge_margin >= 0.02))
+    _save_rgb(output_erp_path, blended)
+    _save_mask(output_known_mask_path, new_known)
+
+    info = {
+        "stage": "merge_pitched_view",
+        "yaw_deg": yaw_deg,
+        "pitch_deg": pitch_deg,
+        "fov_deg": fov_deg,
+        "known_coverage_before": round(float(known_mask.mean()), 6),
+        "known_coverage_after": round(float(new_known.mean()), 6),
+        "output_erp_path": str(output_erp_path),
+        "output_known_mask_path": str(output_known_mask_path),
+    }
+    if manifest_output_path is not None:
+        manifest_output_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_output_path.write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
+    return info
+
+
+def close_polar_caps(
+    erp_path: Path,
+    known_mask_path: Path,
+    output_path: Path,
+    metrics_output_path: Path | None = None,
+    valid_mask_path: Path | None = None,
+    seam_mask_path: Path | None = None,
+    draft_erp_path: Path | None = None,
+    cap_fov: float = 48.0,
+    cap_size: int = 512,
+) -> dict:
+    """V2: Close any tiny residual zenith/nadir polar pinholes harmonically + wrap polish + preserve strict photos."""
+    cur_rgb = _load_rgb(erp_path)
+    h, w = cur_rgb.shape[:2]
+    known_mask = _load_mask(known_mask_path, (h, w))
+    remaining_before = float((~known_mask).mean())
+
+    for pole, pitch_deg in (("zenith", 90.0), ("nadir", -90.0)):
+        pole_rgb, pole_known = project_erp_to_pitched_view(
+            cur_rgb, known_mask, yaw_deg=0.0, pitch_deg=pitch_deg, fov_deg=cap_fov, face_size=cap_size,
+        )
+        if (~pole_known).any():
+            filled_pole = harmonic_inpaint_init(pole_rgb, pole_known)
+            proj_rgb, inside, ndc_x, ndc_y = _inverse_project_pitched_view((h, w), filled_pole, 0.0, pitch_deg, cap_fov)
+            proj_ext = extend_projection_outside_mask(proj_rgb, inside)
+            edge_margin = 1.0 - np.maximum(np.abs(ndc_x), np.abs(ndc_y))
+            frame_taper = np.clip(edge_margin / 0.18, 0.0, 1.0)
+            frame_taper = 0.5 * (1.0 - np.cos(math.pi * frame_taper))
+            unknown = ~known_mask
+            unk_dil = _circular_dilate_bool(unknown, radius_px=max(6, round(w * 0.005)))
+            collar = circular_gaussian_float32(unk_dil.astype(np.float32), sigma=max(4.0, w * 0.004))
+            collar = np.clip(collar * 1.35, 0.0, 1.0)
+            alpha = np.where(inside, np.where(unknown, 1.0, collar * frame_taper), 0.0).astype(np.float32)
+            cur_rgb = laplacian_multiband_blend(cur_rgb, proj_ext, alpha, levels=5)
+            known_mask = known_mask | inside
+
+    strict_known = None
+    if valid_mask_path is not None and valid_mask_path.is_file():
+        valid = _load_mask(valid_mask_path, (h, w))
+        if seam_mask_path is not None and seam_mask_path.is_file():
+            seam = _load_mask(seam_mask_path, (h, w))
+            strict_known = valid & (~seam)
+        else:
+            strict_known = valid
+    else:
+        strict_known = known_mask
+
+    if draft_erp_path is not None and draft_erp_path.is_file() and strict_known is not None and strict_known.any():
+        draft_rgb = _load_rgb(draft_erp_path)
+        eroded_keep = _circular_erode_bool(strict_known, radius_px=max(6, round(w * 0.005)))
+        keep_wt = circular_gaussian_float32(eroded_keep.astype(np.float32), sigma=max(4.0, w * 0.003))
+        keep_wt = np.where(strict_known, np.clip(keep_wt, 0.0, 1.0), 0.0)[..., None]
+        cur_rgb = cur_rgb * (1.0 - keep_wt) + draft_rgb * keep_wt
+
+    polish_half = min(4, w // 8)
+    if polish_half > 0:
+        left_orig = cur_rgb[:, :polish_half, :].copy()
+        right_orig = cur_rgb[:, w - polish_half :, :].copy()
+        for k in range(polish_half):
+            alpha_p = 0.5 + 0.5 * math.sin((k / float(polish_half)) * (math.pi * 0.5))
+            rk = polish_half - 1 - k
+            r_col = w - 1 - k
+            can_polish = (~strict_known[:, k]) & (~strict_known[:, r_col])
+            if can_polish.any():
+                l_blended = left_orig[:, k, :] * alpha_p + right_orig[:, rk, :] * (1.0 - alpha_p)
+                r_blended = right_orig[:, rk, :] * alpha_p + left_orig[:, k, :] * (1.0 - alpha_p)
+                cur_rgb[can_polish, k, :] = l_blended[can_polish]
+                cur_rgb[can_polish, r_col, :] = r_blended[can_polish]
+
+    final_u8 = np.clip(np.rint(cur_rgb), 0, 255).astype(np.uint8)
+    _save_rgb(output_path, final_u8)
+
+    draft_rgb_eval = _load_rgb(draft_erp_path) if (draft_erp_path is not None and draft_erp_path.is_file()) else None
+    metrics = compute_erp_metrics(final_u8, draft_rgb=draft_rgb_eval, strict_known=strict_known)
+    metrics["stage"] = "close_polar_caps"
+    metrics["cap_fov_degrees"] = cap_fov
+    metrics["remaining_unknown_before"] = round(remaining_before, 6)
+    metrics["output_path"] = str(output_path)
+
+    if metrics_output_path is not None:
+        metrics_output_path.parent.mkdir(parents=True, exist_ok=True)
+        metrics_output_path.write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
+    return metrics
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Option A 360° ERP horizontal-roll + cubemap pole pipeline.")
+    parser = argparse.ArgumentParser(description="Option A 360° ERP horizontal-roll + human-eye pitched V2 pipeline.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p1 = sub.add_parser("prepare-horizontal-roll")
@@ -820,6 +1118,42 @@ def parse_args() -> argparse.Namespace:
     p3.add_argument("--output", type=Path, required=True)
     p3.add_argument("--metrics-output", type=Path)
     p3.add_argument("--face-fov", type=float, default=124.0)
+
+    p4 = sub.add_parser("prepare-pitched-view")
+    p4.add_argument("--erp", type=Path, required=True)
+    p4.add_argument("--known-mask", type=Path, required=True)
+    p4.add_argument("--yaw", type=float, required=True)
+    p4.add_argument("--pitch", type=float, required=True)
+    p4.add_argument("--fov", type=float, default=92.0)
+    p4.add_argument("--size", type=int, default=1024)
+    p4.add_argument("--erode-px", type=int, default=3)
+    p4.add_argument("--output", type=Path, required=True)
+    p4.add_argument("--mask-output", type=Path, required=True)
+    p4.add_argument("--manifest-output", type=Path)
+
+    p5 = sub.add_parser("merge-pitched-view")
+    p5.add_argument("--erp", type=Path, required=True)
+    p5.add_argument("--known-mask", type=Path, required=True)
+    p5.add_argument("--view-after", type=Path, required=True)
+    p5.add_argument("--view-mask", type=Path)
+    p5.add_argument("--yaw", type=float, required=True)
+    p5.add_argument("--pitch", type=float, required=True)
+    p5.add_argument("--fov", type=float, default=92.0)
+    p5.add_argument("--strict-photo-mask", type=Path)
+    p5.add_argument("--output-erp", type=Path, required=True)
+    p5.add_argument("--output-known-mask", type=Path, required=True)
+    p5.add_argument("--manifest-output", type=Path)
+
+    p6 = sub.add_parser("close-polar-caps")
+    p6.add_argument("--erp", type=Path, required=True)
+    p6.add_argument("--known-mask", type=Path, required=True)
+    p6.add_argument("--valid-mask", type=Path)
+    p6.add_argument("--seam-mask", type=Path)
+    p6.add_argument("--draft-erp", type=Path)
+    p6.add_argument("--output", type=Path, required=True)
+    p6.add_argument("--metrics-output", type=Path)
+    p6.add_argument("--cap-fov", type=float, default=48.0)
+    p6.add_argument("--cap-size", type=int, default=512)
 
     return parser.parse_args()
 
@@ -866,6 +1200,45 @@ def main() -> None:
             seam_mask_path=args.seam_mask.resolve() if args.seam_mask else None,
             draft_erp_path=args.draft_erp.resolve() if args.draft_erp else None,
             face_fov=args.face_fov,
+        )
+    elif args.command == "prepare-pitched-view":
+        res = prepare_pitched_view(
+            erp_path=args.erp.resolve(),
+            known_mask_path=args.known_mask.resolve(),
+            yaw_deg=args.yaw,
+            pitch_deg=args.pitch,
+            fov_deg=args.fov,
+            face_size=args.size,
+            erode_px=args.erode_px,
+            output_path=args.output.resolve(),
+            mask_output_path=args.mask_output.resolve(),
+            manifest_output_path=args.manifest_output.resolve() if args.manifest_output else None,
+        )
+    elif args.command == "merge-pitched-view":
+        res = merge_pitched_view(
+            erp_path=args.erp.resolve(),
+            known_mask_path=args.known_mask.resolve(),
+            view_after_path=args.view_after.resolve(),
+            view_mask_path=args.view_mask.resolve() if args.view_mask else None,
+            yaw_deg=args.yaw,
+            pitch_deg=args.pitch,
+            fov_deg=args.fov,
+            strict_photo_mask_path=args.strict_photo_mask.resolve() if args.strict_photo_mask else None,
+            output_erp_path=args.output_erp.resolve(),
+            output_known_mask_path=args.output_known_mask.resolve(),
+            manifest_output_path=args.manifest_output.resolve() if args.manifest_output else None,
+        )
+    elif args.command == "close-polar-caps":
+        res = close_polar_caps(
+            erp_path=args.erp.resolve(),
+            known_mask_path=args.known_mask.resolve(),
+            valid_mask_path=args.valid_mask.resolve() if args.valid_mask else None,
+            seam_mask_path=args.seam_mask.resolve() if args.seam_mask else None,
+            draft_erp_path=args.draft_erp.resolve() if args.draft_erp else None,
+            output_path=args.output.resolve(),
+            metrics_output_path=args.metrics_output.resolve() if args.metrics_output else None,
+            cap_fov=args.cap_fov,
+            cap_size=args.cap_size,
         )
     else:
         raise ValueError(f"Unknown command: {args.command}")

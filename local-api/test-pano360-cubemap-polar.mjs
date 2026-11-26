@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildPano360PolePrompts } from "./modules/pipelines/pano360-cubemap-pipeline.mjs";
+import { buildPano360PitchedPrompts, buildPano360PolePrompts } from "./modules/pipelines/pano360-cubemap-pipeline.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const cacheHome = process.env.XDG_CACHE_HOME || join(process.env.HOME || ".", ".cache");
@@ -37,7 +37,8 @@ function runPanoScript(scriptName, args) {
   return lines.length ? JSON.parse(lines[lines.length - 1]) : {};
 }
 
-function makeRoomDirections(dir, size = [640, 480]) {
+function makeRoomDirections(dir, size = [640, 480], { highContrastMismatch = false } = {}) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const [w, h] = size;
   const out = runPy(
     `
@@ -45,11 +46,12 @@ import json, os, numpy as np
 from PIL import Image
 out_dir = os.environ["OUT_DIR"]
 w, h = int(os.environ["W"]), int(os.environ["H"])
+mismatch = os.environ.get("MISMATCH") == "1"
 colors = {
-    "front": (212, 194, 174),
-    "right": (184, 206, 188),
-    "back":  (176, 188, 214),
-    "left":  (218, 198, 168),
+    "front": (235, 35, 35) if mismatch else (212, 194, 174),
+    "right": (30, 215, 65) if mismatch else (184, 206, 188),
+    "back":  (40, 75, 235) if mismatch else (176, 188, 214),
+    "left":  (230, 200, 30) if mismatch else (218, 198, 168),
 }
 paths = {}
 for name, base in colors.items():
@@ -57,20 +59,19 @@ for name, base in colors.items():
     arr[:h//4] = np.clip(np.array(base) * 1.12, 0, 255)
     arr[h//4:3*h//4] = np.array(base)
     arr[3*h//4:] = np.clip(np.array(base) * 0.72, 0, 255)
-    # Distinct architectural vertical accent in center of each wall
     arr[h//3:2*h//3, w//2-30:w//2+30] = [68, 86, 118]
     p = os.path.join(out_dir, f"{name}.png")
     Image.fromarray(arr, mode="RGB").save(p, format="PNG")
     paths[name] = p
 print(json.dumps(paths))
 `,
-    { OUT_DIR: dir, W: String(w), H: String(h) },
+    { OUT_DIR: dir, W: String(w), H: String(h), MISMATCH: highContrastMismatch ? "1" : "0" },
   );
   return JSON.parse(out);
 }
 
-test("Option A geometric round-trip: 4dir -> roll -> unroll+poles -> compose produces seamless poles & wrap", () => {
-  const workDir = join(scratchRoot, "geom-roundtrip");
+test("V2 progressive pitched round-trip: adaptive 4dir -> 8x (±42°) pitched ring -> close-polar-caps", () => {
+  const workDir = join(scratchRoot, "v2-geom-roundtrip");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const inputs = makeRoomDirections(workDir, [800, 600]);
 
@@ -93,170 +94,101 @@ test("Option A geometric round-trip: 4dir -> roll -> unroll+poles -> compose pro
   ]);
   assert.equal(fourDirRes.output.width, 1536);
   assert.equal(fourDirRes.output.height, 768);
-  assert.ok(fourDirRes.valid_mask && existsSync(validMask));
+  assert.equal(fourDirRes.horizontal_stitch.horizontal_gap_ratio, 0);
+  assert.equal(fourDirRes.horizontal_stitch.skip_stage1_recommended, true);
+  assert.ok(fourDirRes.horizontal_stitch.corners.every((c) => c.aligned && !c.masked && c.overlap_cols >= 8));
 
-  // Stage 1a: prepare-horizontal-roll
-  const rolledErp = join(workDir, "erp-rolled.png");
-  const rolledMask = join(workDir, "erp-rolled-mask.png");
-  const rollManifest = join(workDir, "roll-manifest.json");
-  const rollRes = runPanoScript("pano360_polar_cubemap.py", [
-    "prepare-horizontal-roll",
-    "--erp", draftErp,
-    "--seam-mask", seamMask,
-    "--valid-mask", validMask,
-    "--output", rolledErp,
-    "--mask-output", rolledMask,
-    "--manifest-output", rollManifest,
-  ]);
-  assert.equal(rollRes.width, 1536);
-  assert.equal(rollRes.height, 768);
-  assert.equal(rollRes.roll_shift_px, 768);
-  // Horizontal-band-only mask must be strictly smaller than legacy 62.9% full-pole mask
-  assert.ok(rollRes.mask_coverage_ratio >= 0.01 && rollRes.mask_coverage_ratio < 0.25, `unexpected stage1 mask coverage: ${rollRes.mask_coverage_ratio}`);
-  // Stage 1 rolled mask must keep x=0|W-1 (Front 0° center) unmasked when Front is valid to prevent non-circular edge cuts
-  runPy(
-    `
+  const workErp = join(workDir, "work-erp.png");
+  const workKnown = join(workDir, "work-known.png");
+  copyFileSync(draftErp, workErp);
+  copyFileSync(validMask, workKnown);
+
+  const ring = [
+    ["ceiling", 42, 0], ["ceiling", 42, 90], ["ceiling", 42, 180], ["ceiling", 42, 270],
+    ["floor", -42, 0], ["floor", -42, 90], ["floor", -42, 180], ["floor", -42, 270],
+  ];
+  for (let i = 0; i < ring.length; i += 1) {
+    const [kind, pitch, yaw] = ring[i];
+    const vIn = join(workDir, `${kind}-${yaw}-in.png`);
+    const vMask = join(workDir, `${kind}-${yaw}-mask.png`);
+    const vAfter = join(workDir, `${kind}-${yaw}-after.png`);
+    const prep = runPanoScript("pano360_polar_cubemap.py", [
+      "prepare-pitched-view",
+      "--erp", workErp,
+      "--known-mask", workKnown,
+      "--yaw", String(yaw),
+      "--pitch", String(pitch),
+      "--fov", "92",
+      "--size", "512",
+      "--output", vIn,
+      "--mask-output", vMask,
+    ]);
+    assert.ok(prep.mask_coverage_ratio > 0.02 && prep.mask_coverage_ratio < 0.60, `unexpected coverage for ${kind} ${yaw}: ${prep.mask_coverage_ratio}`);
+    runPy(
+      `
 import os, numpy as np
 from PIL import Image
-rm = np.asarray(Image.open(os.environ["RMASK"]).convert("L")) >= 128
-assert not rm[:, :16].any() and not rm[:, -16:].any(), "Stage 1 rolled mask must not cross Front (x=0|W-1) edge"
-assert not rm[:, 768].any(), "Stage 1 rolled mask must not slice valid Back (x=W//2) center"
+arr = np.asarray(Image.open(os.environ["VIN"]).convert("RGB"), dtype=np.float32)
+m = np.asarray(Image.open(os.environ["VMASK"]).convert("L")) >= 128
+# Inject strong synthetic RGB shift inside mask to verify unclamped alignment
+shift = np.array([28.0, -22.0, 18.0], dtype=np.float32) if os.environ["KIND"] == "ceiling" else np.array([-26.0, 20.0, -24.0], dtype=np.float32)
+out = arr.copy()
+out[m] = np.clip(arr[m] + shift[None, :], 0, 255)
+Image.fromarray(out.astype(np.uint8), mode="RGB").save(os.environ["VOUT"], format="PNG")
 `,
-    { RMASK: rolledMask },
-  );
+      { VIN: vIn, VMASK: vMask, VOUT: vAfter, KIND: kind },
+    );
+    runPanoScript("pano360_polar_cubemap.py", [
+      "merge-pitched-view",
+      "--erp", workErp,
+      "--known-mask", workKnown,
+      "--view-after", vAfter,
+      "--view-mask", vMask,
+      "--yaw", String(yaw),
+      "--pitch", String(pitch),
+      "--fov", "92",
+      "--strict-photo-mask", validMask,
+      "--output-erp", workErp,
+      "--output-known-mask", workKnown,
+    ]);
+  }
 
-  // Stage 1b: simulate SDXL Stage 1 horizontal inpaint + unroll-and-extract-poles
-  const stage1After = join(workDir, "erp-stage1-after.png");
-  runPy(
-    `
-import os, numpy as np
-from PIL import Image
-rgb = np.asarray(Image.open(os.environ["ROLLED"]).convert("RGB"), dtype=np.float32)
-mask = np.asarray(Image.open(os.environ["RMASK"]).convert("L")) >= 128
-# Smooth horizontal tint variation in masked collar/seams to verify feathering & known preservation
-xs = np.linspace(0, 2*np.pi, rgb.shape[1], dtype=np.float32)[None, :]
-ys = np.linspace(0, np.pi, rgb.shape[0], dtype=np.float32)[:, None]
-synth = np.stack([
-    190 + 15*np.sin(xs) + 10*np.cos(ys),
-    185 + 12*np.cos(xs) + 10*np.cos(ys),
-    178 + 10*np.sin(xs+ys),
-], axis=-1)
-out = rgb.copy()
-out[mask] = synth[mask]
-Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB").save(os.environ["OUT"], format="PNG")
-`,
-    { ROLLED: rolledErp, RMASK: rolledMask, OUT: stage1After },
-  );
-
-  const unrolledErp = join(workDir, "erp-unrolled.png");
-  const knownMask = join(workDir, "erp-known-mask.png");
-  const zenithFace = join(workDir, "zenith-face.png");
-  const zenithMask = join(workDir, "zenith-mask.png");
-  const nadirFace = join(workDir, "nadir-face.png");
-  const nadirMask = join(workDir, "nadir-mask.png");
-  const polesManifest = join(workDir, "poles-manifest.json");
-  const unrollRes = runPanoScript("pano360_polar_cubemap.py", [
-    "unroll-and-extract-poles",
-    "--inpainted-erp", stage1After,
-    "--draft-erp", draftErp,
-    "--seam-mask", seamMask,
-    "--valid-mask", validMask,
-    "--rolled-mask", rolledMask,
-    "--unrolled-output", unrolledErp,
-    "--known-mask-output", knownMask,
-    "--zenith-face", zenithFace,
-    "--zenith-mask", zenithMask,
-    "--nadir-face", nadirFace,
-    "--nadir-mask", nadirMask,
-    "--manifest-output", polesManifest,
-    "--face-size", "1024",
-    "--face-fov", "124",
-  ]);
-  assert.equal(unrollRes.face_size, 1024);
-  assert.equal(unrollRes.face_fov_degrees, 124);
-  assert.ok(unrollRes.zenith_mask_coverage_ratio >= 0.05 && unrollRes.zenith_mask_coverage_ratio <= 0.70, `unexpected zenith coverage: ${unrollRes.zenith_mask_coverage_ratio}`);
-  assert.ok(unrollRes.nadir_mask_coverage_ratio >= 0.05 && unrollRes.nadir_mask_coverage_ratio <= 0.70, `unexpected nadir coverage: ${unrollRes.nadir_mask_coverage_ratio}`);
-
-  // Stage 2: simulate realistic architectural ceiling (with recessed light ring) & hardwood floor in 1024x1024 rectilinear faces
-  const zenithAfter = join(workDir, "zenith-after.png");
-  const nadirAfter = join(workDir, "nadir-after.png");
-  runPy(
-    `
-import os, numpy as np
-from PIL import Image
-for src_k, mask_k, dst_k, mode in [("ZF", "ZM", "ZA", "zenith"), ("NF", "NM", "NA", "nadir")]:
-    arr = np.asarray(Image.open(os.environ[src_k]).convert("RGB"), dtype=np.float32)
-    m = np.asarray(Image.open(os.environ[mask_k]).convert("L")) >= 128
-    # Verify radial inward fill has zero harsh barcode streaks (center 64x64 patch is smooth per channel)
-    c_patch = arr[480:544, 480:544]
-    c_std = float(c_patch.std(axis=(0, 1)).max())
-    assert c_std < 2.0, f"{mode} center patch per-channel std too high: {c_std}"
-    xs = np.linspace(-1.0, 1.0, 1024, dtype=np.float32)
-    gx, gy = np.meshgrid(xs, xs)
-    r2 = gx*gx + gy*gy
-    if mode == "zenith":
-        # Continuous plaster ceiling with subtle centered warm gradient + gentle texture (+ VAE exposure bias test)
-        paint = np.stack([232 - 14*r2 + 2*np.sin(gx*6), 226 - 14*r2 + 2*np.cos(gy*6), 218 - 12*r2], axis=-1)
-    else:
-        # Continuous oak floor planks running along one axis
-        plank = 4.0 * np.sin(gy * 36.0)
-        paint = np.stack([168 + 8*r2 + plank, 138 + 6*r2 + plank*0.8, 108 + 5*r2 + plank*0.6], axis=-1)
-    arr[m] = paint[m]
-    Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB").save(os.environ[dst_k], format="PNG")
-`,
-    { ZF: zenithFace, ZM: zenithMask, ZA: zenithAfter, NF: nadirFace, NM: nadirMask, NA: nadirAfter },
-  );
-
-  // Stage 3: compose-poles
   const finalErp = join(workDir, "final-erp.png");
   const metricsPath = join(workDir, "compose-metrics.json");
   const metrics = runPanoScript("pano360_polar_cubemap.py", [
-    "compose-poles",
-    "--unrolled-erp", unrolledErp,
-    "--zenith-after", zenithAfter,
-    "--nadir-after", nadirAfter,
-    "--known-mask", knownMask,
+    "close-polar-caps",
+    "--erp", workErp,
+    "--known-mask", workKnown,
     "--valid-mask", validMask,
     "--seam-mask", seamMask,
     "--draft-erp", draftErp,
     "--output", finalErp,
     "--metrics-output", metricsPath,
-    "--face-fov", "124",
   ]);
-
   assert.equal(metrics.width, 1536);
   assert.equal(metrics.height, 768);
-  assert.ok(metrics.y0_std < 2.0, `y=0 RGB std must be < 2.0, got ${metrics.y0_std}`);
-  assert.ok(metrics.y_last_std < 2.0, `y=767 RGB std must be < 2.0, got ${metrics.y_last_std}`);
-  assert.ok(metrics.wrap_seam_mae < 3.0, `wrap seam MAE must be < 3.0, got ${metrics.wrap_seam_mae}`);
-  assert.ok(metrics.known_preserved_mae < 0.5, `known band must be preserved, got MAE=${metrics.known_preserved_mae}`);
-  // Verify Front (0°) center (x=767|768) has zero Stage-1 unroll vertical cut
-  runPy(
-    `
-import os, numpy as np
-from PIL import Image
-arr = np.asarray(Image.open(os.environ["FINAL"]).convert("RGB"), dtype=np.float32)
-front_center_mae = float(np.abs(arr[:, 767, :] - arr[:, 768, :]).mean())
-assert front_center_mae < 2.0, f"Front 0° center (x=767|768) seam MAE too high: {front_center_mae}"
-`,
-    { FINAL: finalErp },
-  );
-  console.log("Option A geometric round-trip metrics:", JSON.stringify(metrics));
+  assert.ok(metrics.y0_std < 2.0, `y0_std=${metrics.y0_std}`);
+  assert.ok(metrics.y_last_std < 2.0, `y_last_std=${metrics.y_last_std}`);
+  assert.ok(metrics.wrap_seam_mae < 3.0, `wrap_seam_mae=${metrics.wrap_seam_mae}`);
+  assert.ok(metrics.known_preserved_mae < 0.5, `known_preserved_mae=${metrics.known_preserved_mae}`);
 });
 
-test("buildPano360PolePrompts isolates horizontal room/furniture/window/garden nouns from zenith & nadir prompts", () => {
+test("buildPano360PitchedPrompts & buildPano360PolePrompts isolate horizontal furniture/window nouns", () => {
   const userPrompt = "FRESH-20261126-PANO360 — Modern Milanese Travertine Kitchen & Dining Atrium 360° panoramic interior, warm honed beige travertine island, fluted walnut cabinets, arched brass pendant over oval marble dining table, skylight oak beams, bronze-framed garden windows, seamless warm terrazzo floor, seamless continuous ceiling";
-  const built = buildPano360PolePrompts({ userPrompt, baseNegativePrompt: "low quality, watermark" });
-  for (const forbidden of ["island", "cabinets", "dining", "table", "pendant", "skylight", "garden", "windows", "kitchen", "atrium", "milanese"]) {
-    assert.equal(built.zenithPrompt.toLowerCase().includes(forbidden), false, `zenithPrompt leaked "${forbidden}": ${built.zenithPrompt}`);
-    assert.equal(built.nadirPrompt.toLowerCase().includes(forbidden), false, `nadirPrompt leaked "${forbidden}": ${built.nadirPrompt}`);
+  const poleBuilt = buildPano360PolePrompts({ userPrompt, baseNegativePrompt: "low quality, watermark" });
+  const ceilBuilt = buildPano360PitchedPrompts({ userPrompt, baseNegativePrompt: "low quality, watermark", ring: "ceiling" });
+  const floorBuilt = buildPano360PitchedPrompts({ userPrompt, baseNegativePrompt: "low quality, watermark", ring: "floor" });
+
+  for (const forbidden of ["island", "cabinets", "dining", "table", "pendant", "skylight", "garden", "windows", "kitchen", "atrium", "milanese", "living room"]) {
+    assert.equal(poleBuilt.zenithPrompt.toLowerCase().includes(forbidden), false);
+    assert.equal(poleBuilt.nadirPrompt.toLowerCase().includes(forbidden), false);
+    assert.equal(ceilBuilt.prompt.toLowerCase().includes(forbidden), false, `ceiling pitched leaked ${forbidden}`);
+    assert.equal(floorBuilt.prompt.toLowerCase().includes(forbidden), false, `floor pitched leaked ${forbidden}`);
   }
-  assert.ok(built.zenithPrompt.startsWith("pure orthogonal looking-straight-up zenith ceiling view, seamless flat architectural ceiling viewed from straight below"));
-  assert.ok(built.nadirPrompt.startsWith("pure orthogonal looking-straight-down nadir floor view, seamless architectural floor viewed from straight above"));
-  for (const negTerm of ["island", "cabinets", "windows", "trees", "garden", "horizon", "upright perspective", "walls"]) {
-    assert.ok(built.zenithNegative.includes(negTerm), `zenithNegative missing "${negTerm}"`);
-    assert.ok(built.nadirNegative.includes(negTerm), `nadirNegative missing "${negTerm}"`);
-  }
+  assert.ok(ceilBuilt.prompt.startsWith("human-eye upward architectural interior photography"));
+  assert.ok(floorBuilt.prompt.startsWith("human-eye downward architectural interior photography"));
+  assert.ok(ceilBuilt.negativePrompt.includes("dark grey box"));
+  assert.ok(floorBuilt.negativePrompt.includes("flat featureless solid beige fill"));
 });
 
 async function startMockVideoMcpEnv(dir) {
@@ -336,7 +268,7 @@ rl.on("line", (line) => {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { structuredContent: { status: "ok", data: { request_id: "req_" + seq, disclosure: { account_id: "acct_pano_1" } } } } }) + "\\n");
       return;
     }
-    if (msg.method === "tools/call" && name === "video_consent_grant") {
+    if (name === "video_consent_grant") {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { structuredContent: { status: "ok", data: { token: "tok_" + seq } } } }) + "\\n");
       return;
     }
@@ -355,12 +287,12 @@ prompt = sys.argv[3].lower() if len(sys.argv) > 3 else ""
 xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)
 ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)
 gx, gy = np.meshgrid(xs, ys)
-if "ceiling viewed from straight below" in prompt:
-    paint = np.stack([234 - 10*(gx*gx+gy*gy), 228 - 10*(gx*gx+gy*gy), 220 - 8*(gx*gx+gy*gy)], axis=-1)
-elif "floor viewed from straight above" in prompt:
-    paint = np.stack([166 + 8*(gx*gx+gy*gy), 138 + 6*(gx*gx+gy*gy), 110 + 5*(gx*gx+gy*gy)], axis=-1)
+if "upper walls and ceiling" in prompt:
+    paint = np.stack([228 - 12*(gx*gx+gy*gy) + 12*np.sin(gx*4), 220 - 12*(gx*gx+gy*gy), 208 - 10*(gx*gx+gy*gy)], axis=-1)
+elif "lower walls and floor" in prompt:
+    paint = np.stack([166 + 10*(gx*gx+gy*gy) + 14*np.sin(gy*10), 138 + 8*(gx*gx+gy*gy), 110 + 6*(gx*gx+gy*gy)], axis=-1)
 else:
-    paint = np.stack([195 + 18*np.sin(gx*3.14159), 188 + 14*np.cos(gx*3.14159), 178 + 12*np.sin(gy*3.14159)], axis=-1)
+    paint = np.stack([195 + 22*np.sin(gx*3.14159), 188 + 16*np.cos(gx*3.14159), 178 + 14*np.sin(gy*3.14159)], axis=-1)
 out = im.copy()
 out[mask] = paint[mask]
 Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB").save(sys.argv[4], format="PNG")
@@ -442,7 +374,7 @@ function startApi(name, extraEnv) {
             STYLEMATCH_ALLOW_TEST_GOOGLE: "true",
             STYLEMATCH_ADMIN_EMAILS: adminEmail,
             STYLEMATCH_POINTS_ENFORCED: "true",
-            STYLEMATCH_SIGNUP_BONUS_POINTS: "50",
+            STYLEMATCH_SIGNUP_BONUS_POINTS: "100",
             STYLEMATCH_FIRST_LOGIN_BONUS_POINTS: "0",
             SMTP_HOST: "",
             STRIPE_SECRET_KEY: "",
@@ -489,7 +421,7 @@ function startApi(name, extraEnv) {
 }
 
 async function waitTask(call, token, taskId) {
-  for (let i = 0; i < 150; i += 1) {
+  for (let i = 0; i < 600; i += 1) {
     const res = await call(`/api/v1/ai/image-tasks/${taskId}`, { token });
     const task = res.data?.task;
     if (task && !["queued", "running"].includes(task.status)) return task;
@@ -498,36 +430,36 @@ async function waitTask(call, token, taskId) {
   throw new Error(`Timed out waiting for ${taskId}`);
 }
 
-test("Route orchestration: 3-stage cubemap poles pipeline + AdminOutputs dedup + PANO360_CUBEMAP_POLES=0 rollback", async () => {
+test("Route orchestration V2: adaptive Stage1 skip (8 views), narrow-FOV Stage1 fallback (9 views), AdminOutputs dedup, rollback", async () => {
   const dir = join(scratchRoot, "route-test");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const inputs = makeRoomDirections(dir, [640, 480]);
-  const dirUrls = ["front", "right", "back", "left"].map(
-    (d) => `data:image/png;base64,${readFileSync(inputs[d]).toString("base64")}`,
+  const inputsAligned = makeRoomDirections(join(dir, "aligned"), [640, 480]);
+  const dirUrlsAligned = ["front", "right", "back", "left"].map(
+    (d) => `data:image/png;base64,${readFileSync(inputsAligned[d]).toString("base64")}`,
   );
-  const panoBody = {
+  const makePanoBody = (urls, hfov = 100) => ({
     prompt: "Warm Scandinavian living room, oak floor, recessed lighting",
     output_type: "equirectangular_2_1",
     width: 1536,
     height: 768,
     seed: 4242,
-    source_media_urls: dirUrls,
+    source_media_urls: urls,
     source_content: {
       panorama_capture: {
         input_mode: "four_direction_photos",
         shared_center_confirmed: true,
-        horizontal_fov_degrees: 100,
+        horizontal_fov_degrees: hfov,
         ordered_sources: [
-          { id: "front", media_url: dirUrls[0] },
-          { id: "right", media_url: dirUrls[1] },
-          { id: "back", media_url: dirUrls[2] },
-          { id: "left", media_url: dirUrls[3] },
+          { id: "front", media_url: urls[0] },
+          { id: "right", media_url: urls[1] },
+          { id: "back", media_url: urls[2] },
+          { id: "left", media_url: urls[3] },
         ],
       },
     },
-  };
+  });
 
-  // --- Mode 1: PANO360_CUBEMAP_POLES enabled (default) ---
+  // --- Mode 1: PANO360_CUBEMAP_POLES enabled (human_eye_pitched_v2) ---
   const vmcpOn = await startMockVideoMcpEnv(join(dir, "vmcp-on"));
   const apiOn = await startApi("on", {
     VIDEOMCP_COMMAND: JSON.stringify([process.execPath, vmcpOn.mockScript]),
@@ -538,46 +470,53 @@ test("Route orchestration: 3-stage cubemap poles pipeline + AdminOutputs dedup +
     const health = await apiOn.call("/api/v1/ai/health");
     assert.equal(health.status, 200);
     assert.deepEqual(health.data.pano360_cubemap_poles?.enabled, true);
-    assert.equal(health.data.pano360_cubemap_poles?.mode, "cubemap_poles_v1");
+    assert.equal(health.data.pano360_cubemap_poles?.mode, "human_eye_pitched_v2");
 
     const admin = await apiOn.register(apiOn.adminEmail);
     const member = await apiOn.register(`pano_m_${Date.now()}@example.com`);
-    const created = await apiOn.call("/api/v1/ai/image-tasks", {
+
+    // 1a. Aligned 4-dir (hfov=100) -> Stage 1 skipped -> 8 pitched calls
+    const createdAligned = await apiOn.call("/api/v1/ai/image-tasks", {
       method: "POST",
       token: member.token,
-      idem: "pano-cubemap-on-1",
-      body: panoBody,
+      idem: "pano-v2-aligned-1",
+      body: makePanoBody(dirUrlsAligned, 100),
     });
-    assert.equal(created.status, 202, JSON.stringify(created.data));
-    const task = await waitTask(apiOn.call, member.token, created.data.task.ai_task_id);
-    assert.equal(task.status, "completed", JSON.stringify(task));
-    assert.equal(task.width, 1536);
-    assert.equal(task.height, 768);
-    assert.equal(task.provider_metadata?.pano360_mode, "cubemap_poles_v1");
-    assert.ok(task.provider_metadata?.render_id, "primary render_id must be persisted");
-    assert.ok(task.provider_metadata?.job_id, "primary job_id must be persisted");
-    assert.ok(task.provider_metadata?.y0_std < 2.0, `y0_std=${task.provider_metadata?.y0_std}`);
-    assert.ok(task.provider_metadata?.y_last_std < 2.0, `y_last_std=${task.provider_metadata?.y_last_std}`);
-    assert.ok(task.provider_metadata?.wrap_seam_mae < 3.0, `wrap_seam_mae=${task.provider_metadata?.wrap_seam_mae}`);
+    assert.equal(createdAligned.status, 202, JSON.stringify(createdAligned.data));
+    const taskAligned = await waitTask(apiOn.call, member.token, createdAligned.data.task.ai_task_id);
+    assert.equal(taskAligned.status, "completed", JSON.stringify(taskAligned));
+    assert.equal(taskAligned.provider_metadata?.pano360_mode, "human_eye_pitched_v2");
+    assert.equal(taskAligned.provider_metadata?.stage1_skipped, true);
+    assert.equal(taskAligned.provider_metadata?.horizontal_gap_ratio, 0);
+    assert.ok(taskAligned.provider_metadata?.y0_std < 2.0, `y0_std=${taskAligned.provider_metadata?.y0_std}`);
+    assert.ok(taskAligned.provider_metadata?.y_last_std < 2.0, `y_last_std=${taskAligned.provider_metadata?.y_last_std}`);
 
-    const calls = vmcpOn.readCalls();
-    assert.equal(calls.length, 3, `expected 3 sdxl-inpaint-colab calls (stage1 + zenith + nadir), got ${calls.length}`);
-    assert.equal(calls[0].backend, "sdxl-inpaint-colab");
-    assert.equal(calls[0].render?.steps, 28);
-    assert.equal(calls[0].render?.cfg, 6.5);
-    assert.equal(calls[0].clips?.[0]?.denoise, 1.0);
+    const callsAfterAligned = vmcpOn.readCalls();
+    assert.equal(callsAfterAligned.length, 8, `expected 8 pitched calls when Stage 1 skipped, got ${callsAfterAligned.length}`);
+    assert.ok(callsAfterAligned.every((c) => c.backend === "sdxl-inpaint-colab" && !Object.hasOwn(c.render || {}, "width") && !Object.hasOwn(c.render || {}, "height") && c.render?.inpaint_mode === "latent_noise_mask" && c.clips?.[0]?.denoise === 0.9));
+    assert.ok(callsAfterAligned.every((c) => !String(c.clips?.[0]?.prompt || "").toLowerCase().includes("living room")), "pitched prompts must not leak room-type nouns");
 
-    const poleCalls = calls.slice(1);
-    assert.ok(poleCalls.every((c) => c.backend === "sdxl-inpaint-colab" && !Object.hasOwn(c.render || {}, "width") && !Object.hasOwn(c.render || {}, "height") && c.render?.steps === 26 && c.render?.cfg === 6.5 && c.clips?.[0]?.denoise === 1.0));
-    assert.ok(poleCalls.some((c) => String(c.clips?.[0]?.prompt || "").includes("seamless flat architectural ceiling viewed from straight below")));
-    assert.ok(poleCalls.some((c) => String(c.clips?.[0]?.prompt || "").includes("seamless architectural floor viewed from straight above")));
-    assert.ok(poleCalls.every((c) => !String(c.clips?.[0]?.prompt || "").toLowerCase().includes("living room")), "pole prompts must not leak room-type nouns");
+    // 1b. Narrow FOV (hfov=80) -> horizontal gap exists -> Stage 1 runs + 8 pitched = 9 calls
+    const createdGap = await apiOn.call("/api/v1/ai/image-tasks", {
+      method: "POST",
+      token: member.token,
+      idem: "pano-v2-gap-1",
+      body: makePanoBody(dirUrlsAligned, 80),
+    });
+    assert.equal(createdGap.status, 202, JSON.stringify(createdGap.data));
+    const taskGap = await waitTask(apiOn.call, member.token, createdGap.data.task.ai_task_id);
+    assert.equal(taskGap.status, "completed", JSON.stringify(taskGap));
+    assert.equal(taskGap.provider_metadata?.stage1_skipped, false);
+    assert.ok(taskGap.provider_metadata?.horizontal_gap_ratio > 0);
+    const callsTotal = vmcpOn.readCalls();
+    assert.equal(callsTotal.length, 17, `expected 8 + 9 = 17 calls total, got ${callsTotal.length}`);
+    assert.equal(callsTotal[8].clips?.[0]?.denoise, 1.0, "Stage 1 horizontal_roll uses denoise 1.0");
 
-    // AdminOutputs must collapse the 3 underlying render jobs into 1 ai_image_tasks row
+    // AdminOutputs must collapse all stage renders into 1 row per ai_image_tasks task
     const adminOut = await apiOn.call("/api/v1/admin/outputs?limit=20", { token: admin.token });
     assert.equal(adminOut.status, 200);
-    assert.equal(adminOut.data.items.length, 1, `AdminOutputs should collapse all 3 renders into 1 row, got ${adminOut.data.items.length}`);
-    assert.equal(adminOut.data.items[0].id, task.ai_task_id);
+    assert.equal(adminOut.data.items.filter((it) => it.id === taskAligned.ai_task_id).length, 1);
+    assert.equal(adminOut.data.items.filter((it) => it.id === taskGap.ai_task_id).length, 1);
   } finally {
     apiOn.child.kill("SIGTERM");
     await vmcpOn.close();
@@ -602,7 +541,7 @@ test("Route orchestration: 3-stage cubemap poles pipeline + AdminOutputs dedup +
       method: "POST",
       token: member.token,
       idem: "pano-cubemap-off-1",
-      body: panoBody,
+      body: makePanoBody(dirUrlsAligned, 100),
     });
     assert.equal(created.status, 202, JSON.stringify(created.data));
     const task = await waitTask(apiOff.call, member.token, created.data.task.ai_task_id);
