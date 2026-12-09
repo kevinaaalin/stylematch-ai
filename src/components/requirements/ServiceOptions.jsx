@@ -13,7 +13,7 @@ const options = [
     icon: Sparkles,
     title: "AI 裝修規劃設計提案",
     description: "依已填寫的格局、照片、風格與預算，產生個人化空間規劃與設計提案。",
-    price: "NT$ 2,999",
+    price: "NT$ 1,999",
     features: ["AI需求分析", "3至5組空間方向", "材料與配色建議", "預算配置摘要"],
     action: "選擇AI設計提案",
     highlighted: true,

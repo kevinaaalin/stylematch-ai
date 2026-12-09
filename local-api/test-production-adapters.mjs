@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createProductionAdapters } from "./production-adapters.mjs";
+import { singleProposalPricing } from '../src/lib/singleProposalPricing.js';
 
 const ctx = { tenant_id: "tenant-a", organization_id: "org-a", user_id: "owner-a", case_role: "owner", trace_id: "trace-a" };
 const db = new DatabaseSync(":memory:");
@@ -17,8 +18,17 @@ test("TWCID ranks candidates and emits immutable confirmation receipt", () => {
 });
 
 test("project payments fail closed when Stripe is not configured", async () => {
-  const order = await adapters.createPayment("SM-001", { amount: 299900, currency: "twd" }, ctx);
+  const order = await adapters.createPayment("SM-001", { amount: 199900, currency: "twd" }, ctx);
   assert.equal(order.status, "requires_configuration"); assert.equal(order.checkout_url, null);
+});
+
+test('single proposal ignores tampered client amount and currency', async () => {
+  for (const plan_id of ['single', 'ai_proposal']) {
+    const order = await adapters.createPayment('pricing-fixture', { plan_id, amount: 1, currency: 'usd' }, ctx);
+    assert.equal(order.amount, singleProposalPricing().minorAmount);
+    assert.equal(order.currency, 'twd');
+    assert.equal(order.checkout_url, null);
+  }
 });
 
 test("RBAC decisions are explicit and audited", () => {

@@ -2,6 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+.home-panorama-preview,
+.home-comparison-preview {
+  width: min(100%, 1120px, calc((100vh - 140px) * 16 / 9));
+  width: min(100%, 1120px, calc((100svh - 140px) * 16 / 9));
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-inline: auto;
+}
+
+.home-panorama-preview:fullscreen {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
 @layer base {
   :root {
     --background: 0 0% 100%;

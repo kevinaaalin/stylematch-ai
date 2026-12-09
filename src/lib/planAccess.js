@@ -3,9 +3,9 @@ export const PLAN_CHANGE_EVENT = "stylematch:plan-changed";
 
 export const PLANS = [
   { id: "free", name: "免費體驗", price: "免費", audience: "屋主", isBusiness: false },
-  { id: "single", name: "單次提案", price: "NT$ 2,999", audience: "屋主", isBusiness: false },
-  { id: "pro", name: "商業方案 Pro", price: "NT$ 499 / 月", audience: "個人設計師與工作室", isBusiness: true },
-  { id: "business", name: "商業方案 Team", price: "NT$ 1,999 / 月", audience: "設計公司與團隊", isBusiness: true },
+  { id: "single", name: "單次提案", price: "NT$ 1,999", audience: "屋主", isBusiness: false },
+  { id: "pro", name: "商業方案 Pro", price: "NT$ 999 / 月", audience: "個人設計師與工作室", isBusiness: true },
+  { id: "business", name: "商業方案 Team", price: "NT$ 2,999 / 月", audience: "設計公司與團隊", isBusiness: true },
 ];
 
 export function readActivePlan() {

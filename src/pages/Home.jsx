@@ -1,4 +1,6 @@
+import { singleProposalPricing } from '@/lib/singleProposalPricing';
 import React, { lazy, Suspense, useEffect, useState } from "react";
+import LoadErrorBoundary from '@/components/LoadErrorBoundary';
 import { Link, useLocation } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { Button } from "@/components/ui/button";
@@ -123,9 +125,9 @@ const styleCards = [
 
 const pricing = [
   ["免費風格測試", "免費", ["限 1 次", "主要與次要風格分析", "基礎裝修方向建議"]],
-  ["單次購買方案", "NT$ 2,999", ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"]],
-  ["商業方案 Pro", "NT$499/月", ["無限次 AI 設計生成", "高解析度下載", "無限專案管理"]],
-  ["商業方案", "NT$1,999/月", ["團隊協作（5人）", "API 接口", "專屬客服"]],
+  ["單次購買方案", "NT$ 1,999", ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"]],
+  ["商業方案 Pro", "NT$999/月", ["無限次 AI 設計生成", "高解析度下載", "無限專案管理"]],
+  ["商業方案 Team", "NT$2,999/月", ["團隊協作（5人）", "點數加倍團隊共用", "專屬客服"]],
 ];
 
 const testimonials = [
@@ -138,7 +140,7 @@ function BeforeAfterSlider() {
   const [position, setPosition] = useState(50);
 
   return (
-    <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg bg-stone-300 shadow-xl sm:aspect-[16/9]">
+    <div className="home-comparison-preview relative overflow-hidden rounded-lg bg-stone-300 shadow-xl">
       <img
         src={publicAssetUrl("home-showcase/living-room-after.jpg")}
         alt="AI 智能設計後的客廳提案"
@@ -189,17 +191,17 @@ export default function Home() {
   }, [location.search]);
 
   return (
-    <div className="overflow-hidden">
-      <section className="relative min-h-[680px] bg-stone-950 text-white">
+    <div className="mx-auto my-4 w-[calc(100%-2rem)] max-w-[1200px] overflow-hidden sm:my-6 sm:w-[calc(100%-3rem)] lg:my-8 lg:w-[calc(100%-5rem)]">
+      <section className="relative bg-stone-950 text-white">
         <img src="https://images.unsplash.com/photo-1600210492493-0946911123ea?auto=format&fit=crop&w=2000&q=85" alt="現代室內設計客廳" className="absolute inset-0 h-full w-full object-cover" />
         <div className="absolute inset-0 bg-stone-950/70" />
-        <div className="relative mx-auto flex min-h-[680px] max-w-7xl items-center px-4 py-16 sm:px-6 lg:px-8">
+        <div className="relative mx-auto flex min-h-[480px] items-center px-6 py-10 sm:min-h-[520px] sm:px-10 sm:py-12 lg:min-h-[560px] lg:px-12">
           <div className="max-w-3xl">
             <div className="mb-5 inline-flex w-fit items-center gap-2 rounded-md bg-white/10 px-4 py-2 text-sm font-medium text-amber-300 backdrop-blur">
               <Sparkles className="h-4 w-4" />
               由20年經驗的專業設計師與工程師團隊打造
             </div>
-            <h1 className="text-4xl font-bold leading-tight sm:text-5xl lg:text-6xl">
+            <h1 className="text-4xl font-bold leading-tight sm:text-5xl">
               裝修前，
               <span className="block text-amber-600">先做AI規劃。</span>
             </h1>
@@ -435,8 +437,10 @@ export default function Home() {
                 AI 生成示意
               </span>
             </div>
-            <Suspense fallback={<div className="aspect-[2/1] animate-pulse rounded-md bg-stone-300" aria-label="環景載入中" />}>
+            <LoadErrorBoundary message="環景預覽暫時無法載入，其他首頁功能仍可使用。">
+            <Suspense fallback={<div className="home-panorama-preview animate-pulse rounded-md bg-stone-300" aria-label="環景載入中" />}>
               <PanoramaViewer
+                className="home-panorama-preview"
                 imageUrl={publicAssetUrl("home-showcase/living-room-panorama-reference.png")}
                 title="現代住宅客餐廳 360° 環景示意"
                 initialLongitude={0}
@@ -445,6 +449,7 @@ export default function Home() {
                 maxFov={120}
               />
             </Suspense>
+            </LoadErrorBoundary>
           </div>
         </div>
       </section>
@@ -486,7 +491,14 @@ export default function Home() {
                     </span>
                   )}
                   <CardTitle>{title}</CardTitle>
-                  <p className="text-2xl font-bold text-amber-600">{price}</p>
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+                    <p className="text-2xl font-bold text-amber-600">{price}</p>
+                    {index === 1 && singleProposalPricing().promotional && (
+                      <p className="text-sm font-semibold text-red-700">
+                        年底前特價優惠 <span className="whitespace-nowrap text-2xl font-bold">NT$999</span>
+                      </p>
+                    )}
+                  </div>
                 </CardHeader>
                 <CardContent>
                   <ul className="space-y-2 text-sm text-stone-600">

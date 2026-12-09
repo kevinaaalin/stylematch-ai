@@ -1,21 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BriefcaseBusiness, CheckCircle2, Crown, Download, FileText, LockKeyhole, Upload, Users } from "lucide-react";
+
+import { ArrowRight, BriefcaseBusiness, Download, FileText, LockKeyhole, Upload, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { localStore } from "@/lib/localStore";
 import { encodeLocalDatabase } from "@/lib/localMediaEnvelope";
 import { readLatestImportBackup } from '@/lib/importBackup';
-import { readActivePlan, setActivePlan } from "@/lib/planAccess";
+import { readActivePlan } from "@/lib/planAccess";
 import { createPageUrl } from "@/utils";
 
 const plans = [
   { id: "free", name: "免費體驗", price: "免費", limit: "1 個專案", features: ["風格測驗", "基礎需求保存"] },
-  { id: "single", name: "單次購買方案", price: "NT$ 2,999", limit: "1 份固定範圍提案", features: ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"] },
-  { id: "pro", name: "商業方案 Pro", price: "NT$ 499 / 月", limit: "無限專案", features: ["扣點功能資格", "AI 圖片生成", "高解析度下載"] },
-  { id: "business", name: "商業方案 Team", price: "NT$ 1,999 / 月", limit: "5 位成員", features: ["扣點功能資格", "團隊權限", "API 與企業整合"] },
+  { id: "single", name: "單次購買方案", price: "NT$ 1,999", limit: "1 份固定範圍提案", features: ["空間需求整理", "裝修預算配置", "設計理念、風格照片與材料方向"] },
+  { id: "pro", name: "商業方案 Pro", price: "NT$ 999 / 月", limit: "無限專案", features: ["每月 1,000 點", "年繳 NT$11,988，每月 1,200 點，共 12 期（含加贈 20%）", "扣點功能資格", "AI 圖片生成", "高解析度下載"] },
+  { id: "business", name: "商業方案 Team", price: "NT$ 2,999 / 月", limit: "5 位成員", features: ["每月 3,000 點＋加贈 3,000 點，共 6,000 點", "年繳 NT$35,988，每月 7,200 點，共 12 期（含加贈 20%）", "扣點功能資格", "團隊權限", "點數加倍團隊共用"] },
 ];
 
 const members = [
@@ -46,7 +46,7 @@ function downloadJson(payload, filename) {
 
 export default function MyProjects() {
   const [database, setDatabase] = useState(() => localStore.getAll());
-  const [planId, setPlanId] = useState(readActivePlan);
+  const [planId] = useState(readActivePlan);
   const [dataTransferStatus, setDataTransferStatus] = useState(null);
   const [importBusy, setImportBusy] = useState(false);
   const fileInputRef = useRef(null);
@@ -64,7 +64,6 @@ export default function MyProjects() {
     auditLogs: database.auditLogs?.length || 0,
   }), [database]);
 
-  const changePlan = (nextPlan) => setPlanId(setActivePlan(nextPlan));
 
   const exportLocalData = () => {
     const exportPayload = localStore.exportData();
@@ -173,63 +172,9 @@ export default function MyProjects() {
         <Tabs defaultValue="projects" className="space-y-5">
           <TabsList className="h-auto flex-wrap justify-start">
             <TabsTrigger value="projects"><FileText className="mr-2 h-4 w-4" />我的專案</TabsTrigger>
-            <TabsTrigger value="plan"><Crown className="mr-2 h-4 w-4" />目前方案</TabsTrigger>
             <TabsTrigger value="members"><Users className="mr-2 h-4 w-4" />會員與權限</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="plan">
-            <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
-              <Card className="border-stone-200 shadow-sm">
-                <CardHeader>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">目前方案</Badge>
-                    <CardTitle className="text-2xl">{activePlan.name}</CardTitle>
-                    <span className="text-lg font-bold text-amber-700">{activePlan.price}</span>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-stone-600">{activePlan.limit}</p>
-                  <div className="mt-5 grid gap-3 sm:grid-cols-3">
-                    {activePlan.features.map((feature) => (
-                      <div key={feature} className="flex items-center gap-2 border border-stone-200 bg-white p-3 text-sm">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />{feature}
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-6 flex gap-3">
-                    <Link to={createPageUrl("PricingPlans")}>
-                      <Button className="bg-stone-900 text-white hover:bg-stone-800">
-                        升級目前方案<ArrowRight className="ml-2 h-4 w-4" />
-                      </Button>
-                    </Link>
-                    <Button variant="outline">管理付款方式</Button>
-                  </div>
-                </CardContent>
-              </Card>
-              <div className="border border-stone-200 bg-white p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="font-bold text-stone-900">切換 MVP 方案檢視</h2>
-                  <Link to={createPageUrl("PricingPlans")}>
-                    <Button size="sm" variant="outline">
-                      查看平台方案價格<ArrowRight className="ml-2 h-4 w-4" />
-                    </Button>
-                  </Link>
-                </div>
-                <div className="mt-4 space-y-2">
-                  {plans.map((plan) => (
-                    <button
-                      key={plan.id}
-                      type="button"
-                      onClick={() => changePlan(plan.id)}
-                      className={`w-full border px-3 py-3 text-left text-sm ${plan.id === activePlan.id ? "border-amber-500 bg-amber-50" : "border-stone-200 hover:bg-stone-50"}`}
-                    >
-                      <span className="font-semibold">{plan.name}</span><span className="ml-2 text-stone-500">{plan.price}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </TabsContent>
 
           <TabsContent value="projects">
             <section className="border border-stone-200 bg-white">
@@ -274,6 +219,7 @@ export default function MyProjects() {
           </TabsContent>
 
           <TabsContent value="members">
+
             <section className="border border-stone-200 bg-white">
               <div className="border-b border-stone-200 p-5">
                 <h2 className="text-xl font-bold">會員與角色權限</h2>

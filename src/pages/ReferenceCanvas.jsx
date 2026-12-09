@@ -25,9 +25,10 @@ import { createPageUrl } from "@/utils";
 import { completionRooms, completeProposalImages } from '@/lib/proposalImageCompletion';
 import { canDeliverLocalSingleProposal, hasLocalSingleProposal } from '@/lib/singleProposalPolicy';
 import { proposalDeliveryStatus } from '@/lib/proposalDeliveryStatus';
+import StructuredSpacePanel from '@/components/floorplan/StructuredSpacePanel';
 
 const PROPOSAL_COST = 30;
-const REVISION_COST = 5;
+const REVISION_COST = 10;
 
 export default function ReferenceCanvas() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -289,7 +290,7 @@ export default function ReferenceCanvas() {
       const completed = await navigator.locks.request(`proposal-fill-${project.project_id}`, async () => {
         const rooms = completionRooms(readProject());
         const missing = rooms.reduce((sum, r) => sum + r.missing, 0);
-        if (!canDeliverLocalSingleProposal(readProject()) && localStore.getAll().point_balance < missing * REVISION_COST) throw new Error(`需補 ${missing} 張，需 ${missing * REVISION_COST} 點；尚未生成或扣點。`);
+        if (!canDeliverLocalSingleProposal(readProject()) && await localStore.availablePoints() < missing * REVISION_COST) throw new Error(`需補 ${missing} 張，需 ${missing * REVISION_COST} 點；尚未生成或扣點。`);
         return completeProposalImages({ getProject: readProject, generate: createAndWaitForImageTask, onProgress: setMessage,
           save: (data, key) => localStore.commitGeneratedRevision(project.project_id, data, { type: 'proposal_space_completion', cost: REVISION_COST, detail: '逐空間提案補圖', idempotencyKey: key }),
         });
@@ -304,7 +305,7 @@ export default function ReferenceCanvas() {
         const { assets } = await listApprovedAssets(project.project_id);
         approvedAssets = selectApprovedReferenceAssets(project.project_id, confirmedSet, assets);
       }
-      const result = localStore.generateProposalWithPoints(project.project_id, {
+      const result = await localStore.generateProposalWithSelectedWallet(project.project_id, {
         idempotencyKey: `proposal-${project.project_id}-${project.active_confirmed_reference_set_id}`,
         cost: PROPOSAL_COST,
         approvedAssets,
@@ -318,7 +319,7 @@ export default function ReferenceCanvas() {
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div><p className="text-sm font-medium text-amber-700">設計參考圖定稿</p><h1 className="mt-1 flex items-center gap-2 text-3xl font-bold"><Layers3 className="h-7 w-7" />提案圖確認</h1><p className="mt-2 text-stone-600">管理圖片版本、比較候選並鎖定正式提案採用圖組；遮罩與區域重繪請至平面圖 AI 視覺化。</p></div>
-        <div className="flex flex-wrap items-center gap-3">{!singleProposal && <Badge variant="secondary" className="px-3 py-2"><Coins className="mr-2 h-4 w-4" />可用 {database.point_balance ?? 0} 點</Badge>}<Badge variant="secondary">{singleProposal ? '單次提案服務' : isBusinessPlan(planId) ? '商業方案已啟用' : '尚未啟用提案服務'}</Badge>{savedVersionId && <Button asChild><Link to={`${createPageUrl("ProposalReport")}?project=${project.project_id}&version=${savedVersionId}`}>查看已保存提案</Link></Button>}</div>
+        <div className="flex flex-wrap items-center gap-3">{!singleProposal && <Badge variant="secondary" className="px-3 py-2"><Coins className="mr-2 h-4 w-4" /><AccountPointBalance /></Badge>}<Badge variant="secondary">{singleProposal ? '單次提案服務' : isBusinessPlan(planId) ? '商業方案已啟用' : '尚未啟用提案服務'}</Badge>{savedVersionId && <Button asChild><Link to={`${createPageUrl("ProposalReport")}?project=${project.project_id}&version=${savedVersionId}`}>查看已保存提案</Link></Button>}</div>
       </div>
 
       <Card><CardContent className="grid gap-4 p-5 sm:grid-cols-2"><label className="text-sm font-medium">專案<select disabled={busy} className="mt-2 h-10 w-full rounded-md border border-stone-200 bg-white px-3" value={projectId} onChange={(event) => selectProject(event.target.value)}><option value="">請選擇專案</option>{projects.map((item) => <option key={item.project_id} value={item.project_id}>{item.case_code}－{item.project_name || item.name || "未命名專案"}</option>)}</select></label><label className="text-sm font-medium">空間<Input disabled={busy} className="mt-2" value={space} onChange={(event) => setSpace(event.target.value)} /></label></CardContent></Card>
@@ -333,6 +334,7 @@ export default function ReferenceCanvas() {
       </section>}
 
       <RecentRevisionLauncher projects={projects} disabled={busy} />
+      {project && <details><summary className="cursor-pointer py-3 text-sm font-medium">核准資產、配置提案版本與相關交接工具</summary><StructuredSpacePanel key={projectId} projectId={projectId} project={project} floorPlanUrl={project.floor_plan_url || ''} domain="proposal" /></details>}
       <Button type="button" variant="outline" disabled={busy || !activeRevision} onClick={loadCandidate}><Check className="mr-2 h-4 w-4" />登錄／讀取目前版本的核准紀錄</Button>
       <Button type="button" disabled={busy || !project || !canGenerateProposal} onClick={() => generateProposal(true)}><Wand2 className="mr-2 h-4 w-4" />{singleProposal ? includedDelivery ? '補齊方案內含圖片（陽台除外，不扣點）' : '單次提案已交付，不重複補圖' : `補齊每空間 4 張候選圖（陽台除外，每張 ${REVISION_COST} 點）`}</Button>
       {activeRevision?.provenance && <p className="text-sm text-amber-800">{activeRevision.provenance === 'no_photo_concept' ? '無原照概念圖：空間幾何為推估。' : '原照衍生設計圖：新增內容須核對。'}非四方向實測重建，仍須人工核准。</p>}
@@ -371,7 +373,7 @@ export default function ReferenceCanvas() {
             </>}
             {assetCandidate && <div className="border border-stone-200 bg-stone-50 p-3 text-sm"><div className="flex items-center justify-between gap-3"><span>Asset v{assetCandidate.revision}</span><Badge variant="secondary">{assetCandidate.status === "approved" ? "已核准" : "候選"}</Badge></div>{assetCandidate.status !== "approved" && <Button type="button" size="sm" className="mt-3 w-full" disabled={busy} onClick={approveCandidate}><Check className="mr-2 h-4 w-4" />人工核准資產版本</Button>}</div>}
             <div className="border-t pt-4"><p className="text-sm text-stone-600">已選 {selectedRevisionIds.length} 張。確認後建立不可覆寫的參考圖組版本。</p><Button type="button" className="mt-3 w-full bg-amber-500 text-white hover:bg-amber-600" disabled={busy || !selectedRevisionIds.length} onClick={confirmSelection}>確定採用圖片</Button></div>
-            <p className="text-sm text-stone-600">{singleProposal ? 'NT$2,999 單次提案：最多 10 個空間；非陽台空間各至少 4 張生成參考圖與一份提案，不扣商業點數。' : `商業方案：候選圖片改版 ${REVISION_COST} 點，提案草稿 ${PROPOSAL_COST} 點；成功才扣點。`}</p>
+            <p className="text-sm text-stone-600">{singleProposal ? 'NT$1,999 單次提案：最多 10 個空間；非陽台空間各至少 4 張生成參考圖與一份提案，不扣商業點數。' : `商業方案：候選圖片改版 ${REVISION_COST} 點，提案草稿 ${PROPOSAL_COST} 點；成功才扣點。`}</p>
             {!singleProposal && !isBusinessPlan(planId) && <Button asChild variant="outline" className="w-full"><Link to={createPageUrl("PricingPlans")}><Crown className="mr-2 h-4 w-4" />查看服務方案</Link></Button>}
             {singleProposal && !includedDelivery
               ? savedVersionId
@@ -384,3 +386,4 @@ export default function ReferenceCanvas() {
     </div>
   );
 }
+import AccountPointBalance from "@/components/AccountPointBalance";

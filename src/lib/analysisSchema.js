@@ -2,10 +2,10 @@ import { z } from "zod";
 import { STYLE_KEYS, STYLE_LABELS, normalizeStyleId } from "../data/styleCatalog.js";
 
 export const ANALYSIS_SCHEMA_VERSION = "stylematch.analysis.v2";
-export const ANALYSIS_ENGINE_VERSION = "deterministic-30style-2026.08";
+export const ANALYSIS_ENGINE_VERSION = "deterministic-20style-2026.11";
 
 export { STYLE_KEYS, STYLE_LABELS };
-const LEGACY_STYLE_IDS = { classic: "european_classic", japandi: "japanese" };
+const LEGACY_STYLE_IDS = { classic: "european_classic", japandi: "japanese", neoclassical: "european_classic", wabi_sabi: "japanese", chinese_classic: "new_oriental", boutique_hotel: "modern", loft: "industrial", south_french_mediterranean: "mediterranean" };
 
 export const StyleDistributionItemSchema = z.object({
   key: z.enum(STYLE_KEYS),

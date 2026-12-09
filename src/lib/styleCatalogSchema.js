@@ -15,7 +15,7 @@ export const StyleCatalogItemSchema = z.object({
 
 export const StyleCatalogSchema = z.object({
   schema_version: z.literal(STYLE_CATALOG_VERSION),
-  styles: z.array(StyleCatalogItemSchema).length(30).superRefine((styles, context) => {
+  styles: z.array(StyleCatalogItemSchema).length(20).superRefine((styles, context) => {
     if (new Set(styles.map(({ id }) => id)).size !== styles.length) context.addIssue({ code: z.ZodIssueCode.custom, message: "風格 ID 不可重複" });
     if (new Set(styles.map(({ name }) => name)).size !== styles.length) context.addIssue({ code: z.ZodIssueCode.custom, message: "正式風格名稱不可重複" });
   }),

@@ -45,6 +45,7 @@ export default function PanoramaViewer({
   initialFov = 100,
   minFov = 35,
   maxFov = 120,
+  className = "",
 }) {
   const viewerRef = useRef(null);
   const containerRef = useRef(null);
@@ -123,7 +124,7 @@ export default function PanoramaViewer({
   };
 
   return (
-    <div ref={viewerRef} className="relative aspect-[4/3] w-full overflow-hidden rounded-md bg-[#11130f]">
+    <div ref={viewerRef} className={`relative aspect-[4/3] w-full overflow-hidden rounded-md bg-[#11130f] ${className}`}>
       <div ref={containerRef} className="h-full w-full" aria-label={title} />
 
       <p className="pointer-events-none absolute left-16 top-5 rounded bg-stone-950/60 px-3 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">

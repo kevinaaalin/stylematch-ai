@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { singleProposalPricing } from '../src/lib/singleProposalPricing.js';
 
 const TOOLS = new Set(["revit", "ifc", "autocad", "rhino", "blender"]);
 const ROLES = {
@@ -117,7 +118,11 @@ export function createProductionAdapters(db, config = {}) {
   function receiptFor(id) { const row = db.prepare("SELECT * FROM twcid_handoff_receipts WHERE match_request_id=?").get(id); return row ? { ...json(row.payload), receipt_id: row.receipt_id, checksum: row.checksum } : null; }
 
   async function createPayment(projectId, payload, ctx) {
-    const planId = payload.plan_id || "ai_proposal"; const amount = Number(payload.amount || 299000); const currency = String(payload.currency || "twd").toLowerCase();
+    const planId = payload.plan_id || "ai_proposal";
+    const single = planId === 'single' || planId === 'ai_proposal';
+    const quote = singleProposalPricing();
+    const amount = single ? quote.minorAmount : Number(payload.amount || 299000);
+    const currency = single ? quote.currency : String(payload.currency || "twd").toLowerCase();
     if (!Number.isInteger(amount) || amount < 1) bad("A positive payment amount is required.");
     const orderId = uid("pay"); const at = now(); let provider = "local_test"; let providerSessionId = null; let checkoutUrl = null; let status = "requires_configuration";
     if (config.stripeSecretKey) {

@@ -1,3 +1,4 @@
+import { singleProposalPricing } from './singleProposalPricing.js';
 import {
   buildIsafeGovernanceSteps,
   buildIsafeWorkspaceUrl,
@@ -8,14 +9,17 @@ import { analyzeProject } from "@/lib/projectAnalysis";
 import { requireBusinessPlan } from "@/lib/planAccess";
 import { revisionLineage } from "@/lib/revisionLineage";
 import { imageResultTransaction } from "@/lib/imageResultTransaction";
+import { prepareSubscriptionImage } from './subscriptionImageTransaction.js';
+import { accountWallet, subscriptionBalance, chargeSubscriptionImage, generateSubscriptionProposal } from './subscriptionWalletClient.js';
 import { validateGeneratedImage } from "@/lib/validateGeneratedImage";
 import { runDesignProposalWorkflow } from "@/lib/designProposalWorkflow";
 import { calculateBudgetScenario } from "@/lib/budgetScenario";
 import { proposalContextIssues } from "@/lib/proposalContext";
 import { assetType } from "@/lib/assetCompatibility";
 import { compactProjectMedia } from "@/lib/proposalMedia";
+import { appendProjectFloorPlan } from './projectFloorPlans.js';
 import { assertSpacePhotoCount } from "@/lib/spacePhotoContract";
-import { canDeliverLocalSingleProposal, assertSingleProposalSpaceLimit } from './singleProposalPolicy.js';
+import { hasLocalSingleProposal, canDeliverLocalSingleProposal, assertSingleProposalSpaceLimit } from './singleProposalPolicy.js';
 import { completionRooms } from './proposalImageCompletion.js';
 import { encodeLocalDatabase, decodeLocalDatabase } from './localMediaEnvelope.js';
 import { mergeProposalHistory } from './proposalHistoryMerge.js';
@@ -574,14 +578,34 @@ export const localStore = {
     return scenario;
   },
 
-  createWorkflowProject({ name, workflow }) {
+  createWorkflowProject({ name, workflow, floorPlanUrl }) {
     requireBusinessPlan("建立工具草稿");
     if (!name?.trim() || name.trim().length > 120) throw new Error("請輸入 1 至 120 字的草稿名稱。");
-    if (!["AIGenerate", "ReferenceCanvas", "FloorPlanVisualizer"].includes(workflow)) throw new Error("不支援的工具。");
-    return this.createProject({ project_name: name.trim(), name: name.trim(), workflow_type: workflow, workflow_only: true });
+    if (!["AIGenerate", "ImageRender", "Panorama", "StyleMix", "ReferenceCanvas", "FloorPlanVisualizer"].includes(workflow)) throw new Error("不支援的工具。");
+    return this.createProject({
+      project_name: name.trim(), name: name.trim(), workflow_type: workflow, workflow_only: true,
+      ...(workflow === "FloorPlanVisualizer" && floorPlanUrl ? { floor_plan_url: floorPlanUrl } : {}),
+    });
   },
 
-  createProject(data) {
+  async saveFloorplanWorkspace({ id, name, floorPlanUrl, revisions }) {
+    requireBusinessPlan("儲存平面圖專案");
+    const title = name?.trim();
+    if (!title || title.length > 120) throw new Error("請輸入 1 至 120 字的專案名稱。");
+    if (!navigator.locks) throw new Error("此瀏覽器不支援安全的專案寫入，請使用最新版 Chrome 或 Edge。");
+    const source = appendProjectFloorPlan({}, floorPlanUrl);
+    if (!id || revisions.some(item => item.project_id !== id)) throw new Error("平面圖工作資料無效。");
+    return navigator.locks.request("stylematch-image-result", () => {
+      const existing = readDatabase().projects.find(item => item.project_id === id);
+      if (existing) return existing;
+      return this.createProject({
+        project_name: title, name: title, workflow_type: "FloorPlanVisualizer", workflow_only: true,
+        ...source, reference_revisions: revisions,
+      }, id);
+    });
+  },
+
+  createProject(data, projectId = crypto.randomUUID()) {
     for (const [room, photos] of Object.entries(data.space_photos || data.proposal_media?.space_photos || {})) assertSpacePhotoCount(room, photos.length);
     const database = readDatabase();
     const createdAt = nowIso();
@@ -590,7 +614,7 @@ export const localStore = {
     const record = {
       ...compactProjectData(data),
       id: crypto.randomUUID(),
-      project_id: crypto.randomUUID(),
+      project_id: projectId,
       stylematch_project_id: null,
       canonical_project_id: null,
       journey_id: null,
@@ -666,20 +690,61 @@ export const localStore = {
     return record;
   },
 
-  async commitGeneratedRevision(projectId, data, payment) {
+  async saveProjectFloorPlan(projectId, source) {
+    requireBusinessPlan("儲存平面圖");
+    if (!navigator.locks) throw new Error("此瀏覽器不支援安全的專案寫入，請使用最新版 Chrome 或 Edge。");
+    return navigator.locks.request("stylematch-image-result", () => {
+      const database = readDatabase();
+      const index = database.projects.findIndex(item => item.project_id === projectId);
+      if (index < 0) throw new Error("找不到專案。");
+      const project = database.projects[index];
+      const updated = appendProjectFloorPlan(project, source);
+      if (updated === project) return;
+      database.projects[index] = { ...updated, updated_at: nowIso() };
+      writeDatabase(database);
+    });
+  },
+
+  async availablePoints() {
+    return subscriptionBalance();
+  },
+
+  async commitGeneratedRevision(projectId, data, payment, { floorplanDraft } = {}) {
     const included = canDeliverLocalSingleProposal(readDatabase().projects.find(item => item.project_id === projectId)) && payment?.type === 'proposal_space_completion';
     if (!included) requireBusinessPlan("生成成果儲存與扣點");
     const effectivePayment = included ? { ...payment, cost: 0 } : payment;
     if (!navigator.locks) throw new Error("此瀏覽器不支援安全的本地圖片交易，請使用最新版 Edge 或 Chrome。");
     await validateGeneratedImage(data.image_url);
-    return navigator.locks.request("stylematch-image-result", () => {
-      const result = imageResultTransaction(readDatabase(), projectId, data, effectivePayment, {
+    const walletId = included ? null : (await accountWallet()).id;
+    return navigator.locks.request("stylematch-image-result", async () => {
+      const readForTransaction = () => {
+        const database = readDatabase();
+        if (!floorplanDraft) return database;
+        if (floorplanDraft.project_id !== projectId || database.projects.some(item => item.project_id === projectId)) {
+          throw new Error("平面圖暫存已結束，請開始新的作業。");
+        }
+        return { ...database, projects: [...database.projects, floorplanDraft] };
+      };
+      const saveTransaction = (result) => {
+        if (floorplanDraft) result.database.projects = result.database.projects.filter(item => item.project_id !== projectId);
+        writeDatabase(result.database);
+      };
+      if (walletId) {
+        const ids = { revisionId: randomId('refrev'), transactionId: randomId('points'), at: nowIso() };
+        prepareSubscriptionImage(readForTransaction(), projectId, data, effectivePayment, ids, walletId);
+        const receipt = await chargeSubscriptionImage(walletId, data);
+        if (receipt.points !== effectivePayment.cost) throw new Error('後端扣點與顯示價格不一致，請檢查帳本。');
+        const result = prepareSubscriptionImage(readForTransaction(), projectId, data, effectivePayment, ids, walletId);
+        if (!result.reused) saveTransaction(result);
+        return { ...result, balance: receipt.balance };
+      }
+      const result = imageResultTransaction(readForTransaction(), projectId, data, effectivePayment, {
         revisionId: randomId("refrev"), transactionId: randomId("points"), at: nowIso(),
       });
       if (!result.reused) {
         const project = result.database.projects.find((item) => item.project_id === result.revision.project_id);
-        result.database.jobs.unshift(makeJob({ project, type: "reference_revision", status: "completed", detail: result.revision.revision_id, at: result.revision.created_at }));
-        writeDatabase(result.database);
+        if (!floorplanDraft) result.database.jobs.unshift(makeJob({ project, type: "reference_revision", status: "completed", detail: result.revision.revision_id, at: result.revision.created_at }));
+        saveTransaction(result);
       }
       return result;
     });
@@ -750,31 +815,38 @@ export const localStore = {
     return confirmedSet;
   },
 
-  consumePoints(projectId, { type, cost, idempotencyKey, detail = "" } = {}) {
-    requireBusinessPlan(detail || "扣點功能");
-    const database = readDatabase();
-    const project = database.projects.find((item) => item.id === projectId || item.project_id === projectId);
-    if (!project) throw new Error("請先選擇 StyleMatch 專案。");
-    if (!type || !Number.isFinite(cost) || cost <= 0) throw new Error("點數交易資料不完整。");
-    const key = idempotencyKey || `${type}-${project.project_id}-${crypto.randomUUID()}`;
-    const existing = (database.point_ledger || []).find((item) => item.idempotency_key === key);
-    if (existing) return { transaction: existing, balance: database.point_balance, reused: true };
-    if ((database.point_balance || 0) < cost) throw new Error(`點數不足，需要 ${cost} 點。`);
-    const transaction = {
-      transaction_id: randomId("points"),
-      idempotency_key: key,
-      project_id: project.project_id,
-      type,
-      detail,
-      points: -Math.abs(cost),
-      status: "completed",
-      created_at: nowIso(),
-    };
-    database.point_balance -= Math.abs(cost);
-    database.point_ledger.unshift(transaction);
-    project.updated_at = transaction.created_at;
-    writeDatabase(database);
-    return { transaction, balance: database.point_balance, reused: false };
+  consumePoints() {
+    throw new Error('不再直接扣除瀏覽器舊點數。');
+  },
+  async generateProposalWithSelectedWallet(projectId, options = {}) {
+    const project = readDatabase().projects.find(item => item.project_id === projectId || item.id === projectId);
+    if (hasLocalSingleProposal(project)) return this.generateProposalWithPoints(projectId, options);
+    const walletId = (await accountWallet()).id;
+    requireBusinessPlan('提案草稿');
+    if (!project || !navigator.locks) throw new Error('專案或安全交易鎖不可用。');
+    return navigator.locks.request('stylematch-proposal-result', async () => {
+      const key = options.idempotencyKey || `proposal-${project.project_id}-${project.active_confirmed_reference_set_id}`;
+      const prior = readDatabase().point_ledger.find(item => item.idempotency_key === key);
+      if (prior) {
+        if (prior.project_id !== project.project_id || prior.subscription_wallet_id !== walletId) throw new Error('提案已使用其他帳本計費。');
+        return { project, transaction: prior, balance: await this.availablePoints(), reused: true };
+      }
+      const result = await generateSubscriptionProposal(walletId, project, key);
+      const database = readDatabase();
+      const target = database.projects.find(item => item.project_id === project.project_id);
+      if (!target) throw new Error('本機專案不存在；已產生的提案保留於伺服器。');
+      const workflow = result.workflow;
+      const at = nowIso();
+      const transaction = { transaction_id: randomId('points'), idempotency_key: key, project_id: project.project_id, type: 'proposal_generation', points: 0, external_points: -30, subscription_wallet_id: walletId, billing: 'subscription_wallet_local_acceptance', status: 'completed', created_at: at };
+      database.point_ledger.unshift(transaction);
+      target.proposal_workflow = workflow;
+      target.proposal_document = workflow.version.project_snapshot.proposal_document;
+      target.proposal_versions = [workflow.version, ...(target.proposal_versions || []).filter(item => item.version_id !== workflow.version.version_id)];
+      target.proposal_generation = { status: 'completed', generated_at: at, confirmed_reference_set_id: workflow.confirmed_reference_set_id, transaction_id: transaction.transaction_id };
+      target.updated_at = at;
+      writeDatabase(database);
+      return { project: target, transaction, balance: result.balance, reused: result.reused };
+    });
   },
 
   generateProposalWithPoints(projectId, { idempotencyKey, cost = PROPOSAL_GENERATION_COST, approvedAssets = [] } = {}) {
@@ -782,10 +854,11 @@ export const localStore = {
     const project = database.projects.find((item) => item.id === projectId || item.project_id === projectId);
     if (!project) throw new Error("找不到專案。");
     const included = canDeliverLocalSingleProposal(project);
+    if (!hasLocalSingleProposal(project)) throw new Error('請使用帳號錢包產生提案。');
     const key = idempotencyKey || `proposal-${project.project_id}-${project.active_confirmed_reference_set_id}`;
     const existing = (database.point_ledger || []).find((item) => item.idempotency_key === key && item.project_id === project.project_id && item.type === 'proposal_generation');
-    if (existing) return { project, transaction: existing, balance: database.point_balance, reused: true };
-    if (!included) requireBusinessPlan("正式提案扣點生成");
+    if (existing && !existing.subscription_wallet_id && existing.points === 0) return { project, transaction: existing, balance: database.point_balance, reused: true };
+    if (!included) throw new Error('單次提案已交付，請開啟已儲存的版本。');
     if (included) cost = 0;
     const confirmedSet = (project.confirmed_reference_sets || []).find((item) => item.confirmed_reference_set_id === project.active_confirmed_reference_set_id);
     if (!confirmedSet) throw new Error("請先確認採用的參考圖片。");
@@ -988,7 +1061,7 @@ export const localStore = {
     project.payment = {
       status: data.status || "paid_test",
       plan_id: data.plan_id || "single",
-      amount: data.amount ?? 2999,
+      amount: data.amount ?? singleProposalPricing().amount,
       currency: data.currency || "TWD",
       provider: data.provider || "local_mvp_test",
       reference: data.reference || `local-pay-${crypto.randomUUID()}`,

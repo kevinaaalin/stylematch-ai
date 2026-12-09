@@ -1,13 +1,18 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { photoDesignPolicy } from "../src/lib/photoDesignPolicy.js";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
 import { connect as connectNet } from "node:net";
 import { connect as connectTls } from "node:tls";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { createSubscriptionWallet } from './subscription-wallet.mjs';
+import { billVerifiedImage } from './subscription-image-billing.mjs';
+import { createSubscriptionProposalService } from './subscription-proposal.mjs';
 import { createLegacyParity } from "./legacy-parity.mjs";
 import { inspectGeneratedImage } from "./ai-quality.mjs";
 import { normalizeVisualEditOperation } from "./visual-editing.mjs";
@@ -18,6 +23,9 @@ import { createProductionAdapters } from "./production-adapters.mjs";
 import { authenticateOidcRequest } from "./oidc-auth.mjs";
 import { createFieldEvidenceService } from "./field-evidence.mjs";
 import { generateGeminiImage, GEMINI_IMAGE_MODELS } from "./gemini-image-provider.mjs";
+import { floorplanGeminiInputs } from "./floorplan-gemini-input.mjs";
+import { prepareBlenderCamera, prepareCameraScene, previewCamera } from "./blender-camera.mjs";
+const birdContract = "floorplan-bird-prototype-manual-v1";
 import { validateDirectionCompletion } from "./direction-completion.mjs";
 import { analyzeStyleMixImage } from './stylemix-vision.mjs';
 
@@ -52,6 +60,7 @@ const COMFYUI_CHECKPOINT = process.env.COMFYUI_CHECKPOINT || "sd_xl_base_1.0.saf
 const COMFYUI_PYTHON = process.env.COMFYUI_PYTHON || "C:\\Users\\Kevin\\Desktop\\ComfyUI_windows_portable\\python_embeded\\python.exe";
 const GOOGLE_GENAI_API_KEY = process.env.GOOGLE_GENAI_API_KEY || process.env.GEMINI_API_KEY || "";
 const GOOGLE_IMAGE_DEFAULT_MODEL = process.env.GOOGLE_IMAGE_DEFAULT_MODEL || GEMINI_IMAGE_MODELS.standard;
+const FLOORPLAN_IMAGE_MODEL = process.env.STYLEMATCH_FLOORPLAN_IMAGE_MODEL || "gemini-nano-banana-3";
 const GOOGLE_IMAGE_HIGH_QUALITY_MODEL = process.env.GOOGLE_IMAGE_HIGH_QUALITY_MODEL || GEMINI_IMAGE_MODELS.high;
 const AI_IMAGE_PROVIDER = process.env.AI_IMAGE_PROVIDER || (GOOGLE_GENAI_API_KEY ? "google_gemini" : "comfyui");
 const FLOORPLAN_PDFTOPPM = process.env.FLOORPLAN_PDFTOPPM || "C:\\Users\\Kevin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\poppler\\Library\\bin\\pdftoppm.exe";
@@ -95,6 +104,14 @@ const dbPath = process.env.ISAFE_DB_PATH || join(defaultDataDir, "isafe.db");
 const dataDir = process.env.ISAFE_DATA_DIR || (process.env.ISAFE_DB_PATH ? dirname(dbPath) : defaultDataDir);
 mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(dbPath);
+const subscriptionWallet = createSubscriptionWallet(db, { allowLocalTest: process.env.STYLEMATCH_SUBSCRIPTION_ACCEPTANCE === '1' });
+const generateSubscriptionProposal = createSubscriptionProposalService(db, subscriptionWallet);
+if (process.env.STYLEMATCH_SUBSCRIPTION_ACCEPTANCE === '1') {
+  subscriptionWallet.runDue();
+  setInterval(() => {
+    try { subscriptionWallet.runDue(); } catch { console.error('Subscription installment processing failed; next cycle will retry.'); }
+  }, 60_000).unref();
+}
 db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 db.exec(`
   CREATE TABLE IF NOT EXISTS cases (
@@ -984,6 +1001,61 @@ function createStructuredSpace(projectId, payload, ctx) {
   return serializeStructuredSpace(db.prepare("SELECT * FROM structured_space_snapshots WHERE snapshot_id=?").get(snapshotId));
 }
 
+function renderFloorplanPdf(sourcePath, renderPrefix) {
+  const rendered = spawnSync(FLOORPLAN_PDFTOPPM, ["-f", "1", "-singlefile", "-png", "-r", "150", sourcePath, renderPrefix], { encoding: "utf8", timeout: 120000, windowsHide: true });
+  if (rendered.error || rendered.status !== 0) throw new Error(rendered.error?.message || rendered.stderr || "PDF floorplan rendering failed.");
+  return `${renderPrefix}.png`;
+}
+
+const execFloorplanTool = promisify(execFile);
+async function previewFloorplanGeometry(source, cameraSemantic = false) {
+  const match = typeof source === "string" && /^data:(image\/(?:png|jpeg|webp)|application\/pdf);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(source);
+  if (!match || match[2].length > 13_981_016) fail("請上傳 10 MB 以內的 PDF、JPG、PNG 或 WebP。", "FLOORPLAN_PREVIEW_INPUT_INVALID");
+  const media = match[1].toLowerCase();
+  const extension = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }[media];
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length || bytes.length > 10 * 1024 * 1024) fail("平面圖檔案大小不符。", "FLOORPLAN_PREVIEW_INPUT_INVALID");
+  const directory = mkdtempSync(join(tmpdir(), "stylematch-geometry-"));
+  const input = join(directory, "source." + extension);
+  const prefix = join(directory, "page");
+  const output = join(directory, "geometry.json");
+  try {
+    writeFileSync(input, bytes);
+    const options = { cwd: root, timeout: 120000, windowsHide: true };
+    const isPdf = extension === "pdf";
+    if (isPdf) await execFloorplanTool(FLOORPLAN_PDFTOPPM, ["-f", "1", "-singlefile", "-png", "-scale-to", "1600", input, prefix], options);
+    const raster = isPdf ? "data:image/png;base64," + readFileSync(prefix + ".png").toString("base64") : null;
+    let geometry;
+    try {
+      await execFloorplanTool(COMFYUI_PYTHON, [join(root, "scripts", "parse_floorplan_geometry.py"), "--input", isPdf ? prefix + ".png" : input, "--output", output], options);
+      geometry = JSON.parse(readFileSync(output, "utf8"));
+    } catch {
+      if (!isPdf) fail("本機無法讀取此圖檔。請確認檔案可開啟。", "FLOORPLAN_PREVIEW_PARSE_FAILED", 422);
+    }
+    const { rooms = [], walls = [], openings = [], confidence = 0 } = geometry || {};
+    if (cameraSemantic) {
+      const {extractCameraPlan} = await import('./camera-plan.mjs');
+      const plan = await extractCameraPlan(raster || source,{key:GOOGLE_GENAI_API_KEY,
+        width:geometry?.parser?.source_width_px,height:geometry?.parser?.source_height_px});
+      writeFileSync(output, JSON.stringify(plan));
+      const refined = await execFloorplanTool(COMFYUI_PYTHON, [join(root,"..","scripts","refine_camera_windows.py"), isPdf ? prefix + ".png" : input, output], options);
+      return JSON.parse(refined.stdout);
+    }
+    return { units: "mm", rooms, walls, openings, confidence, raster, source_page: 1,
+      mm_per_pixel: geometry?.parser?.mm_per_pixel || 10, requires_confirmation: true };
+  } catch (error) {
+    if (cameraSemantic) {
+      const known = /^(?:鏡位辨識|門窗複核)/.test(error.message);
+      const message = known ? error.message : error.name === "TimeoutError" ? "鏡位辨識服務逾時，請重試。" : error instanceof SyntaxError ? "鏡位辨識未傳回完整資料，請重試。" : "鏡位圖面處理未完成。";
+      fail(message, "CAMERA_PREVIEW_FAILED", 422);
+    }
+    fail("本機無法解析此平面圖。請確認檔案可開啟，或改用線條清晰的圖面。", "FLOORPLAN_PREVIEW_PARSE_FAILED", 422);
+  } finally {
+    for (const file of [input, prefix + ".png", output]) if (existsSync(file)) unlinkSync(file);
+    rmdirSync(directory);
+  }
+}
+
 async function parseFloorplan(projectId, payload, ctx) {
   const floorplanRef = String(payload.floorplan_ref || "").trim();
   if (!floorplanRef) fail("floorplan_ref is required.", "FLOORPLAN_REF_REQUIRED");
@@ -1004,10 +1076,7 @@ async function parseFloorplan(projectId, payload, ctx) {
       writeFileSync(sourcePath, Buffer.from(await response.arrayBuffer()));
       let imagePath = sourcePath;
       if (extension === "pdf") {
-        const renderPrefix = join(parseDir, "page");
-        const rendered = spawnSync(FLOORPLAN_PDFTOPPM, ["-f", "1", "-singlefile", "-png", "-r", "150", sourcePath, renderPrefix], { encoding: "utf8", timeout: 120000, windowsHide: true });
-        if (rendered.error || rendered.status !== 0) throw new Error(rendered.error?.message || rendered.stderr || "PDF floorplan rendering failed.");
-        imagePath = `${renderPrefix}.png`;
+        imagePath = renderFloorplanPdf(sourcePath, join(parseDir, "page"));
       }
       const outputPath = join(parseDir, "geometry.json");
       const parserScript = join(root, "scripts", "parse_floorplan_geometry.py");
@@ -2224,7 +2293,7 @@ async function uploadComfySource(sourceUrl, aiTaskId) {
   const sourceResponse = await fetch(sourceUrl);
   if (!sourceResponse.ok) throw new Error(`Source image could not be read (${sourceResponse.status}).`);
   const blob = await sourceResponse.blob();
-  const extension = blob.type.includes("png") ? "png" : "jpg";
+  const extension = blob.type.includes("png") ? "png" : blob.type.includes("webp") ? "webp" : "jpg";
   const filename = `${aiTaskId}-source.${extension}`;
   const form = new FormData();
   form.append("image", blob, filename);
@@ -2251,6 +2320,10 @@ function serializeImageTask(row) {
 
 async function createImageTask(payload, ctx) {
   if (!payload.prompt?.trim()) fail("prompt is required.", "AI_PROMPT_REQUIRED");
+  const floorplanBirdseye = payload.output_type === "floorplan_birdseye";
+  const floorplan = floorplanBirdseye || ["floorplan_region_redraw", "floorplan_room_view"].includes(payload.output_type);
+  if (floorplan && payload.provider != null && payload.provider !== "google_gemini")
+    fail("平面圖只支援 Gemini 生圖。", "FLOORPLAN_PROVIDER_UNSUPPORTED", 400);
   let operation;
   try {
     operation = normalizeVisualEditOperation(payload.operation || {}, payload.source_media_urls || []);
@@ -2271,6 +2344,8 @@ async function createImageTask(payload, ctx) {
   }
   if (existing) {
     assertAiTaskAuthorization(existing.ai_task_id, ctx);
+    if (floorplan && (existing.provider_id !== "google_gemini" || existing.requested_output_type !== payload.output_type))
+      fail("這個請求識別碼已用於不同的生圖流程。", "FLOORPLAN_TASK_CONFLICT", 409);
     const current = await refreshImageTask(existing.ai_task_id);
     if (current.status === 'failed' && current.error === 'COMFYUI_TASK_LOST') {
       return createImageTask(payload, { ...ctx, idempotency_key: `${ctx.idempotency_key}:recovery:${existing.ai_task_id}` });
@@ -2285,26 +2360,50 @@ async function createImageTask(payload, ctx) {
   const negativePrompt = payload.negative_prompt || "low quality, blurry, distorted, watermark, text, unsafe construction detail";
   const panorama = payload.output_type === "equirectangular_2_1";
   const sourceMedia = Array.isArray(payload.source_media_urls) ? payload.source_media_urls.find(Boolean) : null;
-  const requestedProvider = panorama ? "comfyui" : (payload.provider || AI_IMAGE_PROVIDER);
+  const requestedProvider = floorplan ? "google_gemini" : panorama ? "comfyui" : (payload.provider || AI_IMAGE_PROVIDER);
   if (requestedProvider === "google_gemini") {
     let generated;
     try {
+      if (!GOOGLE_GENAI_API_KEY) fail("Gemini 生圖尚未在本機後端設定。", "GOOGLE_IMAGE_PROVIDER_NOT_CONFIGURED", 503);
+      if (floorplan && operation.floorplan_gemini_consent !== true) fail("請先確認本次圖面可傳送至 Gemini。", "FLOORPLAN_GEMINI_CONSENT_REQUIRED", 400);
+      const sourceImages = floorplan ? await floorplanGeminiInputs(payload.output_type, payload.source_media_urls, data => {
+        const directory = mkdtempSync(join(tmpdir(), "stylematch-floorplan-"));
+        const pdf = join(directory, "source.pdf");
+        const png = join(directory, "page.png");
+        try {
+          writeFileSync(pdf, data);
+          renderFloorplanPdf(pdf,join(directory,"page"));
+          return readFileSync(png);
+        } catch {
+          fail("無法讀取 PDF 第 1 頁。未扣點。", "FLOORPLAN_PDF_UNREADABLE", 400);
+        } finally {
+          for (const file of [pdf, png]) if (existsSync(file)) unlinkSync(file);
+          rmdirSync(directory);
+        }
+      }, floorplanBirdseye ? undefined : operation.camera_pipeline) : undefined;
+      const drawing=floorplanBirdseye ? sourceImages[0] : null;
+      const raster = drawing?.mimeType === "image/png" ? drawing.data : null;
+      const rasterSize = raster?.length >= 24 && raster.toString("ascii", 12, 16) === "IHDR"
+        ? { width: raster.readUInt32BE(16), height: raster.readUInt32BE(20) } : null;
       generated = await generateGeminiImage({
         apiKey: GOOGLE_GENAI_API_KEY,
-        defaultModel: GOOGLE_IMAGE_DEFAULT_MODEL,
-        highModel: GOOGLE_IMAGE_HIGH_QUALITY_MODEL,
+        defaultModel: floorplan ? FLOORPLAN_IMAGE_MODEL : GOOGLE_IMAGE_DEFAULT_MODEL,
+        highModel: floorplan ? FLOORPLAN_IMAGE_MODEL : GOOGLE_IMAGE_HIGH_QUALITY_MODEL,
         quality: payload.quality || "standard",
         prompt: payload.prompt.trim(),
-        width,
-        height,
-        mimeType: "image/png",
+        sourceImages,
+        width: rasterSize?.width || width,
+        height: rasterSize?.height || height,
+        mimeType: floorplan ? "image/jpeg" : "image/png",
       });
+      if(floorplanBirdseye) generated.requestContract=birdContract;
     } catch (error) {
       fail(error.message, error.code || "GEMINI_IMAGE_REQUEST_FAILED", error.status || 502);
     }
     const cloudDir = join(dataDir, "cloud-image-tasks");
     mkdirSync(cloudDir, { recursive: true });
-    const outputPath = join(cloudDir, `${aiTaskId}.png`);
+    const extension = generated.mimeType === "image/jpeg" ? "jpg" : "png";
+    const outputPath = join(cloudDir, `${aiTaskId}.${extension}`);
     writeFileSync(outputPath, generated.bytes);
     const qualityReport = inspectGeneratedImage({ bytes: generated.bytes, contentType: generated.mimeType, expectedWidth: width, expectedHeight: height, outputType: payload.output_type || "perspective_draft" });
     const outputSha256 = createHash("sha256").update(generated.bytes).digest("hex");
@@ -3240,7 +3339,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/v1/ai/health") {
       let comfyui = "offline";
       try { const response = await fetch(`${COMFYUI_URL}/system_stats`); if (response.ok) comfyui = "online"; } catch { /* Report offline below. */ }
-      return send(req, res, 200, { status: "ok", adapter: AI_IMAGE_PROVIDER, default_provider: AI_IMAGE_PROVIDER, cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] }, local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true }, workflow_version: "stylematch-sdxl-v1", panorama_workflow_version: PANORAMA_WORKFLOW_VERSION, panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1", panorama_provider: "comfyui" });
+      return send(req, res, 200, { status: "ok", adapter: AI_IMAGE_PROVIDER, default_provider: AI_IMAGE_PROVIDER, cloud_image: { configured: Boolean(GOOGLE_GENAI_API_KEY), floorplan_reference_inputs: true, bird_layout_contract: birdContract, floorplan_image_model: FLOORPLAN_IMAGE_MODEL, default_model: GOOGLE_IMAGE_DEFAULT_MODEL, high_quality_model: GOOGLE_IMAGE_HIGH_QUALITY_MODEL, output_count_per_request: 1, four_image_strategy: "four_independent_calls", synthid_required: true, supported_output_formats: ["image/png", "image/jpeg"] }, local_image: { adapter: "comfyui", status: comfyui, comfyui_url: COMFYUI_URL, checkpoint: COMFYUI_CHECKPOINT, independent_fallback: true }, workflow_version: "stylematch-sdxl-v1", panorama_workflow_version: PANORAMA_WORKFLOW_VERSION, panorama_input: "front_right_back_left", panorama_projection: "equirectangular_2_1", panorama_provider: "comfyui" });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ai/style-vision/health") {
       let models = [];
@@ -3261,6 +3360,56 @@ const server = createServer(async (req, res) => {
       });
     }
     req.oidcClaims = await authenticateOidcRequest(req, { issuer: OIDC_ISSUER, audience: OIDC_AUDIENCE });
+    if (url.pathname.startsWith('/api/v1/stylematch/subscription-wallets')) {
+      const localAddress = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      if (process.env.STYLEMATCH_SUBSCRIPTION_ACCEPTANCE !== '1' || !localAddress || req.headers['x-forwarded-for'] || OIDC_ISSUER) {
+        return send(req, res, 403, { message: '訂閱帳本目前僅開放明確啟用的本機驗收，尚非正式付款服務。' });
+      }
+      assertWriteAccess(req);
+      const root = '/api/v1/stylematch/subscription-wallets';
+      const adminAction = req.method === 'POST' && (
+        ['/admin-credit','/admin-list','/local-activation'].includes(url.pathname.slice(root.length)) ||
+        /^\/[^/]+\/members$/.test(url.pathname.slice(root.length)));
+      if (adminAction) {
+        const expected = process.env.STYLEMATCH_POINTS_ADMIN_TOKEN;
+        if (!expected || expected.length < 32) return send(req,res,503,{message:'尚未設定本機點數管理金鑰。'});
+        const payload = await readBody(req);
+        const digest = value => createHash('sha256').update(value).digest();
+        if (typeof payload.admin_token !== 'string' || !timingSafeEqual(digest(expected),digest(payload.admin_token)))
+          return send(req,res,403,{message:'管理員驗證失敗。'});
+        try {
+          if (url.pathname.endsWith('/admin-list')) {
+            const wallets=db.prepare('SELECT id,owner FROM sm_wallets WHERE tenant=? ORDER BY owner').all(ctx.tenant_id);
+            return send(req,res,200,{wallets:wallets.map(w=>subscriptionWallet.status(w.id,{...ctx,user_id:w.owner}))});
+          }
+          if (url.pathname.endsWith('/local-activation')) return send(req,res,201,subscriptionWallet.activateLocal(payload,ctx));
+          if (url.pathname.endsWith('/members')) {
+            const id=decodeURIComponent(url.pathname.split('/').at(-2));
+            const w=db.prepare('SELECT owner FROM sm_wallets WHERE tenant=? AND id=?').get(ctx.tenant_id,id);
+            if (!w) return send(req,res,404,{message:'找不到錢包'});
+            return send(req,res,200,subscriptionWallet.setMember(id,payload.user_id,payload.remove===true,{...ctx,user_id:w.owner}));
+          }
+          return send(req,res,200,subscriptionWallet.creditTestPoints(payload,ctx));
+        }
+        catch (error) { return send(req,res,400,{message:error.message}); }
+      }
+      if (req.method === 'GET' && url.pathname === root) return send(req,res,200,{wallets:subscriptionWallet.list(ctx).map(({id,owner,balance,subscriptions})=>({id,owner,balance,subscriptions:subscriptions.map(({ends_at,snapshot})=>({ends_at,snapshot:{terms:{planId:snapshot.terms.planId}}}))}))});
+      const billingRoute = url.pathname.match(/^\/api\/v1\/stylematch\/subscription-wallets\/([^/]+)\/image-charges$/);
+      const proposalBillingRoute = url.pathname.match(/^\/api\/v1\/stylematch\/subscription-wallets\/([^/]+)\/proposals$/);
+      if (req.method === 'POST' && proposalBillingRoute) {
+        const payload = await readBody(req);
+        assertStyleMatchCaseAuthorization(payload.project?.case_code, ctx);
+        return send(req, res, 200, generateSubscriptionProposal(decodeURIComponent(proposalBillingRoute[1]), payload, ctx));
+      }
+      if (req.method === 'POST' && billingRoute) {
+        const payload = await readBody(req);
+        assertAiTaskAuthorization(payload.task_id, ctx);
+        const task = db.prepare('SELECT * FROM ai_image_tasks WHERE ai_task_id=?').get(payload.task_id);
+        return send(req, res, 200, await billVerifiedImage({ wallet: subscriptionWallet, walletId: decodeURIComponent(billingRoute[1]), task, ctx, readOutput: readImageTaskOutput, direction: payload.direction,
+          readDirections: row => JSON.parse(readFileSync(join(dataDir, 'panorama-tasks', row.ai_task_id, 'direction-references.json'), 'utf8')) }));
+      }
+      return send(req, res, 404, { message: 'Unknown subscription wallet route' });
+    }
     if (req.oidcClaims) Object.assign(ctx, requestContext(req));
     assertRequestContext(req, req.method !== "GET");
     const isCaseRequest = url.pathname === "/api/v1/isafe/cases"
@@ -3272,6 +3421,29 @@ const server = createServer(async (req, res) => {
       || (url.pathname.startsWith("/api/v1/ai/image-tasks") && !url.pathname.endsWith("/image"))
       || ["/api/v1/handovers", "/api/handoffs/isafe", "/api/v1/isafe/case-create", "/api/v1/isafe/direct-intakes"].includes(url.pathname);
     if (isCaseRequest) assertCaseRequestContext(req);
+    if (req.method === "POST" && ["/api/v1/stylematch/floorplan/blender-camera","/api/v1/stylematch/floorplan/blender-scene","/api/v1/stylematch/floorplan/blender-preview"].includes(url.pathname)) {
+      assertWriteAccess(req);
+      assertMemberTier(ctx, ["headquarter","dealer","certified_member"], "floorplan_blender_camera");
+      if (!["127.0.0.1","::1","localhost"].includes(HOST)) fail("僅開放本機鏡位渲染。","LOCAL_CAMERA_ONLY",403);
+      const payload=await readBody(req);
+      try {
+        const scope=[ctx.tenant_id,ctx.organization_id,ctx.user_id];
+        if(url.pathname.endsWith("/blender-scene"))return send(req,res,200,await prepareCameraScene(payload,GOOGLE_GENAI_API_KEY,scope));
+        if(url.pathname.endsWith("/blender-preview"))return send(req,res,200,await previewCamera(payload,scope));
+        return send(req,res,200,await prepareBlenderCamera(payload,GOOGLE_GENAI_API_KEY,scope));
+      } catch (err) {
+        console.warn("Blender camera preparation:",err.code || err.name);
+        if(err.code==="CAMERA_PREVIEW_EXPIRED")return send(req,res,409,{message:err.message,code:err.code});
+        if(err.code==="CAMERA_GROUNDING_MISMATCH")return send(req,res,422,{message:err.message,code:err.code});
+        fail("Blender 鏡位未完成，請確認本機建模與圖面辨識服務。未生成效果圖或扣點。","BLENDER_CAMERA_FAILED",422);
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/v1/stylematch/floorplan/geometry-preview") {
+      assertWriteAccess(req);
+      assertMemberTier(ctx, ["headquarter", "dealer", "certified_member"], "floorplan_geometry_preview");
+      const payload = await readBody(req);
+      return send(req, res, 200, await previewFloorplanGeometry(payload.source, payload.camera_semantic === true));
+    }
     if (req.method === 'POST' && url.pathname === '/api/v1/stylematch/stylemix/analyze') {
       assertWriteAccess(req);
       assertMemberTier(ctx, ['headquarter', 'dealer', 'certified_member'], 'stylemix_analyze');

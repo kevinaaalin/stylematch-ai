@@ -52,9 +52,9 @@ export default function PhotoUploadForm({ formData, onChange }) {
           throw new Error('請上傳圖片檔案（JPG、PNG等格式）');
         }
         
-        // 本地版以瀏覽器儲存，限制單檔 1MB 避免超過容量
-        if (file.size > 1 * 1024 * 1024) {
-          throw new Error('本地版圖片檔案不能超過 1MB');
+        // 本地版以瀏覽器儲存，限制單檔 3 MB 避免超過容量
+        if (file.size > 3 * 1024 * 1024) {
+          throw new Error('本地版圖片檔案不能超過 3 MB');
         }
         
         
@@ -224,7 +224,7 @@ export default function PhotoUploadForm({ formData, onChange }) {
               拖拽照片到此處，或點擊下方按鈕選擇檔案
             </p>
             <p className="text-xs text-stone-500 mb-3">
-              支援 JPG、PNG 格式，本地版單檔不超過 1MB
+              支援 JPG、PNG 格式，本地版單檔不超過 3 MB
             </p>
             
             <Button

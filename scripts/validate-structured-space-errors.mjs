@@ -6,7 +6,7 @@ let requests = 0;
 globalThis.fetch = async () => { requests++; throw new Error('unexpected network request'); };
 const api = await import('../src/lib/structuredSpaceApi.js');
 for (const [name, call] of Object.entries(api)) {
-  if (name === 'getPlatformCapabilities') continue;
+  if (name === 'getPlatformCapabilities' || name === 'localAccountId') continue;
   let result;
   assert.doesNotThrow(() => { result = call('test-project', {}); }, name);
   assert.ok(result instanceof Promise, name);

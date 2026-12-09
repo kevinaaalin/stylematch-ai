@@ -16,6 +16,8 @@ assert.equal(result.project.proposal_versions.length, 1);
 assert.equal(result.project.single_proposal_delivery.version_id, result.project.proposal_versions[0].version_id);
 const saved = memory.get('stylematch_local_mvp_v1');
 assert.equal(localStore.generateProposalWithPoints('single').reused, true);
+assert.equal((await localStore.generateProposalWithSelectedWallet('single')).reused, true);
+await assert.rejects(localStore.generateProposalWithSelectedWallet('single', {idempotencyKey:'different'}), /已交付/);
 assert.equal(memory.get('stylematch_local_mvp_v1'), saved);
 assert.equal(result.project.proposal_versions[0].project_snapshot.reference_revisions.length, 4);
 console.log('PASS local single-plan store: zero points, saved immutable proposal, repeat reused without debit');

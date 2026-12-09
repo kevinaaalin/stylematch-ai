@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { prepareSubscriptionImage } from '../src/lib/subscriptionImageTransaction.js';
+const db = { projects: [{ project_id: 'p', reference_revisions: [] }], point_balance: 100, point_ledger: [] };
+const data = { image_url: '/fixture.png', source_task_id: 'task', task_status: 'completed' };
+const payment = { type: 'image', cost: 10, idempotencyKey: 'task' };
+const ids = { revisionId: 'r', transactionId: 't', at: '2026-11-24' };
+const first = prepareSubscriptionImage(db, 'p', data, payment, ids, 'wallet');
+assert.equal(first.database.point_balance, 100);
+assert.equal(first.transaction.points, 0);
+assert.equal(first.transaction.external_points, -10);
+assert.equal(db.point_ledger.length, 0);
+const retry = prepareSubscriptionImage(first.database, 'p', data, payment, ids, 'wallet');
+assert.equal(retry.reused, true);
+assert.equal(retry.database.point_balance, 100);
+assert.throws(() => prepareSubscriptionImage(first.database, 'p', data, payment, ids, 'different-wallet'));
+assert.throws(() => prepareSubscriptionImage(db, 'p', { ...data, task_status: 'failed' }, payment, ids, 'wallet'));
+console.log('PASS subscription image save preserves legacy balance; retries and wallet conflicts checked.');

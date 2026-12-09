@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import { floorplanRevisions, floorplanSource } from '../src/lib/floorplanRevisions.js';
+const plan = { revision_id: 'plan', image_role: 'floor_plan', image_url: '/plan.png' };
+const aerial = { revision_id: 'aerial', image_role: 'floorplan_birdseye', image_url: '/aerial.png', source_image_url: '/plan.png' };
+const edit = { revision_id: 'edit', image_role: 'floorplan_region_redraw', image_url: '/edit.png', source_image_url: '/aerial.png' };
+const project = { reference_revisions: [plan, aerial, edit, { revision_id: 'room', image_role: 'ai_reference', image_url: '/bedroom.png' }, { ...plan, revision_id: 'archived', status: 'archived' }] };
+const before = JSON.stringify(project);
+assert.deepEqual(floorplanRevisions(project).map(item => item.revision_id), ['plan', 'aerial', 'edit']);
+assert.equal(floorplanSource(project, edit), '/plan.png');
+assert.deepEqual(floorplanRevisions(null), []);
+assert.deepEqual(floorplanRevisions({ reference_revisions: [] }), []);
+assert.equal(floorplanSource(project, { revision_id: 'missing' }), '');
+assert.equal(floorplanSource({ reference_revisions: [{ revision_id: 'cycle', image_url: '/x', source_image_url: '/x' }] }, { revision_id: 'cycle', image_url: '/x', source_image_url: '/x' }), '');
+assert.equal(JSON.stringify(project), before);
+console.log('PASS current-project floorplan filtering, lineage, missing sources, cycle guard and immutability.');

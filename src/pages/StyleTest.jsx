@@ -9,11 +9,19 @@ import { ArrowRight, CheckCircle, Loader2, MailCheck, Sparkles, Star, Undo2 } fr
 import { styleTestImages as styleImages, STYLE_TEST_IMAGE_MANIFEST_VERSION } from "../data/styleTestImageManifest";
 import { STYLE_KEYS } from "../data/styleCatalog";
 import ContactForm from "../components/styletest/ContactForm";
-import { createStyleTestQuestionSet } from "../lib/styleTestSampling";
+import { createStyleTestQuestionSet, STYLE_TEST_EXTRA_GROUPS } from "../lib/styleTestSampling";
 import { scoreStyleRatings } from "../lib/styleTestScoring";
 import { createPageUrl } from "@/utils";
 
-const FULL_MINIMUM = 15;
+const EXTRA_GROUP_STORAGE_KEY = "stylematch.style-test.next-extra-group";
+
+function readNextExtraGroup() {
+  return window.localStorage.getItem(EXTRA_GROUP_STORAGE_KEY) === STYLE_TEST_EXTRA_GROUPS.B ? STYLE_TEST_EXTRA_GROUPS.B : STYLE_TEST_EXTRA_GROUPS.A;
+}
+
+function oppositeGroup(group) {
+  return group === STYLE_TEST_EXTRA_GROUPS.A ? STYLE_TEST_EXTRA_GROUPS.B : STYLE_TEST_EXTRA_GROUPS.A;
+}
 
 const RATING_OPTIONS = [
   { value: 1, label: "完全不喜歡" },
@@ -35,7 +43,7 @@ function calculateStyleResult(allRatings, mode, totalImages) {
     ranked_style_ids: scoring.ranked_style_ids,
     primary_style: scoring.primary_style,
     secondary_style: scoring.secondary_style,
-    scoring_method: "direct_star_sum_v1",
+    scoring_method: "per_style_average_v2",
     test_mode: mode,
     completed_count: completedCount,
     total_images: totalImages,
@@ -47,7 +55,8 @@ function calculateStyleResult(allRatings, mode, totalImages) {
 
 export default function StyleTest() {
   const navigate = useNavigate();
-  const [questionImages, setQuestionImages] = useState(() => createStyleTestQuestionSet(styleImages));
+  const [extraGroup, setExtraGroup] = useState(readNextExtraGroup);
+  const [questionImages, setQuestionImages] = useState(() => createStyleTestQuestionSet(styleImages, { extraGroup }));
   const [mode, setMode] = useState("full");
   const [currentStep, setCurrentStep] = useState(0);
   const [quickRatings, setQuickRatings] = useState([]);
@@ -56,6 +65,10 @@ export default function StyleTest() {
   const [userInfo, setUserInfo] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [postSubmitStep, setPostSubmitStep] = useState("confirmation");
+
+  useEffect(() => {
+    window.localStorage.setItem(EXTRA_GROUP_STORAGE_KEY, oppositeGroup(extraGroup));
+  }, [extraGroup]);
 
   useEffect(() => {
     if (!userInfo || postSubmitStep !== "confirmation") return undefined;
@@ -84,6 +97,8 @@ export default function StyleTest() {
   const quickProgress = Math.round((currentStep / questionImages.length) * 100);
 
   const resetTest = (nextMode) => {
+    const nextExtraGroup = oppositeGroup(extraGroup);
+    setExtraGroup(nextExtraGroup);
     setMode(nextMode);
     setCurrentStep(0);
     setQuickRatings([]);
@@ -91,7 +106,7 @@ export default function StyleTest() {
     setTestResult(null);
     setUserInfo(null);
     setPostSubmitStep("confirmation");
-    setQuestionImages(createStyleTestQuestionSet(styleImages));
+    setQuestionImages(createStyleTestQuestionSet(styleImages, { extraGroup: nextExtraGroup }));
   };
 
   const handleContactSubmit = (submittedUserInfo) => {
@@ -119,7 +134,7 @@ export default function StyleTest() {
 
     if (nextStep === questionImages.length) {
       setTimeout(() => {
-        setTestResult(calculateStyleResult(nextRatings, "quick_30", questionImages.length));
+        setTestResult(calculateStyleResult(nextRatings, "quick_30_ab", questionImages.length));
       }, 250);
     }
   };
@@ -138,8 +153,8 @@ export default function StyleTest() {
   };
 
   const showFullResult = () => {
-    if (completedFullCount < FULL_MINIMUM) return;
-    setTestResult(calculateStyleResult(fullRatings, "expanded_30", questionImages.length));
+    if (questionImages.length === 0 || completedFullCount !== questionImages.length) return;
+    setTestResult(calculateStyleResult(fullRatings, "expanded_30_ab", questionImages.length));
   };
 
   if (testResult && userInfo === null) {
@@ -221,7 +236,7 @@ export default function StyleTest() {
             從圖片直覺找出你的裝修風格
           </h1>
           <p className="mt-3 text-base text-stone-600 sm:text-lg">
-            網頁版可展開 30 張圖片一次評分；也可以切換成逐張快速測驗，依序完成同一組 30 張圖片。
+            每次共 30 張：20 種風格各抽 1 張，再由 A／B 輪替組的 10 種風格各加抽 1 張；也可切換逐張快速測驗。
           </p>
         </div>
 
@@ -278,13 +293,10 @@ export default function StyleTest() {
                     <p className="text-sm font-medium text-stone-600">
                       已評分 {completedFullCount} / {questionImages.length} 張
                     </p>
-                    <p className="mt-1 text-xs text-stone-500">
-                      評滿 {FULL_MINIMUM} 張即可看結果；完成 30 張會提高結果信心度。
-                    </p>
                   </div>
                   <Button
                     onClick={showFullResult}
-                    disabled={completedFullCount < FULL_MINIMUM}
+                    disabled={questionImages.length === 0 || completedFullCount !== questionImages.length}
                     className="bg-stone-900 text-white hover:bg-stone-800"
                   >
                     查看風格結果
@@ -331,6 +343,19 @@ export default function StyleTest() {
                   </article>
                 );
               })}
+            </div>
+            <div className="mt-6 flex flex-col gap-3 border-t border-stone-200 py-6 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm font-medium text-stone-600">
+                已評分 {completedFullCount} / {questionImages.length} 張
+              </p>
+              <Button
+                type="button"
+                onClick={showFullResult}
+                disabled={questionImages.length === 0 || completedFullCount !== questionImages.length}
+                className="w-full bg-stone-900 text-white hover:bg-stone-800 sm:w-auto"
+              >
+                查看風格結果
+              </Button>
             </div>
           </section>
         ) : (

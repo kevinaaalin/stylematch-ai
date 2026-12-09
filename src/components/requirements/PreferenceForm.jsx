@@ -34,8 +34,8 @@ export default function PreferenceForm({ formData, onChange }) {
           throw new Error('請上傳圖片檔案（JPG、PNG等格式）');
         }
         
-        if (file.size > 1 * 1024 * 1024) {
-          throw new Error('本地版圖片檔案不能超過 1MB');
+        if (file.size > 3 * 1024 * 1024) {
+          throw new Error('本地版圖片檔案不能超過 3 MB');
         }
         
         console.log(`正在上傳參考照片 ${i + 1}/${files.length}: ${file.name}`);

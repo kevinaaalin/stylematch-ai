@@ -10,12 +10,30 @@ const closestAspectRatio = (width, height) => [[1, 1], [4, 3], [3, 4], [16, 9], 
   .reduce((best, item) => Math.abs(item[0] / item[1] - width / height) < Math.abs(best[0] / best[1] - width / height) ? item : best).join(":");
 
 function extractImage(payload) {
-  const direct = (payload?.outputs || []).find((item) => item?.type === "image" && item?.data);
-  const parts = payload?.candidates?.flatMap((candidate) => candidate?.content?.parts || []) || [];
-  const inline = parts.find((part) => part?.inlineData?.data || part?.inline_data?.data);
-  const data = direct?.data || inline?.inlineData?.data || inline?.inline_data?.data;
-  if (!data) throw Object.assign(new Error("Gemini did not return an image."), { code: "GEMINI_IMAGE_MISSING" });
-  return { bytes: Buffer.from(data, "base64"), mimeType: inline?.inlineData?.mimeType || inline?.inline_data?.mime_type || "image/png" };
+  const stepContent = (payload?.steps || []).filter(step => step?.type === "model_output").flatMap(step => step.content || []);
+  const outputs = [...stepContent, ...(payload?.outputs || [])];
+  const candidates = payload?.candidates || [];
+  const parts = candidates.flatMap(candidate => candidate?.content?.parts || []).filter(part => !part?.thought);
+  const images = [payload?.output_image, ...outputs.filter(item => item?.type === "image"),
+    ...parts.map(part => part?.inlineData || part?.inline_data)];
+  for (const item of images) {
+    const mimeType = item?.mime_type || item?.mimeType || "image/png";
+    if (typeof item?.data !== "string" || !mimeType.startsWith("image/")) continue;
+    const bytes = Buffer.from(item.data, "base64");
+    if (bytes.length) return { bytes, mimeType };
+  }
+
+  const reasons = [payload?.promptFeedback?.blockReason, payload?.prompt_feedback?.block_reason,
+    payload?.error?.code, ...candidates.map(candidate => candidate?.finishReason || candidate?.finish_reason)];
+  const safety = reasons.some(reason => typeof reason === "string" && /^(SAFETY|IMAGE_SAFETY|PROHIBITED_CONTENT|IMAGE_PROHIBITED_CONTENT|BLOCKLIST|SPII|MODEL_ARMOR)$/i.test(reason));
+  const textOnly = [payload?.output_text, ...outputs.filter(item => item?.type === "text").map(item => item.text),
+    ...parts.map(part => part?.text)].some(value => typeof value === "string" && value.trim());
+  const [code, message] = safety
+    ? ["GEMINI_IMAGE_BLOCKED", "Gemini 的安全篩選未提供圖片。請確認圖面不含個人資訊，再決定是否重試。"]
+    : textOnly
+      ? ["GEMINI_IMAGE_TEXT_ONLY", "Gemini 只回傳文字，沒有生成圖片。可調整生圖要求後再試。"]
+      : ["GEMINI_IMAGE_MISSING", "Gemini 這次未回傳可用圖片。可重試一次；若仍失敗，請聯絡管理員。"];
+  throw Object.assign(new Error(message), { code });
 }
 
 export async function generateGeminiImage(options, dependencies = {}) {

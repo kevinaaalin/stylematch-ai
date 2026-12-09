@@ -19,7 +19,7 @@ const ENTITY_OPTIONS = [
   { value: "dimensions", label: "尺寸" },
 ];
 
-export default function StructuredSpacePanel({ projectId, project, floorPlanUrl }) {
+export default function StructuredSpacePanel({ projectId, project, floorPlanUrl, domain = "all" }) {
   const [roomName, setRoomName] = useState("客餐廳");
   const [confidence, setConfidence] = useState(70);
   const [roomPolygon, setRoomPolygon] = useState("0,0 5000,0 5000,4000 0,4000");
@@ -307,6 +307,7 @@ export default function StructuredSpacePanel({ projectId, project, floorPlanUrl 
   };
   return (
     <section className="border-y border-stone-200 bg-stone-50 py-5">
+      {domain !== "proposal" && <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div><h2 className="flex items-center gap-2 text-lg font-semibold"><Database className="h-5 w-5" />空間資料快照</h2><p className="mt-1 text-sm text-stone-600">將平面圖轉成可版本管理的房間、牆面、開口與動線資料。</p></div>
         <div className="flex items-center gap-2"><Badge variant="outline">SS-01 Candidate</Badge><Button size="icon" variant="ghost" title="重新整理" onClick={refresh} disabled={!projectId || busy === "load"}>{busy === "load" ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}</Button></div>
@@ -337,6 +338,8 @@ export default function StructuredSpacePanel({ projectId, project, floorPlanUrl 
         <LayoutPlanCanvas rooms={latest.structured_space.rooms} placements={placements} onPlacementChange={movePlacement} />
       </div>}
       {latest && <div className="mt-5 border-t border-stone-200 pt-5"><div className="mb-3 flex items-center justify-between"><h3 className="flex items-center gap-2 text-sm font-semibold"><Armchair className="h-4 w-4" />Layout Studio · 確定性驗證</h3><Badge variant="outline">AL-01 Candidate</Badge></div><div className="grid gap-4 lg:grid-cols-[1.2fr_.8fr]"><div className="space-y-3"><div className="flex justify-end"><Button size="sm" variant="outline" onClick={addPlacement}><Plus className="mr-2 h-4 w-4" />新增家具</Button></div>{placements.map((item, index) => <div key={`${index}-${item.id}`} className="grid gap-2 border-t border-stone-200 pt-3 sm:grid-cols-4"><label className="text-xs font-medium">家具 ID<Input className="mt-1" value={item.id} onChange={(event) => updatePlacement(index, "id", event.target.value)} /></label><label className="text-xs font-medium">房間 ID<Input className="mt-1" value={item.room_id} onChange={(event) => updatePlacement(index, "room_id", event.target.value)} /></label><label className="text-xs font-medium">X<Input className="mt-1" type="number" value={item.x} onChange={(event) => updatePlacement(index, "x", event.target.value)} /></label><label className="text-xs font-medium">Y<Input className="mt-1" type="number" value={item.y} onChange={(event) => updatePlacement(index, "y", event.target.value)} /></label><label className="text-xs font-medium">寬 mm<Input className="mt-1" type="number" value={item.width} onChange={(event) => updatePlacement(index, "width", event.target.value)} /></label><label className="text-xs font-medium">深 mm<Input className="mt-1" type="number" value={item.depth} onChange={(event) => updatePlacement(index, "depth", event.target.value)} /></label><label className="text-xs font-medium">旋轉角度<Input className="mt-1" type="number" value={item.rotation} onChange={(event) => updatePlacement(index, "rotation", event.target.value)} /></label><div className="flex items-end"><Button size="icon" variant="ghost" title="移除家具" onClick={() => removePlacement(index)} disabled={placements.length === 1}><Trash2 className="h-4 w-4" /></Button></div></div>)}<Button className="w-full" onClick={validateLayout} disabled={busy === "layout"}>{busy === "layout" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}檢查 {placements.length} 件家具</Button></div><div className="border-y border-stone-200">{layouts.length ? layouts.slice(0, 4).map((layout) => { const newestRevision = Math.max(...layouts.map((item) => item.revision)); return <div key={layout.layout_id} className="border-b border-stone-200 py-3 text-sm last:border-b-0"><div className="flex items-center justify-between"><span>配置版本 {layout.revision} · {layout.score} 分</span><Badge className={layout.status === "approved" ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100" : layout.validation.valid ? "bg-blue-100 text-blue-800 hover:bg-blue-100" : "bg-red-100 text-red-800 hover:bg-red-100"}>{layout.status === "approved" ? "已核准" : layout.validation.valid ? "通過" : "有衝突"}</Badge></div><p className="mt-1 text-stone-600">家具 {layout.placements.length} · 硬性衝突 {layout.validation.hard_violations.length} · 警告 {layout.validation.warnings.length}{layout.conceptual ? " · 概念配置" : ""}</p>{layout.validation.hard_violations.slice(0, 2).map((violation, violationIndex) => <p key={`${layout.layout_id}-${violationIndex}`} className="mt-1 text-xs text-red-700">{violation.code}</p>)}{layout.status === "valid" && !layout.conceptual && layout.revision === newestRevision && <Button className="mt-2" size="sm" variant="outline" onClick={() => approveLayout(layout)} disabled={busy === `approve-${layout.layout_id}`}><CheckCircle2 className="mr-2 h-4 w-4" />核准此配置</Button>}</div>; }) : <p className="py-4 text-sm text-stone-500">尚無配置檢查紀錄。</p>}</div></div></div>}
+      </>}
+      {domain !== "structure" && <>
       <ExternalToolConnectorPanel projectId={projectId} structuredSpaceRef={approvedSpace?.snapshot_id || latest?.snapshot_id} />
       <ViewSetConsistencyPanel projectId={projectId} structuredSpaceRef={approvedSpace?.snapshot_id || latest?.snapshot_id} />
       <MaterialProductPanel projectId={projectId} />
@@ -375,6 +378,7 @@ export default function StructuredSpacePanel({ projectId, project, floorPlanUrl 
           }) : <p className="py-4 text-sm text-stone-500">尚無 Handoff V2。</p>}</div>
         </div>
       </div>
+      </>}
       {message && <p className="mt-3 text-sm text-stone-700">{message}</p>}
     </section>
   );

@@ -27,6 +27,37 @@ test("four references are four independent provider calls", async () => {
   assert.equal(results.length, 4);
 });
 
+async function generateWithPayload(payload) {
+  return generateGeminiImage({ apiKey: "test", prompt: "floor plan" }, {
+    fetch: async () => ({ ok: true, json: async () => payload }),
+  });
+}
+
+test("reads an image from the Interactions model-output step even with other modalities", async () => {
+  const result = await generateWithPayload({
+    steps: [{ type: "model_output", content: [{ type: "text", text: "Caption" }, { type: "image", data: png, mime_type: "image/jpeg" }] }],
+  });
+  assert.equal(result.mimeType, "image/jpeg");
+  assert.equal(result.bytes.toString(), "test-png");
+});
+
+test("does not mistake non-image inline data or a thinking image for the final image", async () => {
+  await assert.rejects(generateWithPayload({
+    candidates: [{ content: { parts: [{ inlineData: { data: png, mimeType: "application/pdf" } },
+      { thought: true, inlineData: { data: png, mimeType: "image/png" } }] } }],
+  }), { code: "GEMINI_IMAGE_MISSING" });
+});
+
+test("can distinguish text-only, safety-blocked and empty Gemini results without exposing returned text", async () => {
+  await assert.rejects(generateWithPayload({
+    steps: [{ type: "model_output", content: [{ type: "text", text: "PRIVATE" }] }],
+  }), error => error.code === "GEMINI_IMAGE_TEXT_ONLY" && !error.message.includes("PRIVATE"));
+  await assert.rejects(generateWithPayload({
+    candidates: [{ finishReason: "IMAGE_SAFETY" }], output_text: "PRIVATE",
+  }), { code: "GEMINI_IMAGE_BLOCKED" });
+  await assert.rejects(generateWithPayload({ status: "completed", steps: [] }), { code: "GEMINI_IMAGE_MISSING" });
+});
+
 test("missing API key fails without disabling ComfyUI", async () => {
   await assert.rejects(() => generateGeminiImage({ apiKey: "", prompt: "interior" }, { fetch: async () => response() }), { code: "GOOGLE_IMAGE_PROVIDER_NOT_CONFIGURED" });
 });

@@ -1,14 +1,15 @@
 import { Toaster } from "@/components/ui/toaster"
 import { pagesConfig } from './pages.config'
 import { Suspense } from 'react';
-import { HashRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { createHashRouter, RouterProvider, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import BusinessAccessGate from './components/auth/BusinessAccessGate';
+import LoadErrorBoundary from './components/LoadErrorBoundary';
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
 const MainPage = mainPageKey ? Pages[mainPageKey] : <></>;
-const businessOnlyPages = new Set(["FloorPlanVisualizer", "AIGenerate", "ReferenceCanvas"]);
+const businessOnlyPages = new Set(["FloorPlanVisualizer", "FloorplanReport", "ImageRender", "Panorama", "ProposalReview", "AIGenerate", "ReferenceCanvas"]);
 const PageLoading = () => <div className="grid min-h-[55vh] place-items-center text-sm text-stone-500">頁面載入中...</div>;
 
 const LayoutWrapper = ({ children, currentPageName }) => Layout ?
@@ -47,13 +48,13 @@ const LocalApp = () => {
 };
 
 
-function App() {
-  return (
-    <Router>
-      <LocalApp />
+const router = createHashRouter([{path: '*', element: <>
+      <LoadErrorBoundary><LocalApp /></LoadErrorBoundary>
       <Toaster />
-    </Router>
-  )
+    </>}]);
+
+function App() {
+  return <RouterProvider router={router} />;
 }
 
 export default App

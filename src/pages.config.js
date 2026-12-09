@@ -62,8 +62,12 @@ const ProposalReport = lazy(() => import('./pages/ProposalReport'));
 const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
 const Workspace = lazy(() => import('./pages/Workspace'));
 const FloorPlanVisualizer = lazy(() => import('./pages/FloorPlanVisualizer'));
+const FloorplanReport = lazy(() => import('./pages/FloorplanReport'));
 const Knowledge = lazy(() => import('./pages/Knowledge'));
 const StyleMix = lazy(() => import('./pages/StyleMix'));
+const ImageRender = lazy(() => import('./pages/ImageRender'));
+const Panorama = lazy(() => import('./pages/Panorama'));
+const ProposalReview = lazy(() => import('./pages/ProposalReview'));
 import __Layout from './Layout.jsx';
 
 
@@ -78,13 +82,19 @@ export const PAGES = {
     "AIGenerate": AIGenerate,
     "ReferenceCanvas": ReferenceCanvas,
     "MyProjects": MyProjects,
+    "MemberAdmin": lazy(() => import("./pages/MemberAdmin")),
     "PricingPlans": PricingPlans,
+    "BusinessTools": lazy(() => import("./pages/BusinessTools")),
     "ProposalReport": ProposalReport,
     "ProjectDetail": ProjectDetail,
     "Workspace": Workspace,
     "FloorPlanVisualizer": FloorPlanVisualizer,
+    "FloorplanReport": FloorplanReport,
     "Knowledge": Knowledge,
     "StyleMix": StyleMix,
+    "ImageRender": ImageRender,
+    "Panorama": Panorama,
+    "ProposalReview": ProposalReview,
 }
 
 export const pagesConfig = {

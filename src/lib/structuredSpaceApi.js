@@ -1,5 +1,6 @@
 import { API_ORIGIN, localDevelopmentToken } from './deploymentConfig.js';
 
+export const localAccountId = 'stylematch-local-user';
 function headers(write = false) {
   localDevelopmentToken(); // Read requests also carry development identity headers.
   return {
@@ -7,7 +8,7 @@ function headers(write = false) {
     ...(write ? { Authorization: `Bearer ${localDevelopmentToken()}`, "Idempotency-Key": crypto.randomUUID() } : {}),
     "X-Tenant-Id": "tenant_local_tigi",
     "X-Organization-Id": "org_local_headquarter",
-    "X-User-Id": "stylematch-local-user",
+    "X-User-Id": localAccountId,
     "X-Member-Tier": "headquarter",
     "X-Case-Role": "designer",
     "X-Server-Role": "headquarter",
@@ -22,6 +23,13 @@ async function read(response) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.message || data.error || "StructuredSpace 服務暫時無法使用");
   return data;
+}
+
+export async function subscriptionWalletRequest(action = '', payload) {
+  return fetch(`${API_ORIGIN}/api/v1/stylematch/subscription-wallets${action}`, {
+    method: payload ? 'POST' : 'GET', headers: headers(true),
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  }).then(read);
 }
 
 export async function listStructuredSpaces(projectId) {

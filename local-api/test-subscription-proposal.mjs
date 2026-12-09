@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { createSubscriptionWallet } from './subscription-wallet.mjs';
+import { createSubscriptionProposalService } from './subscription-proposal.mjs';
+test('server creates and saves proposal with atomic debit, repeat safety and incomplete input rejection', () => {
+  const db = new DatabaseSync(':memory:');
+  const ctx = { tenant_id: 't', user_id: 'u' };
+  const wallet = createSubscriptionWallet(db, { allowLocalTest: true });
+  const w = wallet.activateLocal({ plan_id: 'pro', cycle: 'monthly', payment_ref: 'test', confirm_local_test: true }, ctx);
+  const generate = createSubscriptionProposalService(db, wallet);
+  const project = { id: 'p', project_id: 'p', project_name: 'test', square_footage: 30, room_layout: 'living room', budget_range: '100-200萬', primary_style: 'modern', reference_revisions: [{ revision_id: 'r1', image_url: 'fixture' }], active_confirmed_reference_set_id: 's1', confirmed_reference_sets: [{ confirmed_reference_set_id: 's1', revision_ids: ['r1'], images: [{ revision_id: 'r1', image_url: 'fixture' }] }] };
+  const payload = { project, idempotency_key: 'one' };
+  const result = generate(w.id, payload, ctx);
+  assert.equal(result.balance, 970);
+  assert.equal(result.workflow.status, 'draft');
+  assert.equal(generate(w.id, payload, ctx).reused, true);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM sm_wallet_proposals').get().n, 1);
+  assert.throws(() => generate(w.id, { ...payload, project: { ...project, project_name: 'changed' } }, ctx));
+  assert.throws(() => generate(w.id, { project: { project_id: 'bad' }, idempotency_key: 'bad' }, ctx));
+  assert.equal(wallet.status(w.id, ctx).balance, 970);
+  assert.throws(() => wallet.debit(w.id, { outputId: 'rollback', kind: 'proposal' }, ctx, () => { throw new Error('save failed'); }));
+  assert.equal(wallet.status(w.id, ctx).balance, 970);
+});

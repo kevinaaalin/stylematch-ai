@@ -19,6 +19,9 @@ local-api/data/
 local-api/**/*.log
 local-api/scripts/__pycache__/
 analysis_output/
+test-results/
+playwright-report/
+local-api/camera-profiles/
 
 # Full local image corpora stay on the workstation. GitHub carries only the
 # explicitly staged representative images used as browser fallbacks.

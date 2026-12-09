@@ -20,22 +20,14 @@ for (const item of styleTestImages) {
   if (item.src.includes("/twcid/")) throw new Error(`TWCID image must not enter the current style test: ${item.id}`);
   if (!item.source_library) throw new Error(`Missing source library provenance: ${item.id}`);
 }
-const primaryItems = styleTestImages.filter((item) => item.source_library === "comfyui-taiwan-25");
-if (primaryItems.length !== 23) throw new Error(`Taiwan-25 must be primary for 23 canonical styles; received ${primaryItems.length}`);
-const requiredAliases = {
-  european_classic: "french",
-  industrial: "loft",
-  futurism: "avant_garde",
-  south_french_mediterranean: "mediterranean",
-};
-for (const [styleId, alias] of Object.entries(requiredAliases)) {
-  const item = styleTestImages.find((candidate) => candidate.primary_style === styleId);
-  if (!item?.source_categories.includes(alias)) throw new Error(`Missing approved Taiwan-25 mapping: ${alias} -> ${styleId}`);
+for (const item of styleTestImages) {
+  if (new Set(item.variants).size < 2) throw new Error(`Two distinct published variants required: ${item.primary_style}`);
+  if (!["comfyui-taiwan-20", "published-reference-fallback"].includes(item.source_library)) throw new Error("Unknown reference source");
 }
 const styleTestSource = readFileSync(resolve("src/pages/StyleTest.jsx"), "utf8");
-if (!styleTestSource.includes("createStyleTestQuestionSet(styleImages)")) throw new Error("Style test must sample and shuffle the local image library");
+if (!styleTestSource.includes("createStyleTestQuestionSet(styleImages, { extraGroup")) throw new Error("Style test must sample and shuffle the local image library with an A/B extra group");
 if (!styleTestSource.includes("grid-cols-5")) throw new Error("Expanded style test must provide five-star rating controls");
 if (!styleTestSource.includes("五星評分方式")) throw new Error("Style test must explain the five-star rating scale");
-if (!styleTestSource.includes('"quick_30"')) throw new Error("Quick style test mode must be versioned as quick_30");
+if (!styleTestSource.includes('"quick_30_ab"')) throw new Error("Quick style test mode must be versioned as quick_30_ab");
 if (styleTestSource.includes('"quick_15"')) throw new Error("Legacy quick_15 mode must not remain in the active test flow");
 console.log(`style test image manifest validated: ${styleTestImages.length} local images (${STYLE_TEST_IMAGE_MANIFEST_VERSION})`);

@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { localCachePolicy } from './local-cache-policy.mjs';
+
+const plugin = localCachePolicy();
+assert.equal(plugin.apply, 'serve');
+let middleware;
+plugin.configureServer({ middlewares: { use(fn) { middleware = fn; } } });
+const req = { headers: { 'if-none-match': 'old', 'if-modified-since': 'yesterday', authorization: 'unchanged' } };
+const headers = {};
+const res = { setHeader(name, value) { headers[name.toLowerCase()] = value; return this; } };
+let next = false;
+middleware(req, res, () => { next = true; });
+assert.ok(next);
+assert.deepEqual(req.headers, { authorization: 'unchanged' });
+assert.equal(headers['cache-control'], 'no-store');
+res.setHeader('Cache-Control', 'max-age=31536000, immutable');
+assert.equal(headers['cache-control'], 'no-store');
+res.setHeader('Content-Type', 'text/javascript');
+assert.equal(headers['content-type'], 'text/javascript');
+console.log('PASS local cache recovery: unconditional responses, no-store, production excluded.');
