@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const suites = {
-  core: ['runtime-identity', 'deployment-config', 'style-catalog', 'style-analysis', 'image-style-fallback', 'style-test-images', 'style-test-scoring', 'unified-image-tasks', 'tigi-knowledge-index', 'knowledge-chunks', 'photo-design-policy', 'proposal-image-completion', 'single-proposal-delivery', 'single-proposal-store', 'structured-space-errors'],
+  core: ['runtime-identity', 'deployment-config', 'style-catalog', 'style-analysis', 'image-style-fallback', 'style-test-images', 'style-test-scoring', 'unified-image-tasks', 'knowledge-chunks', 'photo-design-policy', 'proposal-image-completion', 'single-proposal-delivery', 'single-proposal-store', 'structured-space-errors'],
   workflow: ['project-floor-plans', 'workflow-revisions', 'asset-compatibility', 'revision-lineage', 'image-result-transaction', 'generated-image', 'proposal-versions', 'budget-scenario', 'budget-engine', 'image-task-ownership', 'proposal-context', 'proposal-delivery', 'proposal-space-coverage', 'awos-proposal-brief', 'space-photos', 'stylemix-workflow', 'design-proposal-workflow', 'reference-asset-registration', 'proposal-export-content'],
   browser: ['revision-handoff-browser', 'generation-billing-browser', 'panorama-browser'],
 };

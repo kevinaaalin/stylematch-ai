@@ -1,12 +1,12 @@
 import React from "react";
-import TigiKnowledgePanel from "@/components/knowledge/TigiKnowledgePanel";
+import { Link } from "react-router-dom";
 
 export default function Knowledge() {
   return (
-    <div className="min-h-screen bg-stone-50 py-8">
-      <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-        <TigiKnowledgePanel />
-      </div>
-    </div>
+    <section className="mx-auto max-w-3xl px-6 py-16">
+      <h1 className="text-2xl font-semibold">TIGI 知識查詢</h1>
+      <p className="mt-3 text-stone-600">公開版不提供此查詢。</p>
+      <Link to="/" className="mt-6 inline-block underline">返回首頁</Link>
+    </section>
   );
 }
