@@ -63,7 +63,6 @@ const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
 const Workspace = lazy(() => import('./pages/Workspace'));
 const FloorPlanVisualizer = lazy(() => import('./pages/FloorPlanVisualizer'));
 const FloorplanReport = lazy(() => import('./pages/FloorplanReport'));
-const Knowledge = lazy(() => import('./pages/Knowledge'));
 const StyleMix = lazy(() => import('./pages/StyleMix'));
 const ImageRender = lazy(() => import('./pages/ImageRender'));
 const Panorama = lazy(() => import('./pages/Panorama'));
@@ -90,7 +89,6 @@ export const PAGES = {
     "Workspace": Workspace,
     "FloorPlanVisualizer": FloorPlanVisualizer,
     "FloorplanReport": FloorplanReport,
-    "Knowledge": Knowledge,
     "StyleMix": StyleMix,
     "ImageRender": ImageRender,
     "Panorama": Panorama,

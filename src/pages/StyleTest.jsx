@@ -280,7 +280,7 @@ export default function StyleTest() {
             ))}
           </div>
           <p className="mt-3 text-center text-xs leading-5 text-stone-500">
-            1 星就是 1 分、5 星就是 5 分；同一風格的所有圖片分數直接加總後排名，總分最高為主要風格、第二名為次要風格。
+            1 星就是 1 分、5 星就是 5 分；每種風格按平均星數排名，第一名為主要風格、第二名為次要風格。平均星數相同時，先比五星比例，再比四星比例。
           </p>
         </div>
 
